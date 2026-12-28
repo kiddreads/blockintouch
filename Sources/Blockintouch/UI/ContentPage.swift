@@ -31,12 +31,12 @@ struct ContentPage: View {
             if let profile {
                 profilePicker
                 if kinds.count > 1 { kindPicker }
-                // Bedrock files in the Import folder are already the list below
-                if model.edition == .java {
-                    DroppedFiles(title: "Add to " + profile.name, extensions: ["zip", "jar", "hmod", "hshader", ""],
-                                 buttonTitle: "Add") {
-                        model.runImport(.content(profile), from: $0)
-                    }
+                // the list below is Import/Minecraft.bedrock: files at the top of Import still need adding
+                DroppedFiles(title: "Add to " + profile.name,
+                             extensions: model.edition == .java ? ["zip", "jar", "hmod", "hshader", ""]
+                                 : ["mcworld", "mcpack", "mcaddon", "mctemplate"],
+                             buttonTitle: "Add") {
+                    model.runImport(.content(profile), from: $0)
                 }
                 if profile.engine == .amethyst {
                     LauncherGuidanceCard(title: "Amethyst has its own folders",

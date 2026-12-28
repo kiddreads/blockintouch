@@ -62,12 +62,6 @@ jobs:
           cp "target/aarch64-apple-ios/$HORIZON_PROFILE/libhorizon_ios.dylib" ../out/
           install_name_tool -id @rpath/libhorizon_ios.dylib ../out/libhorizon_ios.dylib
           ls -la ../out
-      - name: Hand the engine to the app job
-        uses: actions/upload-artifact@v4
-        with:
-          name: horizon-ios
-          path: out/libhorizon_ios.dylib
-          retention-days: 1
 
   app:
     name: Blockintouch.ipa
@@ -77,12 +71,13 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      # Handed over through the cache the horizon job saves (no artifact storage).
       - name: Engine from the horizon job
         if: needs.horizon.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/cache/restore@v4
         with:
-          name: horizon-ios
-          path: engine
+          path: out/libhorizon_ios.dylib
+          key: horizon-ios-${{ env.HORIZON_COMMIT }}-${{ env.HORIZON_PROFILE }}-v1
       - name: Tools
         run: |
           brew install xcodegen
@@ -91,17 +86,17 @@ jobs:
         run: xcodegen generate
       - name: Build
         run: |
-          set -o pipefail
           xcodebuild -project Blockintouch.xcodeproj -scheme Blockintouch -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tee xcodebuild.log | grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" || true
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > xcodebuild.log 2>&1 || { grep -E "error:" xcodebuild.log; exit 1; }
+          grep -E "warning: unre|BUILD SUCCEEDED" xcodebuild.log || true
           test -d build/Build/Products/Release-iphoneos/Blockintouch.app
       - name: Package IPA
         run: |
           APP=build/Build/Products/Release-iphoneos/Blockintouch.app
           mkdir -p "$APP/Frameworks"
-          if [ -f engine/libhorizon_ios.dylib ]; then
-            cp engine/libhorizon_ios.dylib "$APP/Frameworks/"
+          if [ -f out/libhorizon_ios.dylib ]; then
+            cp out/libhorizon_ios.dylib "$APP/Frameworks/"
             echo "HORIZON=included" >> "$GITHUB_ENV"
           else
             echo "HORIZON=missing" >> "$GITHUB_ENV"

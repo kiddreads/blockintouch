@@ -75,3 +75,5 @@ targets:
         OTHER_LDFLAGS: ["-Wl,-stack_size,0x4000000"]
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks"]
         ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+        # The debug dylib split would pass -stack_size to a dylib link, which ld refuses.
+        ENABLE_DEBUG_DYLIB: "NO"

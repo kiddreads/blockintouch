@@ -1,0 +1,99 @@
+// Navigation values shared by the chrome and the pages.
+
+import Foundation
+
+enum LauncherPage: String, CaseIterable, Identifiable {
+    case play, installations, content, builds, horizon, accounts, activity, settings
+    /// iPhone only: the list of pages that don't fit its tab bar.
+    case more
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .play: "Play"
+        case .installations: "Installations"
+        case .content: "Worlds & Content"
+        case .builds: "Bedrock Builds"
+        case .horizon: "Horizon Setup"
+        case .accounts: "Accounts"
+        case .activity: "Activity"
+        case .settings: "Settings"
+        case .more: "More"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .installations: "Installs"
+        case .content: "Worlds"
+        default: title
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .play: "gamecontroller.fill"
+        case .installations: "square.stack.3d.up.fill"
+        case .content: "globe.americas.fill"
+        case .builds: "shippingbox.fill"
+        case .horizon: "bolt.fill"
+        case .accounts: "person.2.fill"
+        case .activity: "terminal.fill"
+        case .settings: "gearshape.fill"
+        case .more: "ellipsis.circle.fill"
+        }
+    }
+
+    /// An edition's tabs, in the header's order.
+    static func tabs(for edition: GameEdition) -> [LauncherPage] {
+        [.play, .installations, .content, edition == .bedrock ? .builds : .horizon]
+    }
+
+    static let launcherPages: [LauncherPage] = [.accounts, .activity, .settings]
+    var isGameTab: Bool { [.play, .installations, .content, .builds, .horizon].contains(self) }
+}
+
+/// The one sheet the launcher shows at a time.
+enum LauncherSheet: Identifiable {
+    case signIn
+    case share(URL)
+    case notifications
+    /// A new installation (profile nil) or an existing one.
+    case editor(GameProfile?, EngineKind)
+    case profiles
+    case classicHelp
+
+    var id: String {
+        switch self {
+        case .signIn: "signIn"
+        case .share(let url): "share:" + url.path
+        case .notifications: "notifications"
+        case .editor(let profile, _): "editor:" + (profile?.id.uuidString ?? "new")
+        case .profiles: "profiles"
+        case .classicHelp: "classic"
+        }
+    }
+}
+
+/// What the one file picker is picking.
+enum LauncherImport {
+    case ipa
+    case horizon
+    case content(GameProfile)
+}
+
+/// A big alert card.
+struct LauncherAlert: Identifiable {
+    struct Action: Identifiable {
+        let id = UUID()
+        var title: String
+        var destructive = false
+        var run: @MainActor () -> Void = {}
+    }
+    let id = UUID()
+    var title: String
+    var message: String
+    var symbol = "exclamationmark.triangle.fill"
+    var actions: [Action] = []
+}

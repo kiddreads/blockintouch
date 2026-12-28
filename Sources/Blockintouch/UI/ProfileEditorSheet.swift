@@ -1,0 +1,335 @@
+// New installation, or an installation's settings (Blockintosh's ProfileVersionSheet and JavaInstanceSheet).
+
+import SwiftUI
+import UIKit
+
+struct ProfileEditorSheet: View {
+    let original: GameProfile?
+    @EnvironmentObject private var model: LauncherModel
+    @Environment(\.look) private var look
+    @State private var name: String
+    @State private var engine: EngineKind
+    @State private var version: String
+    @State private var loader: String
+    @State private var icon: String
+    @State private var server: String
+    @State private var choosingVersion = false
+
+    init(original: GameProfile?, engine: EngineKind) {
+        self.original = original
+        let engine = original?.engine ?? engine
+        _engine = State(initialValue: engine)
+        _name = State(initialValue: original?.name ?? "")
+        _version = State(initialValue: original?.version ?? "")
+        _loader = State(initialValue: original?.loader ?? "")
+        _icon = State(initialValue: original?.icon ?? (engine == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock))
+        _server = State(initialValue: original?.options["server"] ?? "")
+    }
+
+    var body: some View {
+        LauncherSheetScaffold(title: original == nil ? "New installation" : "Edit installation",
+                              subtitle: original == nil ? "Name it, choose how it runs, pick a version" : original?.name,
+                              close: { model.sheet = nil }) {
+            LauncherPanel(title: "NAME") {
+                ChunkyField(placeholder: defaultName, text: $name)
+            }
+            LauncherPanel(title: "HOW IT RUNS") {
+                ForEach(engineChoices) { kind in engineCard(kind) }
+            }
+            versionPanel
+            if engine == .amethyst {
+                LauncherPanel(title: "MOD LOADER") {
+                    HStack(spacing: look.s(8)) {
+                        ChunkyChoice(title: "Vanilla", selected: loader.isEmpty) { loader = "" }
+                        ChunkyChoice(title: "Fabric", selected: loader == "fabric") { loader = "fabric" }
+                        ChunkyChoice(title: "Quilt", selected: loader == "quilt") { loader = "quilt" }
+                    }
+                }
+            }
+            if engine == .horizon {
+                LauncherPanel(title: "JOIN A SERVER ON START (OPTIONAL)") {
+                    ChunkyField(placeholder: "Server address", text: $server)
+                }
+            }
+            LauncherPanel(title: "ICON") {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(68)), spacing: look.s(10))], spacing: look.s(10)) {
+                    ForEach(LauncherProfileIcon.choices, id: \.self) { choice in
+                        Button { icon = choice } label: {
+                            LauncherProfileIcon(icon: choice, size: look.s(64))
+                                .overlay(RoundedRectangle(cornerRadius: look.s(12))
+                                    .strokeBorder(icon == choice ? look.mint : look.border, lineWidth: icon == choice ? 4 : 1))
+                        }
+                        .buttonStyle(ChunkyTileStyle())
+                        .accessibilityLabel("Icon " + choice)
+                        .accessibilityAddTraits(icon == choice ? .isSelected : [])
+                    }
+                }
+            }
+        } footer: {
+            HStack(spacing: look.s(12)) {
+                Button("CANCEL") { model.sheet = nil }.buttonStyle(.chunky(.secondary, fill: true, height: 64))
+                Button(original == nil ? "CREATE" : "SAVE") { save() }
+                    .buttonStyle(.chunky(.primary, fill: true, height: 64))
+                    // a Bedrock installation may be made before its IPA is imported
+                    .disabled(engine != .bedrockIPA && version.isEmpty)
+            }
+        }
+        .onAppear { pickDefaultVersion() }
+        .task(id: engine) {
+            guard engine == .amethyst else { return }
+            if model.catalog.versions.isEmpty { await model.catalog.refresh() }
+            pickDefaultVersion()
+        }
+        .sheet(isPresented: $choosingVersion) {
+            JavaVersionPickerSheet(selection: $version)
+                .environmentObject(model)
+                .environment(\.look, look)
+                .foregroundStyle(look.text)
+                .tint(look.mint)
+                .preferredColorScheme(look.classic ? nil : .dark)
+        }
+    }
+
+    /// An existing installation keeps its edition, and with it its files.
+    private var engineChoices: [EngineKind] {
+        guard let original else { return [.bedrockIPA, .horizon, .amethyst] }
+        return EngineKind.allCases.filter { $0.edition == original.edition }
+    }
+
+    private var defaultName: String {
+        switch engine {
+        case .bedrockIPA: "Minecraft"
+        case .horizon: "Horizon"
+        case .amethyst: "Classic Java" + (version.isEmpty ? "" : " " + version)
+        }
+    }
+
+    private func engineCard(_ kind: EngineKind) -> some View {
+        let selected = engine == kind
+        return Button {
+            guard engine != kind else { return }
+            let editionChanged = engine.edition != kind.edition
+            engine = kind
+            version = kind == original?.engine ? original?.version ?? "" : ""
+            if editionChanged { icon = kind == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock }
+            pickDefaultVersion()
+        } label: {
+            HStack(alignment: .top, spacing: look.s(14)) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .font(look.font(26, .bold)).foregroundStyle(selected ? look.mint : look.muted)
+                VStack(alignment: .leading, spacing: look.s(8)) {
+                    Text(kind == .amethyst ? "Classic Java (JVM, Amethyst-style)" : kind == .horizon ? "Horizon (native, Rust)" : kind.title)
+                        .font(look.font(20, .heavy))
+                    EngineBadges(engine: kind)
+                    LauncherNote(kind.launcherBlurb)
+                }
+                Spacer(minLength: 0)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(look.s(14))
+            .background(look.text.opacity(selected ? 0.08 : 0.03), in: RoundedRectangle(cornerRadius: look.radius(20)))
+            .overlay(RoundedRectangle(cornerRadius: look.radius(20))
+                .strokeBorder(selected ? look.mint : look.border, lineWidth: selected ? 3 : 1.5))
+        }
+        .buttonStyle(ChunkyTileStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var versionPanel: some View {
+        LauncherPanel(title: "VERSION") {
+            switch engine {
+            case .bedrockIPA:
+                if model.bedrock.builds.isEmpty {
+                    LauncherNote("No builds yet. Import your own Minecraft for iOS IPA first; you can also save now and choose later.")
+                    Button("Open Bedrock Builds") {
+                        model.sheet = nil
+                        model.edition = .bedrock
+                        model.page = .builds
+                    }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+                } else {
+                    ForEach(model.bedrock.builds) { build in
+                        versionRow(build.id, title: build.version,
+                                   detail: (build.isPreview ? "Preview" : "Release") + " · build " + build.build
+                                       + (build.isEncrypted ? " · encrypted" : ""))
+                    }
+                }
+            case .horizon:
+                ForEach(horizonVersions, id: \.self) { item in
+                    versionRow(item, title: "Minecraft " + item,
+                               detail: model.horizon.installedVersions.contains(item) ? "Resources imported" : "Resources not imported yet")
+                }
+            case .amethyst:
+                Button { choosingVersion = true } label: {
+                    HStack {
+                        Text(version.isEmpty ? "Choose a version" : "Minecraft " + version)
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                    }
+                }
+                .buttonStyle(.chunky(.secondary, fill: true, height: 64))
+                LauncherNote("Blockintouch opens Amethyst. Choose the same version there; Amethyst downloads the game.")
+            }
+        }
+    }
+
+    private var horizonVersions: [String] {
+        var list = model.horizon.installedVersions
+        if !list.contains(HorizonResources.minecraftVersion) { list.append(HorizonResources.minecraftVersion) }
+        return list
+    }
+
+    private func versionRow(_ id: String, title: String, detail: String) -> some View {
+        let selected = version == id
+        return Button { version = id } label: {
+            HStack(spacing: look.s(12)) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .font(look.font(24, .bold)).foregroundStyle(selected ? look.mint : look.muted)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(look.font(19, .bold))
+                    Text(detail).font(look.font(15)).foregroundStyle(look.muted)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, look.s(14))
+            .frame(minHeight: look.s(64))
+            .background(look.text.opacity(selected ? 0.08 : 0.03), in: RoundedRectangle(cornerRadius: look.radius(18)))
+        }
+        .buttonStyle(ChunkyTileStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func pickDefaultVersion() {
+        guard version.isEmpty else { return }
+        switch engine {
+        case .bedrockIPA:
+            version = model.bedrock.builds.first { !$0.isEncrypted }?.id ?? model.bedrock.builds.first?.id ?? ""
+        case .horizon:
+            version = model.horizon.installedVersions.last ?? HorizonResources.minecraftVersion
+        case .amethyst:
+            version = model.catalog.versions.first { $0.type == "release" }?.id ?? ""
+        }
+    }
+
+    private func save() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = defaultName
+        // a fresh copy of the stored profile, so playtime recorded meanwhile is kept
+        var profile = original.flatMap { old in model.profiles.first { $0.id == old.id } }
+            ?? GameProfile(name: fallback, engine: engine, version: version)
+        profile.name = trimmed.isEmpty ? fallback : trimmed
+        profile.engine = engine
+        profile.version = version
+        profile.loader = engine == .amethyst && !loader.isEmpty ? loader : nil
+        profile.icon = icon
+        let address = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        profile.options["server"] = engine == .horizon && !address.isEmpty ? address : nil
+        model.save(profile, isNew: original == nil)
+        model.sheet = nil
+    }
+}
+
+/// Java versions for the classic engine, from JavaCatalog.
+struct JavaVersionPickerSheet: View {
+    @Binding var selection: String
+    @EnvironmentObject private var model: LauncherModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.look) private var look
+    @State private var search = ""
+    @State private var snapshots = false
+    @State private var old = false
+    @State private var loading = false
+
+    private var shown: [JavaCatalog.Version] {
+        model.catalog.versions.filter { item in
+            let kind = item.type == "release" || (snapshots && item.type == "snapshot") || (old && item.type.hasPrefix("old_"))
+            return kind && (search.isEmpty || item.id.localizedCaseInsensitiveContains(search))
+        }
+    }
+
+    var body: some View {
+        LauncherSheetScaffold(title: "Minecraft version", subtitle: "Java Edition", close: { dismiss() }) {
+            ChunkyField(placeholder: "Search versions", text: $search)
+            HStack(spacing: look.s(8)) {
+                ChunkyChoice(title: "Snapshots", symbol: snapshots ? "checkmark" : nil, selected: snapshots) { snapshots.toggle() }
+                ChunkyChoice(title: "Old", symbol: old ? "checkmark" : nil, selected: old) { old.toggle() }
+                Button { Task { await refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.chunkySecondary)
+                    .accessibilityLabel("Refresh versions")
+            }
+            if loading {
+                HStack(spacing: look.s(12)) { ProgressView(); LauncherNote("Loading versions…") }
+            }
+            if !loading, let error = model.catalog.lastError {
+                LauncherNote(error)
+            }
+            LazyVStack(spacing: look.s(8)) {
+                ForEach(shown) { item in
+                    Button {
+                        selection = item.id
+                        dismiss()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.id).font(look.font(20, .bold))
+                                Text(item.type.replacingOccurrences(of: "_", with: " ").capitalized + " · "
+                                     + item.released.formatted(date: .abbreviated, time: .omitted))
+                                    .font(look.font(15)).foregroundStyle(look.muted)
+                            }
+                            Spacer()
+                            if selection == item.id { Image(systemName: "checkmark.circle.fill").foregroundStyle(look.mint) }
+                        }
+                        .padding(.horizontal, look.s(16))
+                        .frame(minHeight: look.s(64))
+                        .background(look.panel, in: RoundedRectangle(cornerRadius: look.radius(18)))
+                    }
+                    .buttonStyle(ChunkyTileStyle())
+                }
+            }
+        } footer: {
+            Button("DONE") { dismiss() }.buttonStyle(.chunky(.secondary, fill: true))
+        }
+        .task { if model.catalog.versions.isEmpty { await refresh() } }
+    }
+
+    private func refresh() async {
+        loading = true
+        await model.catalog.refresh()
+        loading = false
+    }
+}
+
+/// Classic Java lives in the Amethyst app: install it, give it JIT, play there.
+struct ClassicJavaHelpSheet: View {
+    @EnvironmentObject private var model: LauncherModel
+    @Environment(\.look) private var look
+    @State private var installed = DeviceCapabilities.canOpen(scheme: "amethyst")
+
+    var body: some View {
+        LauncherSheetScaffold(title: "Set up Classic Java", subtitle: "Runs in the Amethyst app", close: { model.sheet = nil }) {
+            LauncherPanel(title: "STATUS", badge: installed ? "FOUND" : "NOT FOUND") {
+                Text(installed ? "Amethyst is installed." : "Amethyst isn’t installed yet.")
+                    .font(look.font(20, .bold))
+                LauncherNote("Blockintouch has no Java runtime of its own yet. Play opens Amethyst, where you pick the version.")
+            }
+            LauncherPanel(title: "HOW") {
+                LauncherStep(number: 1, title: "Install Amethyst", detail: "With SideStore, like Blockintouch.", done: installed)
+                LauncherStep(number: 2, title: "Enable JIT for Amethyst",
+                             detail: "In SideStore or StikDebug, with their VPN connected. Java can’t run without it.")
+                LauncherStep(number: 3, title: "Play", detail: "Press Play here, then choose your version in Amethyst.")
+                LauncherNote("Rather skip all this? Horizon needs no JIT and runs inside Blockintouch.")
+                Button("Open Amethyst’s page") {
+                    if let url = URL(string: "https://github.com/AngelAuraMC/Amethyst-iOS") { UIApplication.shared.open(url) }
+                }
+                .buttonStyle(.chunky(.secondary, fill: true))
+            }
+        } footer: {
+            HStack(spacing: look.s(12)) {
+                Button("Check again") { installed = DeviceCapabilities.canOpen(scheme: "amethyst") }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+                Button("Done") { model.sheet = nil }
+                    .buttonStyle(.chunky(.primary, fill: true))
+            }
+        }
+    }
+}

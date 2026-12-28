@@ -1,0 +1,168 @@
+// Accounts and the Microsoft device-code sign-in.
+
+import SwiftUI
+import UIKit
+
+struct AccountsPage: View {
+    @EnvironmentObject private var model: LauncherModel
+    @Environment(\.look) private var look
+
+    var body: some View {
+        LauncherPageShell(title: "Your accounts", subtitle: "Microsoft sign-in · your Java profile and Xbox gamertag") {
+            Button { model.signIn() } label: { Label("ADD MICROSOFT ACCOUNT", systemImage: "plus.circle.fill") }
+                .buttonStyle(.chunky(.primary, height: 64))
+        } content: {
+            LauncherColumns {
+                if let error = model.accounts.lastError, !error.isEmpty {
+                    LauncherGuidanceCard(title: "Account problem", message: error)
+                }
+                if model.accounts.accounts.isEmpty {
+                    LauncherPanel(title: "SAVED ACCOUNTS") {
+                        LauncherEmpty(title: "Connect your Microsoft account",
+                                      message: "Java Edition with Horizon needs the account that owns Minecraft.",
+                                      symbol: "person.crop.circle.fill")
+                    }
+                } else {
+                    LazyVGrid(columns: look.columns(300), spacing: look.s(14)) {
+                        ForEach(model.accounts.accounts) { account in card(account) }
+                    }
+                }
+            } aside: {
+                playingAs
+                LauncherPanel(title: "GOOD TO KNOW") {
+                    LauncherNote("Sign-in happens on Microsoft’s site with a code. Blockintouch never sees your password.")
+                    LauncherNote("Only the sign-in token is kept, in this device’s Keychain.")
+                    LauncherNote("Minecraft for iOS (Bedrock) signs in inside the game itself.")
+                }
+            }
+        }
+    }
+
+    private var playingAs: some View {
+        let account = model.accounts.selected
+        return LauncherPanel(title: "PLAYING AS") {
+            HStack(spacing: look.s(14)) {
+                LauncherPortrait(name: account?.name ?? "?", skinURL: account?.skinURL, size: look.s(72))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(account?.name ?? "Not signed in").font(look.font(22, .heavy)).lineLimit(1)
+                    Text(account?.gamertag ?? "No gamertag").font(look.font(15)).foregroundStyle(look.muted).lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private func card(_ account: MinecraftAccount) -> some View {
+        let selected = account.id == model.accounts.selected?.id
+        return LauncherPanel(title: "", selected: selected) {
+            HStack(spacing: look.s(14)) {
+                LauncherPortrait(name: account.name, skinURL: account.skinURL, size: look.s(64))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(account.name).font(look.font(22, .heavy)).lineLimit(1)
+                    Text(account.gamertag.map { "Xbox: " + $0 } ?? "No Xbox gamertag")
+                        .font(look.font(15)).foregroundStyle(look.muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            if account.ownsJava {
+                LauncherBadge(text: "Owns Java Edition", symbol: "checkmark.seal.fill")
+            } else {
+                LauncherBadge(text: "No Java Edition", symbol: "xmark.seal.fill", tint: LauncherLook.sand)
+            }
+            HStack(spacing: look.s(10)) {
+                Button {
+                    model.accounts.selectedID = account.id
+                } label: {
+                    Label(selected ? "Selected" : "Use", systemImage: selected ? "checkmark" : "person.fill.checkmark")
+                }
+                .buttonStyle(.chunky(selected ? .secondary : .primary, fill: true))
+                .disabled(selected)
+                Button { model.confirmRemove(account) } label: { Image(systemName: "person.fill.xmark") }
+                    .buttonStyle(.chunkyDestructive)
+                    .accessibilityLabel("Remove " + account.name)
+            }
+        }
+    }
+}
+
+/// "Go to microsoft.com/link and enter this code", as large as it goes.
+struct SignInSheet: View {
+    @EnvironmentObject private var model: LauncherModel
+    @Environment(\.look) private var look
+    @State private var copied = false
+
+    var body: some View {
+        LauncherSheetScaffold(title: "Sign in to Microsoft", subtitle: "Use the account that owns Minecraft",
+                              close: { close() }) {
+            if let prompt = model.accounts.prompt {
+                VStack(spacing: look.s(18)) {
+                    Text("Enter this code at " + prompt.verificationURL.launcherShort)
+                        .font(look.font(20, .bold)).multilineTextAlignment(.center)
+                    Text(prompt.userCode)
+                        .font(.system(size: look.s(64), weight: .black, design: .monospaced))
+                        .tracking(4)
+                        .lineLimit(1).minimumScaleFactor(0.4)
+                        .padding(.vertical, look.s(22)).padding(.horizontal, look.s(14))
+                        .frame(maxWidth: .infinity)
+                        .background(look.surface, in: PixelCornerShape(step: 6))
+                        .overlay(PixelCornerShape(step: 6).strokeBorder(look.mint, lineWidth: 3))
+                        .textSelection(.enabled)
+                        .accessibilityLabel("Code " + prompt.userCode.map(String.init).joined(separator: " "))
+                    Button {
+                        UIPasteboard.general.string = prompt.userCode
+                        copied = true
+                        ChunkyHaptics.success()
+                    } label: {
+                        Label(copied ? "COPIED" : "COPY CODE", systemImage: copied ? "checkmark" : "doc.on.doc.fill")
+                    }
+                    .buttonStyle(.chunky(.secondary, fill: true, height: 68))
+                    Button {
+                        UIPasteboard.general.string = prompt.userCode
+                        copied = true
+                        UIApplication.shared.open(prompt.verificationURL)
+                    } label: {
+                        Label("OPEN " + prompt.verificationURL.launcherShort.uppercased(), systemImage: "arrow.up.right.square.fill")
+                    }
+                    .buttonStyle(.chunky(.primary, fill: true, height: 76))
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        HStack(spacing: look.s(12)) {
+                            ProgressView()
+                            Text(remaining(prompt.expires, now: context.date))
+                                .font(look.font(16)).foregroundStyle(look.muted).monospacedDigit()
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                VStack(spacing: look.s(16)) {
+                    LauncherProgressRing(symbol: "person.fill", size: look.s(72))
+                    LauncherNote(model.signingIn ? "Talking to Microsoft…" : "All done.")
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, look.s(40))
+            }
+        } footer: {
+            Button(model.signingIn ? "CANCEL SIGN-IN" : "CLOSE") { close() }
+                .buttonStyle(.chunky(.secondary, fill: true))
+        }
+        .onChange(of: model.accounts.prompt?.userCode) { _, _ in copied = false }
+    }
+
+    private func close() {
+        model.cancelSignIn()
+        model.sheet = nil
+    }
+
+    private func remaining(_ expires: Date, now: Date) -> String {
+        let seconds = Int(expires.timeIntervalSince(now))
+        guard seconds > 0 else { return "The code expired. Cancel and try again." }
+        return String(format: "Waiting for you · code expires in %d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+extension URL {
+    /// "microsoft.com/link" rather than the whole address.
+    var launcherShort: String {
+        let text = (host() ?? absoluteString) + path()
+        return text.hasPrefix("www.") ? String(text.dropFirst(4)) : text
+    }
+}

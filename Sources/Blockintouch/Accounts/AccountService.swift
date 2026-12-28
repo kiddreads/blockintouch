@@ -1,0 +1,144 @@
+import Foundation
+import SwiftUI
+
+/// Microsoft / Xbox / Minecraft services sign-in (device code). Only the refresh token is kept, in the Keychain.
+@MainActor
+final class AccountService: ObservableObject {
+    @Published var accounts: [MinecraftAccount] = []
+    @Published var selectedID: String? {
+        didSet { if loaded && selectedID != oldValue { save() } }
+    }
+    /// Non-nil while a sign-in is waiting for the player to enter the code.
+    @Published var prompt: DeviceCodePrompt?
+    @Published var lastError: String?
+
+    private let settings: SettingsStore
+    private var signInTask: Task<MinecraftAccount, Error>?
+    private var attempt = 0
+    private var loaded = false
+    private static let file = "accounts.json"
+
+    private struct Stored: Codable {
+        var selected: String?
+        var accounts: [MinecraftAccount]
+    }
+
+    init(settings: SettingsStore) { self.settings = settings }
+
+    var selected: MinecraftAccount? { accounts.first { $0.id == selectedID } ?? accounts.first }
+
+    func load() {
+        loaded = false
+        let stored = JSONStore.read(Stored.self, from: Self.file)
+        accounts = stored?.accounts ?? []
+        selectedID = stored?.selected
+        loaded = true
+    }
+
+    private func save() {
+        JSONStore.write(Stored(selected: selectedID, accounts: accounts), to: Self.file)
+    }
+
+    private var client: String {
+        let id = settings.settings.msaClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return id.isEmpty ? MinecraftAuth.defaultClient : id
+    }
+
+    /// Runs the whole device-code flow; sets `prompt` while waiting; adds/updates the account.
+    /// A cancelled sign-in throws CancellationError and leaves `lastError` alone.
+    func signIn() async throws -> MinecraftAccount {
+        signInTask?.cancel()
+        attempt += 1
+        let current = attempt
+        lastError = nil
+        prompt = nil
+        if !loaded { load() }
+        let task = Task { try await performSignIn(attempt: current) }
+        signInTask = task
+        defer {
+            if current == attempt {
+                signInTask = nil
+                prompt = nil
+            }
+        }
+        do {
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        } catch {
+            if task.isCancelled || error is CancellationError { throw CancellationError() }
+            if current == attempt { lastError = error.localizedDescription }
+            throw error
+        }
+    }
+
+    private func performSignIn(attempt current: Int) async throws -> MinecraftAccount {
+        let client = self.client
+        let device = try await MinecraftAuth.deviceCode(client: client)
+        try Task.checkCancellation()
+        prompt = DeviceCodePrompt(userCode: device.userCode, verificationURL: device.url, expires: device.expires)
+        let tokens = try await MinecraftAuth.poll(device, client: client)
+        if current == attempt { prompt = nil }
+        let session = try await MinecraftAuth.chain(tokens.access)
+        let profile = try await MinecraftAuth.profile(session.token)
+        try Task.checkCancellation()
+
+        try Keychain.save(tokens.refresh, account: profile.id)
+        let existing = accounts.first { $0.uuid == profile.id }
+        let account = MinecraftAccount(uuid: profile.id, name: profile.name, gamertag: session.gamertag,
+                                       xuid: session.xuid, ownsJava: true, skinURL: profile.skin,
+                                       added: existing?.added ?? Date())
+        if let index = accounts.firstIndex(where: { $0.uuid == account.uuid }) {
+            accounts[index] = account
+        } else {
+            accounts.append(account)
+        }
+        selectedID = account.id
+        save()
+        return account
+    }
+
+    func cancelSignIn() {
+        signInTask?.cancel()
+        prompt = nil
+    }
+
+    func remove(_ account: MinecraftAccount) {
+        Keychain.delete(account: account.uuid)
+        accounts.removeAll { $0.uuid == account.uuid }
+        if selectedID == account.id { selectedID = accounts.first?.id }
+        save()
+    }
+
+    /// A fresh Minecraft session for launching (renews tokens). Throws a player-facing error.
+    func session(for account: MinecraftAccount) async throws -> GameSession {
+        lastError = nil
+        do {
+            guard let stored = try Keychain.read(account: account.uuid) else {
+                throw BlockintouchError.message("This sign-in is missing from the Keychain. Sign in again in Accounts.")
+            }
+            let tokens = try await MinecraftAuth.refresh(stored, client: client)
+            try Keychain.save(tokens.refresh, account: account.uuid)
+            let session = try await MinecraftAuth.chain(tokens.access)
+            let profile = try await MinecraftAuth.profile(session.token)
+            guard profile.id == account.uuid else {
+                throw BlockintouchError.message("This sign-in now belongs to a different Java profile. Sign in again.")
+            }
+            if let index = accounts.firstIndex(where: { $0.uuid == account.uuid }) {
+                accounts[index].name = profile.name
+                accounts[index].skinURL = profile.skin
+                accounts[index].xuid = session.xuid ?? accounts[index].xuid
+                accounts[index].gamertag = session.gamertag ?? accounts[index].gamertag
+                save()
+            }
+            return GameSession(name: profile.name, uuid: profile.id, access_token: session.token,
+                               xuid: session.xuid ?? account.xuid)
+        } catch {
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            lastError = error.localizedDescription
+            throw error
+        }
+    }
+}

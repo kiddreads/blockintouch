@@ -1,0 +1,740 @@
+// The orchestrator: owns the stores and engines, and runs launches, imports and sign-in.
+
+import Combine
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+@MainActor
+final class LauncherModel: ObservableObject {
+    struct Launch: Equatable {
+        var profileID: UUID
+        var progress: TaskProgress
+        var cancelling = false
+    }
+
+    let profileStore: ProfileStore
+    let settingsStore: SettingsStore
+    let accounts: AccountService
+    let bedrock: BedrockLibrary
+    let horizon: HorizonResources
+    let content: ContentLibrary
+    let catalog: JavaCatalog
+    let log = LauncherActivityLog()
+    let inbox = LauncherInbox()
+    private let engines: [EngineKind: GameEngine]
+
+    @Published var page: LauncherPage = .play
+    @Published var edition: GameEdition {
+        didSet { UserDefaults.standard.set(edition.rawValue, forKey: Self.editionKey) }
+    }
+    @Published private(set) var selectedProfileIDs: [String: String]
+    @Published var sheet: LauncherSheet?
+    @Published var alert: LauncherAlert?
+    @Published var launch: Launch?
+    /// The running import or export, if any.
+    @Published var working: TaskProgress?
+    @Published var importRequest: LauncherImport?
+    @Published var importerShown = false
+    /// A file opened from Files or AirDrop that could be more than one thing.
+    @Published var openedFile: URL?
+    @Published private(set) var signingIn = false
+    @Published var onboardingShown: Bool
+    /// Files waiting in the Documents/Import drop folder.
+    @Published private(set) var dropped: [URL] = []
+    /// Bumped whenever something on disk may have changed, so pages look again.
+    @Published private(set) var revision = 0
+
+    private static let editionKey = "launcherEdition"
+    private static let selectionKey = "launcherSelectedProfiles"
+    private static let onboardingKey = "onboardingCompleted.v1"
+    private static let sessionKey = "launcherPlaySession"
+    private static let importedKey = "launcherImportedDrops"
+
+    /// A game being played, for playtime.
+    private struct PlaySession: Codable {
+        var profileID: UUID
+        /// Horizon runs inside this app, so its time counts while we are in front; handed-off games count while away.
+        var inApp: Bool
+        var since: Date?
+    }
+
+    private var playSession: PlaySession? {
+        didSet {
+            if let playSession, let data = try? JSONEncoder().encode(playSession) {
+                UserDefaults.standard.set(data, forKey: Self.sessionKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.sessionKey)
+            }
+        }
+    }
+    private var launchTask: Task<Void, Never>?
+    private var launchToken = 0
+    private var workToken = 0
+    private var signInTask: Task<Void, Never>?
+    private var signInToken = 0
+    private var subscriptions: Set<AnyCancellable> = []
+    private var observers: [NSObjectProtocol] = []
+
+    init() {
+        let profileStore = ProfileStore()
+        let settingsStore = SettingsStore()
+        let accounts = AccountService(settings: settingsStore)
+        let bedrock = BedrockLibrary()
+        let horizon = HorizonResources()
+        self.profileStore = profileStore
+        self.settingsStore = settingsStore
+        self.accounts = accounts
+        self.bedrock = bedrock
+        self.horizon = horizon
+        content = ContentLibrary()
+        catalog = JavaCatalog()
+        engines = EngineFactory.make(accounts: accounts, bedrock: bedrock, horizon: horizon, settings: settingsStore)
+
+        let defaults = UserDefaults.standard
+        edition = defaults.string(forKey: Self.editionKey).flatMap(GameEdition.init(rawValue:)) ?? .bedrock
+        selectedProfileIDs = defaults.dictionary(forKey: Self.selectionKey) as? [String: String] ?? [:]
+        onboardingShown = !defaults.bool(forKey: Self.onboardingKey)
+
+        // the stores are separate objects: a change in any of them redraws the launcher
+        forward(profileStore)
+        forward(settingsStore)
+        forward(accounts)
+        forward(bedrock)
+        forward(horizon)
+        forward(catalog)
+        forward(inbox)
+
+        load()
+        watchAppState()
+    }
+
+    private func forward<Object: ObservableObject>(_ object: Object) where Object.ObjectWillChangePublisher == ObservableObjectPublisher {
+        object.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &subscriptions)
+    }
+
+    // MARK: - Loading
+
+    private func load() {
+        _ = AppPaths.ensure(AppPaths.inbox)
+        settingsStore.load()
+        profileStore.load()
+        accounts.load()
+        bedrock.load()
+        horizon.load()
+        scanInbox()
+        recoverPlaySession()
+        log.append("Blockintouch ready. \(profileStore.profiles.count) installations, \(bedrock.builds.count) Bedrock builds.")
+    }
+
+    /// Back in front: files may have arrived through Files, and JIT or LiveContainer may have changed.
+    func refresh() {
+        guard working == nil, launch == nil else { return }
+        bedrock.load()
+        horizon.load()
+        scanInbox()
+        revision += 1
+    }
+
+    func scanInbox() {
+        let found = (try? FileManager.default.contentsOfDirectory(at: AppPaths.inbox, includingPropertiesForKeys: nil,
+                                                                  options: [.skipsHiddenFiles])) ?? []
+        let done = Set(UserDefaults.standard.stringArray(forKey: Self.importedKey) ?? [])
+        dropped = found.filter { !done.contains(Self.dropKey($0)) }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    private static func dropKey(_ url: URL) -> String {
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        return url.lastPathComponent + "|" + String(Int(modified?.timeIntervalSince1970 ?? 0))
+    }
+
+    /// The file stays where the player put it; it is just not offered again.
+    private func rememberImported(_ url: URL) {
+        let folder = url.deletingLastPathComponent().resolvingSymlinksInPath().path
+        guard folder == AppPaths.inbox.resolvingSymlinksInPath().path else { return }
+        var done = UserDefaults.standard.stringArray(forKey: Self.importedKey) ?? []
+        done.append(Self.dropKey(url))
+        UserDefaults.standard.set(Array(done.suffix(200)), forKey: Self.importedKey)
+    }
+
+    // MARK: - Settings
+
+    var settings: LauncherSettings { settingsStore.settings }
+
+    func updateSettings(_ change: (inout LauncherSettings) -> Void) {
+        var next = settingsStore.settings
+        change(&next)
+        guard next != settingsStore.settings else { return }
+        settingsStore.settings = next
+        settingsStore.save()
+    }
+
+    func setting<Value>(_ keyPath: WritableKeyPath<LauncherSettings, Value>) -> Binding<Value> {
+        Binding(get: { self.settingsStore.settings[keyPath: keyPath] },
+                set: { value in self.updateSettings { $0[keyPath: keyPath] = value } })
+    }
+
+    func look(compact: Bool, contentWidth: CGFloat) -> LauncherLook {
+        LauncherLook(accent: LauncherAccent(rawValue: settings.theme) ?? .green,
+                     classic: settings.classicLook,
+                     scale: CGFloat(min(1.4, max(1, settings.uiScale))),
+                     compact: compact,
+                     contentWidth: contentWidth)
+    }
+
+    // MARK: - Profiles
+
+    var profiles: [GameProfile] { profileStore.profiles }
+
+    /// Most recently used first.
+    func profiles(for edition: GameEdition) -> [GameProfile] {
+        profileStore.profiles.filter { $0.edition == edition }
+            .sorted { ($0.lastPlayed ?? $0.created) > ($1.lastPlayed ?? $1.created) }
+    }
+
+    func selectedProfile(for edition: GameEdition) -> GameProfile? {
+        let list = profiles(for: edition)
+        return list.first { $0.id.uuidString == selectedProfileIDs[edition.rawValue] } ?? list.first
+    }
+
+    var selectedProfile: GameProfile? { selectedProfile(for: edition) }
+
+    func select(_ profile: GameProfile) {
+        selectedProfileIDs[profile.edition.rawValue] = profile.id.uuidString
+        UserDefaults.standard.set(selectedProfileIDs, forKey: Self.selectionKey)
+        edition = profile.edition
+    }
+
+    func save(_ profile: GameProfile, isNew: Bool) {
+        if isNew {
+            profileStore.add(profile)
+            inbox.post(.success, "Installation created", profile.name + " · " + profile.launcherVersionText)
+        } else {
+            profileStore.update(profile)
+        }
+        select(profile)
+        log.append((isNew ? "Created " : "Saved ") + profile.name + " (" + profile.launcherSubtitle + ")")
+    }
+
+    func duplicate(_ profile: GameProfile) {
+        var copy = profile
+        copy.id = UUID()
+        copy.name = profile.name + " copy"
+        copy.created = Date()
+        copy.lastPlayed = nil
+        copy.playSeconds = 0
+        let source = AppPaths.instance(profile), destination = AppPaths.instance(copy)
+        let finished = copy
+        Task {
+            let failure: String? = await Task.detached(priority: .userInitiated) { () -> String? in
+                let files = FileManager.default
+                guard files.fileExists(atPath: source.path) else { return nil }
+                do {
+                    try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try files.copyItem(at: source, to: destination)
+                    return nil
+                } catch { return error.localizedDescription }
+            }.value
+            profileStore.add(finished)
+            if let failure {
+                inbox.post(.warning, "Duplicated without files", failure)
+            } else {
+                inbox.post(.success, "Installation duplicated", finished.name)
+            }
+        }
+    }
+
+    func confirmDelete(_ profile: GameProfile) {
+        let files = profile.edition == .java
+        var actions = [LauncherAlert.Action(title: files ? "Delete, keep worlds" : "Delete installation", destructive: true) { [weak self] in
+            self?.delete(profile, deleteFiles: false)
+        }]
+        if files {
+            actions.append(.init(title: "Delete with worlds", destructive: true) { [weak self] in
+                self?.delete(profile, deleteFiles: true)
+            })
+        }
+        actions.append(.init(title: "Cancel"))
+        alert = LauncherAlert(title: "Delete " + profile.name + "?",
+                              message: files
+                                  ? "Its worlds, packs and mods can stay in Files, or be deleted with it. Deleted files cannot be brought back."
+                                  : "The imported build and Minecraft’s own worlds are not touched.",
+                              symbol: "trash.fill", actions: actions)
+    }
+
+    private func delete(_ profile: GameProfile, deleteFiles: Bool) {
+        profileStore.delete(profile, deleteFiles: deleteFiles)
+        inbox.post(.info, "Installation deleted", profile.name)
+        revision += 1
+    }
+
+    // MARK: - Play
+
+    func readiness(for profile: GameProfile) -> EngineReadiness {
+        guard let engine = engines[profile.engine] else {
+            return .unavailable(profile.engine.title + " is not part of this build of Blockintouch.")
+        }
+        return engine.readiness(for: profile)
+    }
+
+    /// Whether Play must send the player to sign in first.
+    func needsJavaAccount(_ profile: GameProfile) -> Bool {
+        profile.engine == .horizon && accounts.selected?.ownsJava != true
+    }
+
+    /// Takes the player to whatever makes a profile playable.
+    func fixSetup(for profile: GameProfile) {
+        select(profile)
+        switch profile.engine {
+        case .bedrockIPA:
+            // a missing or unknown build is fixed in the editor; anything else (LiveContainer) in Builds
+            if !bedrock.builds.isEmpty && !bedrock.builds.contains(where: { $0.id == profile.version }) {
+                sheet = .editor(profile, profile.engine)
+            } else {
+                page = .builds
+            }
+        case .horizon:
+            if needsJavaAccount(profile) && horizon.installedVersions.contains(profile.version) {
+                // resources are there, only the account is missing
+                if accounts.selected == nil { signIn() } else { page = .accounts }
+            } else {
+                page = .horizon
+            }
+        case .amethyst:
+            sheet = .classicHelp
+        }
+    }
+
+    func play(_ profile: GameProfile) {
+        guard launch == nil else { return }
+        guard working == nil else {
+            inbox.post(.info, "One moment", "Wait for the current import to finish.")
+            return
+        }
+        select(profile)
+        guard let engine = engines[profile.engine] else {
+            fail("Can’t start this game", profile.engine.title + " is not part of this build of Blockintouch.")
+            return
+        }
+        switch engine.readiness(for: profile) {
+        case .unavailable(let reason):
+            fail("Not available on this device", reason)
+        case .needsSetup(let reason):
+            alert = LauncherAlert(title: "One thing to set up", message: reason, symbol: "wrench.and.screwdriver.fill", actions: [
+                .init(title: "Fix it") { [weak self] in self?.fixSetup(for: profile) },
+                .init(title: "Not now")
+            ])
+        case .ready:
+            if needsJavaAccount(profile) {
+                alert = LauncherAlert(title: "Sign in to play Java Edition",
+                                      message: "Horizon needs a Microsoft account that owns Minecraft: Java Edition.",
+                                      symbol: "person.crop.circle.badge.exclamationmark", actions: [
+                    .init(title: "Sign in with Microsoft") { [weak self] in self?.signIn() },
+                    .init(title: "Choose an account") { [weak self] in self?.page = .accounts },
+                    .init(title: "Cancel")
+                ])
+            } else {
+                start(profile, with: engine)
+            }
+        }
+    }
+
+    private func start(_ profile: GameProfile, with engine: GameEngine) {
+        launchToken += 1
+        let token = launchToken
+        launch = Launch(profileID: profile.id, progress: TaskProgress(title: "Getting ready", detail: profile.name))
+        setAwake(true)
+        log.append("Starting " + profile.name + " with " + profile.engine.title)
+        launchTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                var session: GameSession?
+                // only Horizon takes the session; Amethyst signs in by itself
+                if profile.engine == .horizon, let account = accounts.selected {
+                    report(TaskProgress(title: "Signing in", detail: account.name), token: token)
+                    session = try await accounts.session(for: account)
+                }
+                try Task.checkCancellation()
+                beginPlaySession(profile)
+                try await engine.launch(profile, session: session, progress: { [weak self] value in
+                    // engines report from the main thread; apply at once so it shows before a long step
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated { self?.report(value, token: token) }
+                    } else {
+                        Task { @MainActor in self?.report(value, token: token) }
+                    }
+                })
+                guard token == launchToken else { return }
+                ChunkyHaptics.success()
+                log.append(profile.name + " started.")
+                switch profile.engine {
+                case .bedrockIPA: inbox.post(.success, "Opened in LiveContainer", profile.name)
+                case .amethyst: inbox.post(.success, "Opened Amethyst", "Choose \(profile.version) there and press Play.")
+                case .horizon:
+                    // launch returns just before Horizon takes over: leave the screen awake for the game
+                    launch = nil
+                    launchTask = nil
+                    return
+                }
+            } catch is CancellationError {
+                if token == launchToken { playSession = nil }
+            } catch {
+                guard token == launchToken else { return }
+                playSession = nil
+                if !Task.isCancelled { fail("Minecraft didn’t start", error.localizedDescription) }
+            }
+            guard token == launchToken else { return }
+            launch = nil
+            launchTask = nil
+            setAwake(false)
+        }
+    }
+
+    private func report(_ value: TaskProgress, token: Int) {
+        guard token == launchToken, launch != nil, launch?.cancelling == false else { return }
+        if launch?.progress.title != value.title { log.append(value.title + (value.detail.isEmpty ? "" : " · " + value.detail)) }
+        launch?.progress = value
+    }
+
+    func cancelLaunch() {
+        guard launch != nil, launch?.cancelling == false else { return }
+        log.append("Launch cancelled.")
+        launch?.cancelling = true
+        launchTask?.cancel()
+    }
+
+    private func setAwake(_ on: Bool) {
+        UIApplication.shared.isIdleTimerDisabled = on && settings.keepScreenAwake
+    }
+
+    // MARK: - Playtime
+
+    private func beginPlaySession(_ profile: GameProfile) {
+        let inApp = profile.engine == .horizon
+        playSession = PlaySession(profileID: profile.id, inApp: inApp, since: inApp ? Date() : nil)
+        profileStore.markPlayed(profile.id, seconds: 0)
+    }
+
+    private func credit(_ session: PlaySession) {
+        guard let since = session.since else { return }
+        let seconds = min(max(0, Date().timeIntervalSince(since)), 12 * 3600)
+        profileStore.markPlayed(session.profileID, seconds: seconds)
+    }
+
+    private func leftForeground() {
+        guard var session = playSession else { return }
+        if session.inApp {
+            credit(session)
+            session.since = nil
+        } else {
+            session.since = Date()
+        }
+        playSession = session
+    }
+
+    private func enteredForeground() {
+        guard var session = playSession else { return }
+        if session.inApp {
+            if session.since == nil { session.since = Date() }
+            playSession = session
+        } else if session.since != nil {
+            credit(session)
+            playSession = nil
+        }
+    }
+
+    /// iOS may have closed the launcher while a handed-off game ran. Count it only if that was recent.
+    private func recoverPlaySession() {
+        guard let data = UserDefaults.standard.data(forKey: Self.sessionKey),
+              let session = try? JSONDecoder().decode(PlaySession.self, from: data) else { return }
+        if !session.inApp, let since = session.since, Date().timeIntervalSince(since) < 3 * 3600 { credit(session) }
+        UserDefaults.standard.removeObject(forKey: Self.sessionKey)
+    }
+
+    private func watchAppState() {
+        // queue nil: delivered at once on the posting (main) thread, even while Horizon owns the run loop
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in
+                guard Thread.isMainThread else { return }
+                MainActor.assumeIsolated { self?.leftForeground() }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
+                guard Thread.isMainThread else { return }
+                MainActor.assumeIsolated { self?.enteredForeground() }
+            }
+        ]
+    }
+
+    // MARK: - Alerts
+
+    func fail(_ title: String, _ message: String) {
+        ChunkyHaptics.failure()
+        log.append(title + ": " + message)
+        alert = LauncherAlert(title: title, message: message, actions: [
+            .init(title: "OK"),
+            .init(title: "Show activity") { [weak self] in self?.page = .activity }
+        ])
+    }
+
+    // MARK: - Sign-in
+
+    func signIn() {
+        sheet = .signIn
+        guard signInTask == nil else { return }
+        signInToken += 1
+        let token = signInToken
+        signingIn = true
+        log.append("Microsoft sign-in started.")
+        signInTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let account = try await accounts.signIn()
+                guard token == signInToken else { return }
+                accounts.selectedID = account.id
+                ChunkyHaptics.success()
+                inbox.post(account.ownsJava ? .success : .warning, "Signed in as " + account.name,
+                           account.ownsJava ? "This account owns Minecraft: Java Edition."
+                                            : "This account doesn’t own Java Edition, which Horizon needs.")
+                if case .signIn? = sheet { sheet = nil }
+            } catch {
+                guard token == signInToken else { return }
+                if !(error is CancellationError) && !Task.isCancelled {
+                    if case .signIn? = sheet { sheet = nil }
+                    fail("Sign-in didn’t finish", error.localizedDescription)
+                }
+            }
+            guard token == signInToken else { return }
+            signingIn = false
+            signInTask = nil
+        }
+    }
+
+    func cancelSignIn() {
+        guard signInTask != nil else { return }
+        signInToken += 1
+        signInTask?.cancel()
+        signInTask = nil
+        signingIn = false
+        accounts.cancelSignIn()
+        log.append("Sign-in cancelled.")
+    }
+
+    func confirmRemove(_ account: MinecraftAccount) {
+        alert = LauncherAlert(title: "Remove " + account.name + "?",
+                              message: "Its saved sign-in is erased from this device. Worlds and installations stay.",
+                              symbol: "person.crop.circle.badge.minus", actions: [
+            .init(title: "Remove account", destructive: true) { [weak self] in self?.accounts.remove(account) },
+            .init(title: "Cancel")
+        ])
+    }
+
+    // MARK: - Files
+
+    func requestImport(_ request: LauncherImport) {
+        importRequest = request
+        importerShown = true
+    }
+
+    var importTypes: [UTType] {
+        switch importRequest {
+        case .ipa: [UTType(filenameExtension: "ipa") ?? .zip, .zip]
+        case .horizon: [.zip, .folder]
+        case .content, .none: [.data, .folder]
+        }
+    }
+
+    func picked(_ result: Result<URL, Error>) {
+        guard let request = importRequest else { return }
+        switch result {
+        case .success(let url): runImport(request, from: url)
+        case .failure(let error): fail("Couldn’t open that file", error.localizedDescription)
+        }
+    }
+
+    func runImport(_ request: LauncherImport, from url: URL) {
+        guard working == nil, launch == nil else {
+            inbox.post(.info, "One moment", "Wait for the current task to finish.")
+            return
+        }
+        workToken += 1
+        let token = workToken
+        working = TaskProgress(title: "Importing", detail: url.lastPathComponent)
+        log.append("Importing " + url.lastPathComponent)
+        setAwake(true)
+        let progress: (TaskProgress) -> Void = { [weak self] value in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { if self?.workToken == token && self?.working != nil { self?.working = value } }
+            } else {
+                Task { @MainActor in if self?.workToken == token && self?.working != nil { self?.working = value } }
+            }
+        }
+        Task {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                switch request {
+                case .ipa:
+                    let build = try await bedrock.importIPA(from: url, progress: progress)
+                    imported(build)
+                case .horizon:
+                    try await horizon.importResources(from: url, progress: progress)
+                    horizon.load()
+                    importedHorizon()
+                case .content(let profile):
+                    let kind = try await content.importContent(url, into: profile)
+                    inbox.post(.success, "Added to " + profile.name, url.lastPathComponent + " · " + kind.launcherTitle)
+                }
+                ChunkyHaptics.success()
+                log.append("Imported " + url.lastPathComponent)
+                rememberImported(url)
+            } catch is CancellationError {
+                log.append("Import cancelled.")
+            } catch {
+                fail("Import didn’t work", error.localizedDescription)
+            }
+            working = nil
+            setAwake(false)
+            scanInbox()
+            revision += 1
+        }
+    }
+
+    private func imported(_ build: BedrockBuild) {
+        inbox.post(build.isEncrypted ? .warning : .success, "Minecraft \(build.version) imported",
+                   build.isEncrypted ? "This copy is still encrypted and won’t run sideloaded."
+                                     : "Next: install it in LiveContainer.")
+        if profiles(for: .bedrock).isEmpty {
+            let profile = GameProfile(name: build.isPreview ? "Minecraft Preview" : "Minecraft", engine: .bedrockIPA,
+                                      version: build.id, icon: LauncherArt.bedrockBlock)
+            profileStore.add(profile)
+            select(profile)
+        }
+    }
+
+    private func importedHorizon() {
+        inbox.post(.success, "Horizon resources imported", "Java Edition is one step closer.")
+        if profiles(for: .java).isEmpty {
+            let profile = GameProfile(name: "Horizon", engine: .horizon,
+                                      version: horizon.installedVersions.last ?? HorizonResources.minecraftVersion,
+                                      icon: LauncherArt.grassBlock)
+            profileStore.add(profile)
+            select(profile)
+        }
+    }
+
+    func deleteBuild(_ build: BedrockBuild) {
+        alert = LauncherAlert(title: "Delete Minecraft " + build.version + "?",
+                              message: "The imported IPA is removed from Blockintouch. A copy installed in LiveContainer stays there.",
+                              symbol: "trash.fill", actions: [
+            .init(title: "Delete build", destructive: true) { [weak self] in
+                guard let self else { return }
+                bedrock.delete(build)
+                revision += 1
+            },
+            .init(title: "Cancel")
+        ])
+    }
+
+    func deleteHorizon(_ version: String) {
+        alert = LauncherAlert(title: "Delete Horizon resources \(version)?",
+                              message: "You would need to prepare and import them again to play.",
+                              symbol: "trash.fill", actions: [
+            .init(title: "Delete", destructive: true) { [weak self] in
+                guard let self else { return }
+                horizon.delete(version: version)
+                revision += 1
+            },
+            .init(title: "Cancel")
+        ])
+    }
+
+    func delete(_ item: ContentLibrary.Item) {
+        alert = LauncherAlert(title: "Delete " + item.name + "?", message: "This cannot be undone.",
+                              symbol: "trash.fill", actions: [
+            .init(title: "Delete", destructive: true) { [weak self] in
+                guard let self else { return }
+                content.delete(item)
+                revision += 1
+            },
+            .init(title: "Cancel")
+        ])
+    }
+
+    func exportWorld(_ item: ContentLibrary.Item) {
+        guard working == nil else { return }
+        working = TaskProgress(title: "Packing world", detail: item.name)
+        Task {
+            do {
+                let url = try await content.exportWorld(item)
+                sheet = .share(url)
+            } catch {
+                fail("Couldn’t export the world", error.localizedDescription)
+            }
+            working = nil
+        }
+    }
+
+    /// A file opened in Blockintouch from Files, AirDrop or another app.
+    func open(_ url: URL) {
+        guard url.isFileURL else {
+            page = .play
+            return
+        }
+        // progress and errors show on the page, not under a sheet
+        if !signingIn { sheet = nil }
+        switch url.pathExtension.lowercased() {
+        case "ipa":
+            page = .builds
+            edition = .bedrock
+            runImport(.ipa, from: url)
+        case "mcworld", "mcpack", "mcaddon", "mctemplate":
+            addOpened(url, to: .bedrock)
+        case "jar", "hmod", "hshader":
+            addOpened(url, to: .java)
+        default:
+            openedFile = url
+        }
+    }
+
+    private func addOpened(_ url: URL, to edition: GameEdition) {
+        guard let profile = selectedProfile(for: edition) else {
+            alert = LauncherAlert(title: "Make an installation first",
+                                  message: url.lastPathComponent + " needs a " + edition.title + " installation to go into.",
+                                  actions: [
+                .init(title: "New installation") { [weak self] in
+                    self?.sheet = .editor(nil, edition == .bedrock ? .bedrockIPA : .horizon)
+                },
+                .init(title: "Cancel")
+            ])
+            return
+        }
+        select(profile)
+        page = .content
+        runImport(.content(profile), from: url)
+    }
+
+    // MARK: - Onboarding
+
+    func finishOnboarding() {
+        UserDefaults.standard.set(true, forKey: Self.onboardingKey)
+        onboardingShown = false
+    }
+
+    func showOnboarding() { onboardingShown = true }
+}
+
+extension ContentLibrary.Item.Kind {
+    var launcherTitle: String {
+        switch self {
+        case .world: "World"
+        case .resourcePack: "Resource pack"
+        case .shaderPack: "Shader pack"
+        case .mod: "Mod"
+        case .bedrockContent: "Bedrock content"
+        }
+    }
+}

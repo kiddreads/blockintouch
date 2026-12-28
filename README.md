@@ -1,0 +1,17 @@
+# Blockintouch
+
+A touch-first iPadOS / iOS launcher for Minecraft that follows the ideas of the macOS launcher
+Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chunky touch UI.
+
+- **Bedrock**: your own Minecraft for iOS `.ipa`, imported and run through LiveContainer.
+- **Java #1 — Horizon**: Minecraft Java 26.4.1 rewritten natively in Rust (horizon-rust/horizon, LGPL-3.0),
+  built for `aarch64-apple-ios` in CI and loaded in-process. Resources are prepared on a computer from
+  your own copy with Horizon's launcher (`horizon-launcher prepare --download`) and imported in the app.
+- **Java #2 — Classic (JVM)**: the Amethyst-iOS (GPL-3.0) path; needs JIT. Hands off to Amethyst for now.
+
+Builds: every push to `main` builds an unsigned `Blockintouch.ipa` in GitHub Actions and publishes it as a
+release. Install it with SideStore.
+
+Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft, or with the
+Blockintosh project. You need your own Minecraft licences. Licensed AGPL-3.0 (see LICENSE); it reuses
+Blockintosh UI code (AGPL-3.0).

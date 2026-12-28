@@ -1,0 +1,21 @@
+// Blockintouch: a touch launcher for Minecraft, in the spirit of Blockintosh. AGPL-3.0.
+
+import SwiftUI
+
+@main
+@MainActor
+struct BlockintouchApp: App {
+    @StateObject private var model = LauncherModel()
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some Scene {
+        WindowGroup {
+            LauncherRootView()
+                .environmentObject(model)
+                .onOpenURL { model.open($0) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.refresh() }
+        }
+    }
+}

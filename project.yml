@@ -1,0 +1,77 @@
+name: Blockintouch
+options:
+  bundleIdPrefix: com.blockintouch
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation
+    from: "0.9.19"
+targets:
+  Blockintouch:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/Blockintouch
+      - path: Resources
+        buildPhase: resources
+    dependencies:
+      - package: ZIPFoundation
+    info:
+      path: Sources/Blockintouch/App/Info.plist
+      properties:
+        CFBundleDisplayName: Blockintouch
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        UIApplicationSupportsIndirectInputEvents: true
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UILaunchScreen: {}
+        UIDeviceFamily: [1, 2]
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        LSApplicationQueriesSchemes:
+          - livecontainer
+          - sidestore
+          - amethyst
+          - minecraft
+        CFBundleURLTypes:
+          - CFBundleURLName: com.blockintouch.url
+            CFBundleURLSchemes: [blockintouch]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: iOS App
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.apple.itunes.ipa, public.zip-archive, com.pkware.zip-archive]
+          - CFBundleTypeName: Minecraft content
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.data]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.apple.itunes.ipa
+            UTTypeDescription: iOS App
+            UTTypeConformsTo: [public.zip-archive]
+            UTTypeTagSpecification:
+              public.filename-extension: [ipa]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.blockintouch.app
+        SWIFT_VERSION: "5.10"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        # Horizon runs the game on the main thread, whose stack iOS makes 1 MiB unless the app asks.
+        OTHER_LDFLAGS: ["-Wl,-stack_size,0x4000000"]
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks"]
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"

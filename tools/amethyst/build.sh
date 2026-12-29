@@ -1,0 +1,127 @@
+#!/bin/bash
+# Builds Amethyst (github.com/AngelAuraMC/Amethyst-iOS) as an embeddable payload for
+# Blockintouch.app: its native code as one dylib (AngelAuraAmethyst, with
+# tools/amethyst/BlockintouchBridge.m added and main() renamed), the renderer and LWJGL
+# libraries it ships, its Java jars, and the iOS arm64 Java runtimes it uses.
+#
+#   AMETHYST_COMMIT=<sha> [AMETHYST_JRES="8 17 21 25"] tools/amethyst/build.sh
+#
+# Writes out/amethyst/, laid out like the inside of the .app (CI copies it in after xcodebuild):
+#   AngelAuraAmethyst            the dylib (Amethyst's Java side System.load()s it from BUNDLE_PATH)
+#   Frameworks/                  MoltenVK, ANGLE, gl4es, MobileGlues, OSMesa, LWJGL, OpenAL...
+#   libs/ libs_caciocavallo*/    launcher.jar, lwjgl.jar, patchjna_agent.jar, Caciocavallo
+#   java_runtimes/java-N-openjdk OpenJDK runtimes (no bin/include/man, notices kept)
+#   en.lproj/Localizable.strings UniversalJIT26*.js glfw_keycodes.plist log4j-rce-patch-*.xml
+#   Amethyst-LICENSE.txt Amethyst-NOTICE.txt
+# and out/amethyst-assets/ (Amethyst's image sets, merged into Blockintouch's asset catalog).
+set -euo pipefail
+
+: "${AMETHYST_REPO:=AngelAuraMC/Amethyst-iOS}"
+: "${AMETHYST_COMMIT:?set AMETHYST_COMMIT}"
+: "${AMETHYST_JRES:=8 17 21 25}"
+: "${AMETHYST_JRE_BASE:=https://assets.angelauramc.dev/openjdk/ios-arm64}"
+
+ROOT="$(pwd)"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SRC="$ROOT/amethyst-src"
+OUT="$ROOT/out/amethyst"
+ASSETS="$ROOT/out/amethyst-assets"
+SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+JOBS="$(sysctl -n hw.logicalcpu)"
+BOOTJDK="${BOOTJDK:-$JAVA_HOME/bin}"
+
+echo "== Amethyst ${AMETHYST_COMMIT::7}, runtimes: $AMETHYST_JRES"
+rm -rf "$SRC" "$OUT" "$ASSETS"
+git init -q "$SRC"
+cd "$SRC"
+git remote add origin "https://github.com/${AMETHYST_REPO}.git"
+git fetch -q --depth 1 origin "$AMETHYST_COMMIT"
+git checkout -q FETCH_HEAD
+git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
+
+echo "== Patch: Amethyst's executable becomes a dylib with Blockintouch's entry points"
+cp "$HERE/BlockintouchBridge.m" Natives/BlockintouchBridge.m
+CM=Natives/CMakeLists.txt
+grep -q '^add_executable(AngelAuraAmethyst' "$CM"
+sed -i '' 's/^add_executable(AngelAuraAmethyst/add_library(AngelAuraAmethyst SHARED/' "$CM"
+perl -0pi -e 's/set_target_properties\(AngelAuraAmethyst PROPERTIES.*?\)\n//s' "$CM"
+cat >> "$CM" <<'EOF'
+
+# Blockintouch: embedded as a dylib at the root of Blockintouch.app (BUNDLE_PATH/AngelAuraAmethyst)
+target_sources(AngelAuraAmethyst PRIVATE BlockintouchBridge.m)
+set_source_files_properties(main.m PROPERTIES COMPILE_DEFINITIONS "main=amethyst_app_main")
+set_target_properties(AngelAuraAmethyst PROPERTIES PREFIX "" SUFFIX "" OUTPUT_NAME AngelAuraAmethyst
+  INSTALL_NAME_DIR "@executable_path" BUILD_WITH_INSTALL_NAME_DIR ON)
+EOF
+tail -8 "$CM"
+
+COMMON=(-DCMAKE_CROSSCOMPILING=true -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=aarch64
+        -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+        -DCMAKE_C_FLAGS="-arch arm64" -DCMAKE_POLICY_VERSION_MINIMUM=3.5)
+BUILD="$SRC/Natives/build"
+mkdir -p "$BUILD/mobileglues"
+
+echo "== MobileGlues"
+(cd "$BUILD/mobileglues" && cmake -DMACOS=1 "${COMMON[@]}" "$SRC/Natives/external/MobileGlues/src/main/cpp/")
+cmake --build "$BUILD/mobileglues" --config RelWithDebInfo -j"$JOBS" --target mobileglues
+cp "$BUILD/mobileglues/libmobileglues.dylib" "$BUILD/"
+cp "$SRC/Natives/external/MobileGlues/src/main/cpp/libraries/ios/libspirv-cross-c-shared.0.dylib" "$BUILD/"
+
+echo "== Natives"
+(cd "$BUILD" && cmake -DCMAKE_BUILD_TYPE=Release "${COMMON[@]}" \
+    -DCONFIG_BRANCH=main -DCONFIG_COMMIT="${AMETHYST_COMMIT::7}" -DCONFIG_RELEASE=1 ..)
+cmake --build "$BUILD" --config Release -j"$JOBS"
+rm -f "$BUILD/libawt_headless.dylib"
+test -f "$BUILD/AngelAuraAmethyst"
+file "$BUILD/AngelAuraAmethyst"
+nm -gU "$BUILD/AngelAuraAmethyst" | grep -E ' _bit_ame_' || { echo "bridge symbols missing"; exit 1; }
+
+echo "== Java (launcher.jar, lwjgl.jar, patchjna_agent.jar)"
+make -C JavaApp -j"$JOBS" BOOTJDK="$BOOTJDK"
+
+echo "== Payload"
+mkdir -p "$OUT/Frameworks" "$OUT/libs" "$OUT/libs_caciocavallo" "$OUT/libs_caciocavallo17" "$OUT/en.lproj" "$OUT/java_runtimes"
+cp "$BUILD/AngelAuraAmethyst" "$OUT/"
+cp -R Natives/resources/Frameworks/. "$OUT/Frameworks/"
+cp "$BUILD"/*.dylib "$OUT/Frameworks/"
+cp -R JavaApp/libs/others/. "$OUT/libs/"
+cp JavaApp/build/*.jar "$OUT/libs/"
+cp -R JavaApp/libs/caciocavallo/. "$OUT/libs_caciocavallo/"
+cp -R JavaApp/libs/caciocavallo17/. "$OUT/libs_caciocavallo17/"
+cp Natives/resources/en.lproj/Localizable.strings "$OUT/en.lproj/"
+cp Natives/resources/UniversalJIT26.js Natives/resources/UniversalJIT26Extension.js \
+   Natives/resources/glfw_keycodes.plist Natives/resources/log4j-rce-patch-*.xml "$OUT/"
+cp LICENSE "$OUT/Amethyst-LICENSE.txt"
+{
+  echo "Blockintouch embeds Angel Aura Amethyst (https://github.com/${AMETHYST_REPO}, commit ${AMETHYST_COMMIT}),"
+  echo "GPL-3.0, combined with Blockintouch (AGPL-3.0) under section 13 of the AGPL-3.0. Its full licence is"
+  echo "Amethyst-LICENSE.txt. Amethyst's third-party components and their licences, from its README:"
+  echo
+  sed -n '/## Third party components/,$p' README.md
+  echo
+  echo "MobileGlues (https://github.com/MobileGL-Dev/MobileGlues): LGPL-2.1."
+  echo "The Java runtimes in java_runtimes/ are OpenJDK builds (GPL-2.0 with the Classpath Exception);"
+  echo "each keeps its LICENSE and legal/ notices."
+} > "$OUT/Amethyst-NOTICE.txt"
+
+mkdir -p "$ASSETS"
+for set in Natives/Assets.xcassets/*.imageset; do cp -R "$set" "$ASSETS/"; done
+
+echo "== Java runtimes"
+JRE_TMP="$ROOT/out/jre-download"
+mkdir -p "$JRE_TMP"
+for v in $AMETHYST_JRES; do
+  dest="$OUT/java_runtimes/java-$v-openjdk"
+  rm -rf "$JRE_TMP"/* && mkdir -p "$dest"
+  curl -fsSL --retry 3 -o "$JRE_TMP/jre$v.zip" "$AMETHYST_JRE_BASE/jre$v-ios-aarch64.zip"
+  (cd "$JRE_TMP" && unzip -q "jre$v.zip")
+  tar xf "$JRE_TMP"/jre"$v"-*.tar.xz -C "$dest"
+  rm -rf "$dest"/{bin,include,jre,man,lib/{ct.sym,jspawnhelper,libjsig.dylib,src.zip,tools.jar}}
+  cp "$BUILD/libawt_xawt.dylib" "$dest/lib/"
+  test -f "$dest/release" && grep JAVA_VERSION "$dest/release" || true
+done
+rm -rf "$JRE_TMP"
+
+chmod -R u+rwX,go+rX "$OUT"
+echo "== Sizes"
+du -sh "$OUT" "$OUT"/* | sort -h | tail -20

@@ -23,6 +23,12 @@ env:
   # Patches to Horizon will live here. While the folder exists, a hash of it is appended to the engine
   # and cargo cache keys (both jobs compute it the same way); without it the keys are unchanged.
   HORIZON_PATCH_DIR: horizon-patch
+  # Amethyst (AngelAuraMC/Amethyst-iOS), the classic Java engine built into the app
+  # (tools/amethyst/build.sh). Bump deliberately; the payload cache is keyed by it.
+  AMETHYST_REPO: AngelAuraMC/Amethyst-iOS
+  AMETHYST_COMMIT: f98c4133c72d39e06ceac42b57cc4477c52105fc
+  # Java runtimes in the IPA (Minecraft <=1.16: 8, 1.17-1.20.4: 17, 1.20.5-1.21: 21, 26.x: 25).
+  AMETHYST_JRES: "8 17 21 25"
   XCODEGEN_VERSION: "2.49.1"
   IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 
@@ -94,10 +100,54 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
 
+  amethyst:
+    name: Amethyst payload (classic Java, aarch64-apple-ios)
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Amethyst payload key
+        id: ame
+        shell: bash
+        run: |
+          echo "key=amethyst-ios-${AMETHYST_COMMIT}-jre$(echo $AMETHYST_JRES | tr ' ' '-')-$(cat tools/amethyst/build.sh tools/amethyst/BlockintouchBridge.m | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - name: Cache the built payload
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            out/amethyst
+            out/amethyst-assets
+          key: ${{ steps.ame.outputs.key }}
+      - name: JDK 8 (Amethyst's Java classes)
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "8"
+      - name: Build Amethyst
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          bash tools/amethyst/build.sh 2>&1 | tee amethyst-build.log
+      - name: Payload size
+        shell: bash
+        run: du -sh out/amethyst out/amethyst/* | sort -h
+      - name: Upload Amethyst log on failure
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: amethyst-log
+          path: amethyst-build.log
+          retention-days: 3
+          if-no-files-found: ignore
+
   app:
     name: Blockintouch.ipa
     runs-on: macos-26
-    needs: horizon
+    needs: [horizon, amethyst]
     # Builds without the engine if that job failed, but not when the run was superseded.
     if: '!cancelled()'
     timeout-minutes: 40
@@ -119,6 +169,26 @@ jobs:
         with:
           path: out/libhorizon_ios.dylib
           key: horizon-ios-${{ env.HORIZON_COMMIT }}-${{ env.HORIZON_PROFILE }}-v1${{ steps.patch.outputs.suffix }}
+      - name: Amethyst payload key
+        id: ame
+        shell: bash
+        run: |
+          echo "key=amethyst-ios-${AMETHYST_COMMIT}-jre$(echo $AMETHYST_JRES | tr ' ' '-')-$(cat tools/amethyst/build.sh tools/amethyst/BlockintouchBridge.m | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - name: Amethyst payload from the amethyst job
+        if: needs.amethyst.result == 'success'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            out/amethyst
+            out/amethyst-assets
+          key: ${{ steps.ame.outputs.key }}
+      - name: Amethyst's images into the asset catalog
+        shell: bash
+        run: |
+          if [ -d out/amethyst-assets ]; then
+            cp -R out/amethyst-assets/. Sources/Blockintouch/App/Assets.xcassets/
+            ls Sources/Blockintouch/App/Assets.xcassets
+          fi
       - name: Cache XcodeGen
         uses: actions/cache@v4
         with:
@@ -175,6 +245,14 @@ jobs:
           else
             echo "HORIZON=missing" >> "$GITHUB_ENV"
           fi
+          rm -rf "$APP/AngelAuraAmethyst" "$APP/java_runtimes" "$APP/libs" "$APP/libs_caciocavallo" "$APP/libs_caciocavallo17"
+          if [ -f out/amethyst/AngelAuraAmethyst ]; then
+            cp -R out/amethyst/. "$APP/"
+            echo "AMETHYST=included (Java ${AMETHYST_JRES})" >> "$GITHUB_ENV"
+          else
+            echo "AMETHYST=missing" >> "$GITHUB_ENV"
+          fi
+          du -sh "$APP"
           mkdir -p dist/Payload
           cp -R "$APP" dist/Payload/
           (cd dist && zip -qry Blockintouch.ipa Payload)
@@ -198,5 +276,5 @@ jobs:
           TAG="build-${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" dist/Blockintouch.ipa \
             --title "Blockintouch build ${GITHUB_RUN_NUMBER}" \
-            --notes "Commit ${GITHUB_SHA::7}. Horizon engine: ${HORIZON} (horizon-rust/horizon@${HORIZON_COMMIT::7}). Install with SideStore." \
-            --target "$GITHUB_SHA"
+            --notes "Commit ${GITHUB_SHA::7}. Horizon engine: ${HORIZON} (horizon-rust/horizon@${HORIZON_COMMIT::7}). Classic Java: ${AMETHYST} (${AMETHYST_REPO}@${AMETHYST_COMMIT::7}). Install with SideStore." \
+            --target "$GITHUB_SHA" $([ "$GITHUB_REF_NAME" = main ] || echo --prerelease)

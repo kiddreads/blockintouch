@@ -289,7 +289,8 @@ final class LauncherModel: ObservableObject {
 
     /// Whether Play must send the player to sign in first.
     func needsJavaAccount(_ profile: GameProfile) -> Bool {
-        profile.engine == .horizon && !(accounts.account(for: profile).map { accounts.canPlayJava($0) } ?? false)
+        (profile.engine == .horizon || (profile.engine == .amethyst && EmbeddedJava.active))
+            && !(accounts.account(for: profile).map { accounts.canPlayJava($0) } ?? false)
     }
 
     /// Takes the player to whatever makes a profile playable.
@@ -391,8 +392,9 @@ final class LauncherModel: ObservableObject {
                     try await fetchHorizon()
                 }
                 var session: GameSession?
-                // only Horizon takes the session; Amethyst signs in by itself
-                if profile.engine == .horizon, let account = accounts.account(for: profile) {
+                // Horizon and the built-in Java take the session; the Amethyst app signs in by itself
+                if profile.engine == .horizon || (profile.engine == .amethyst && EmbeddedJava.active),
+                   let account = accounts.account(for: profile) {
                     report(TaskProgress(title: "Signing in", detail: account.name), token: token)
                     session = try await accounts.session(for: account)
                     accounts.remember(account, for: profile.engine)
@@ -417,6 +419,7 @@ final class LauncherModel: ObservableObject {
                 log.append(profile.name + " started.")
                 switch profile.engine {
                 case .bedrockIPA: inbox.post(.success, "Opened in LiveContainer", profile.name)
+                case .amethyst where EmbeddedJava.active: inbox.post(.success, "Minecraft is starting", profile.name)
                 case .amethyst: inbox.post(.success, "Opened Amethyst", "Choose \(profile.version) there and press Play.")
                 case .horizon:
                     // launch returns just before Horizon takes over: leave the screen awake for the game

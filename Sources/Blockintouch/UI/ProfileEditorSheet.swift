@@ -355,9 +355,35 @@ struct ClassicJavaHelpSheet: View {
     @EnvironmentObject private var model: LauncherModel
     @Environment(\.look) private var look
     @State private var installed = DeviceCapabilities.canOpen(scheme: "amethyst")
+    @State private var builtIn = EmbeddedJava.enabled
+    @State private var jit = EmbeddedJava.jitEnabled
+    @State private var launcherError: String?
 
     var body: some View {
-        LauncherSheetScaffold(title: "Set up Classic Java", subtitle: "Runs in the Amethyst app", close: { model.sheet = nil }) {
+        LauncherSheetScaffold(title: "Set up Classic Java",
+                              subtitle: builtIn && EmbeddedJava.included ? "Runs inside Blockintouch" : "Runs in the Amethyst app",
+                              close: { model.sheet = nil }) {
+            if EmbeddedJava.included {
+                LauncherPanel(title: "BUILT-IN JAVA", badge: builtIn ? "ON" : "BETA") {
+                    Toggle(isOn: $builtIn) {
+                        Text("Play Classic Java inside Blockintouch").font(look.font(18, .bold))
+                    }
+                    .onChange(of: builtIn) { _, value in EmbeddedJava.enabled = value }
+                    LauncherNote("Amethyst’s Java \(EmbeddedJava.runtimes.map(String.init).joined(separator: ", ")), LWJGL and renderers are part of this build. "
+                                 + "Play downloads your version from Mojang (Fabric and Quilt too), then the game takes over the screen. "
+                                 + "Quitting Minecraft closes Blockintouch. Untested on iPad yet.")
+                    LauncherStep(number: 1, title: "Enable JIT for Blockintouch",
+                                 detail: "In StikDebug (or SideStore) with its VPN on. On iPadOS 26 and later, long-press Blockintouch in StikDebug, "
+                                 + "tap Assign Script and pick Java/UniversalJIT26.js in Blockintouch’s files.", done: jit)
+                    LauncherStep(number: 2, title: "Press Play", detail: "If JIT is off, Play asks StikDebug and waits.")
+                    Button("Open Amethyst’s launcher (Forge, modpacks, controls)") {
+                        do { try EmbeddedJava.openLauncher() } catch { launcherError = error.localizedDescription }
+                    }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+                    if let launcherError { LauncherNote(launcherError) }
+                }
+                .onAppear { EmbeddedJava.exportJITScript() }
+            }
             LauncherPanel(title: "STATUS", badge: installed ? "FOUND" : "NOT FOUND") {
                 Text(installed ? "Amethyst is installed." : "Amethyst isn’t installed yet.")
                     .font(look.font(20, .bold))
@@ -376,7 +402,10 @@ struct ClassicJavaHelpSheet: View {
             }
         } footer: {
             HStack(spacing: look.s(12)) {
-                Button("Check again") { installed = DeviceCapabilities.canOpen(scheme: "amethyst") }
+                Button("Check again") {
+                    installed = DeviceCapabilities.canOpen(scheme: "amethyst")
+                    jit = EmbeddedJava.jitEnabled
+                }
                     .buttonStyle(.chunky(.secondary, fill: true))
                 Button("Done") { model.sheet = nil }
                     .buttonStyle(.chunky(.primary, fill: true))

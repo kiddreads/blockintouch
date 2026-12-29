@@ -8,12 +8,17 @@ workflows:
     max_build_duration: 90
     environment:
       xcode: latest
+      # Amethyst's Java classes build with JDK 8 (tools/amethyst/build.sh).
+      java: 1.8
       vars:
         # Keep these in step with .github/workflows/build.yml.
         HORIZON_REPO: horizon-rust/horizon
         HORIZON_COMMIT: ec103f73863e7c82b0de8d8499a990bf75b0d7a1
         HORIZON_PROFILE: fast
         HORIZON_PATCH_DIR: horizon-patch
+        AMETHYST_REPO: AngelAuraMC/Amethyst-iOS
+        AMETHYST_COMMIT: f98c4133c72d39e06ceac42b57cc4477c52105fc
+        AMETHYST_JRES: "8 17 21 25"
         XCODEGEN_VERSION: "2.49.1"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     triggering:
@@ -98,6 +103,27 @@ workflows:
           nm -gU out/libblockintouch_prepare.dylib | grep -q _bit_prepare_assemble
           mkdir -p "$CACHE/$KEY" && cp out/libblockintouch_prepare.dylib "$CACHE/$KEY/"
           rm -rf "$CARGO_TARGET_DIR"
+      - name: Amethyst payload (only when its commit, runtimes or build script changed)
+        script: |
+          KEY="amethyst-ios-${AMETHYST_COMMIT}-jre$(echo $AMETHYST_JRES | tr ' ' '-')-$(cat tools/amethyst/build.sh tools/amethyst/BlockintouchBridge.m | shasum -a 256 | cut -c1-12)"
+          CACHE="$HOME/blockintouch-cache/amethyst"
+          mkdir -p "$CACHE" out
+          find "$CACHE" -mindepth 1 -maxdepth 1 ! -name "$KEY" -exec rm -rf {} +
+          if [ -f "$CACHE/$KEY/amethyst/AngelAuraAmethyst" ]; then
+            echo "Cached Amethyst payload matches: skipping its build."
+          else
+            if [ -x /usr/libexec/java_home ] && /usr/libexec/java_home -v 1.8 >/dev/null 2>&1; then
+              export JAVA_HOME="$(/usr/libexec/java_home -v 1.8)"
+            fi
+            bash tools/amethyst/build.sh
+            rm -rf "$CACHE/$KEY" && mkdir -p "$CACHE/$KEY"
+            cp -R out/amethyst out/amethyst-assets "$CACHE/$KEY/"
+            rm -rf amethyst-src out/jre-download
+          fi
+          rm -rf out/amethyst out/amethyst-assets
+          cp -R "$CACHE/$KEY/amethyst" "$CACHE/$KEY/amethyst-assets" out/
+          # Amethyst's image sets go into the asset catalog before the app is built.
+          cp -R out/amethyst-assets/. Sources/Blockintouch/App/Assets.xcassets/
       - name: XcodeGen
         script: |
           DIST="$HOME/blockintouch-cache/xcodegen-$XCODEGEN_VERSION"
@@ -124,9 +150,12 @@ workflows:
           if [ -f out/libhorizon_ios.dylib ]; then cp out/libhorizon_ios.dylib "$APP/Frameworks/"; else echo "Horizon engine missing"; fi
           rm -f "$APP/Frameworks/libblockintouch_prepare.dylib"
           if [ -f out/libblockintouch_prepare.dylib ]; then cp out/libblockintouch_prepare.dylib "$APP/Frameworks/"; else echo "Preparer missing"; fi
+          rm -rf "$APP/AngelAuraAmethyst" "$APP/java_runtimes" "$APP/libs" "$APP/libs_caciocavallo" "$APP/libs_caciocavallo17"
+          if [ -f out/amethyst/AngelAuraAmethyst ]; then cp -R out/amethyst/. "$APP/"; else echo "Amethyst payload missing"; fi
+          du -sh "$APP"
           # Ad-hoc sign with the entitlements (extra memory, extended addressing) so the store that
           # installs Blockintouch asks for them; Minecraft for iOS runs in this process and needs them.
-          find "$APP/Frameworks" -name "*.dylib" -exec codesign --force --sign - --timestamp=none {} \;
+          find "$APP" -name "*.dylib" -exec codesign --force --sign - --timestamp=none {} \;
           codesign --force --sign - --timestamp=none --entitlements Sources/Blockintouch/App/Blockintouch.entitlements "$APP"
           codesign -d --entitlements - "$APP" 2>/dev/null | grep -E "increased-memory|extended-virtual" || { echo "entitlements missing"; exit 1; }
           rm -rf dist && mkdir -p dist/Payload

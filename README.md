@@ -9,7 +9,13 @@ Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chun
   Edition and use **Download** in Versions (the on-device download is not in this build yet).
   Importing an already prepared resources folder or zip stays available as an advanced option.
   Without internet, singleplayer works with the profile saved at the last sign-in.
-- **Java #2 — Classic (JVM)**: the Amethyst-iOS (GPL-3.0) path; needs JIT. Hands off to Amethyst for now.
+- **Java #2 — Classic (JVM)**: Amethyst-iOS (AngelAuraMC/Amethyst-iOS, GPL-3.0) built into the app
+  (`tools/amethyst/build.sh`): its launcher core, OpenJDK 8/17/21/25 for iOS, LWJGL3, renderers
+  (MobileGlues, gl4es, ANGLE, MoltenVK/Zink) and touch/controller/keyboard input. Any Mojang version,
+  Fabric and Quilt; Forge and Modrinth modpacks through Amethyst's own launcher. Needs JIT (StikDebug /
+  SideStore). Beta, off by default (Classic Java setup); otherwise it hands off to the Amethyst app.
+  Amethyst's GPL-3.0 code is combined with Blockintouch under AGPL-3.0 section 13; its licence and
+  third-party notices ship in the app (`Amethyst-LICENSE.txt`, `Amethyst-NOTICE.txt`).
 
 Builds: every push to `main` builds an unsigned `Blockintouch.ipa` in GitHub Actions and publishes it as a
 release. Install it with SideStore.

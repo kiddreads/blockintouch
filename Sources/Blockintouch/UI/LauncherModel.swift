@@ -134,6 +134,10 @@ final class LauncherModel: ObservableObject {
         scanInbox()
         recoverPlaySession()
         log.append("Blockintouch ready. \(profileStore.profiles.count) installations, \(bedrock.builds.count) Bedrock builds.")
+        if let error = BedrockRuntime.shared.takeLastError() {
+            inbox.post(.warning, "Minecraft stopped", error)
+            log.append("Minecraft: " + error)
+        }
     }
 
     /// Back in front: files may have arrived through Files, and JIT or LiveContainer may have changed.
@@ -735,9 +739,10 @@ final class LauncherModel: ObservableObject {
     }
 
     private func imported(_ build: BedrockBuild) {
+        BedrockRuntime.shared.prewarm(build) // unpack, patch and sign once, in the background
         inbox.post(build.isEncrypted ? .warning : .success, "Minecraft \(build.version) imported",
                    build.isEncrypted ? "This copy is still encrypted and won’t run sideloaded."
-                                     : "Next: install it in LiveContainer.")
+                                     : BedrockRuntime.shared.runsInApp ? "Next: set it up in Builds." : "Next: install it in LiveContainer.")
         if profiles(for: .bedrock).isEmpty {
             let profile = GameProfile(name: build.isPreview ? "Minecraft Preview" : "Minecraft", engine: .bedrockIPA,
                                       version: build.id, icon: LauncherArt.bedrockBlock)
@@ -811,6 +816,12 @@ final class LauncherModel: ObservableObject {
 
     /// A file opened in Blockintouch from Files, AirDrop or another app.
     func open(_ url: URL) {
+        if let answer = BedrockRuntime.shared.handle(url) {
+            inbox.post(answer.ok ? .success : .warning, answer.title, answer.detail)
+            edition = .bedrock
+            page = .builds
+            return
+        }
         guard url.isFileURL else {
             page = .play
             return

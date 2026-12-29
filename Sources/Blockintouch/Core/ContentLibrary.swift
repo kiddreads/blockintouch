@@ -28,6 +28,13 @@ final class ContentLibrary: ObservableObject {
 
     func items(for profile: GameProfile, kind: Item.Kind) -> [Item] {
         if kind == .bedrockContent {
+            if BedrockRuntime.shared.runsInApp && profile.engine == .bedrockIPA {
+                // Minecraft's own folders in this version's container (worlds, packs, templates)
+                let root = BedrockRuntime.shared.comMojang(forBuildID: profile.version)
+                return BedrockAddons.contentFolders.flatMap { name in
+                    list(root.appendingPathComponent(name, isDirectory: true), kind: kind) { Files.isDirectory($0) }
+                }
+            }
             return list(Self.bedrockContentFolder, kind: kind) { Self.bedrockExtensions.contains($0.pathExtension.lowercased()) }
         }
         guard profile.edition == .java else { return [] }
@@ -79,6 +86,19 @@ final class ContentLibrary: ObservableObject {
 
     func importContent(_ url: URL, into profile: GameProfile) async throws -> Item.Kind {
         let engine = profile.engine
+        if engine == .bedrockIPA, BedrockRuntime.shared.runsInApp,
+           BedrockAddons.extensions.contains(url.pathExtension.lowercased()) {
+            // straight into Minecraft's folders for this version
+            let runtime = BedrockRuntime.shared
+            try runtime.applyDataMode(forBuildID: profile.version)
+            let container = BedrockRuntime.container(forBuildID: profile.version)
+            try await Task.detached(priority: .userInitiated) {
+                try Files.reading(url) { source in _ = try BedrockAddons.install(source, into: container) }
+            }.value
+            sizes.removeAll()
+            objectWillChange.send()
+            return .bedrockContent
+        }
         let instance = AppPaths.instance(profile)
         let bedrock = AppPaths.ensure(Self.bedrockContentFolder)
         let kind = try await Task.detached(priority: .userInitiated) {
@@ -197,7 +217,10 @@ final class ContentLibrary: ObservableObject {
     func delete(_ item: Item) {
         // Only ever remove things inside Blockintouch's own Documents.
         let documents = AppPaths.documents.resolvingSymlinksInPath().path + "/"
-        guard item.url.resolvingSymlinksInPath().path.hasPrefix(documents) else { return }
+        // and Minecraft's folders in the Bedrock containers
+        let bedrock = BedrockRuntime.root.resolvingSymlinksInPath().path + "/"
+        let path = item.url.resolvingSymlinksInPath().path
+        guard path.hasPrefix(documents) || path.hasPrefix(bedrock) else { return }
         try? FileManager.default.removeItem(at: item.url)
         sizes[item.url.path] = nil
         objectWillChange.send()

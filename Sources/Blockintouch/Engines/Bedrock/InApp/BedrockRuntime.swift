@@ -1,0 +1,661 @@
+import CryptoKit
+import Foundation
+import SwiftUI
+import ZIPFoundation
+
+/// Runs your own Minecraft for iOS inside Blockintouch, the way LiveContainer runs a guest app, but
+/// for Minecraft only. The costly work happens once, when a build is imported or something it
+/// depends on changes: the IPA is unpacked into Application Support, its program is turned into a
+/// library and every binary is signed on the iPad with your certificate. Play then only writes a
+/// small launch request and relaunches Blockintouch, whose main() hands the fresh process to
+/// Minecraft (GuestBoot/BTGuestBoot.m) before any launcher UI exists.
+///
+/// Each imported version has its own data container (worlds, packs, options, Xbox sign-in), or
+/// shares one worlds folder with the others. Handing builds to LiveContainer is a hidden fallback.
+@MainActor
+final class BedrockRuntime: ObservableObject {
+    static let shared = BedrockRuntime()
+
+    /// One build, set up to run in Blockintouch: the cached, patched and signed bundle.
+    struct Install: Codable, Hashable, Sendable {
+        var buildID: String
+        /// The .app folder, relative to the app's home folder (the home moves with every update).
+        var appPath: String
+        var executable: String
+        var segCountMismatch: Bool
+        /// Which certificate signed it (see `certificateKey`); nil when it was left unsigned for JIT.
+        var signedKey: String?
+        var patchRevision: Int
+        /// The imported IPA it came from ("bytes-modified"): a re-import sets it up again.
+        var ipaStamp: String
+        /// URL schemes Minecraft declares (Xbox sign-in answers on some of them).
+        var urlSchemes: [String] = []
+        var prepared: Date = Date()
+    }
+
+    /// Minecraft settings, per imported version.
+    struct MinecraftSettings: Codable, Hashable, Sendable {
+        enum Signing: String, Codable, CaseIterable, Sendable { case automatic, certificate, jit }
+        enum DataMode: String, Codable, CaseIterable, Sendable { case own, shared }
+        var signing = Signing.automatic
+        var data = DataMode.own
+        /// Hide Blockintouch's own libraries from the game's image list.
+        var hideBlockintouch = false
+        /// "" follows the iPad's language.
+        var language = ""
+        /// Extra arguments for Minecraft, separated by spaces.
+        var arguments = ""
+        /// KEY=VALUE, one per line.
+        var environment = ""
+        var tweaksEnabled = true
+        /// Run with Blockintouch's bundle identifier instead of com.mojang.minecraftpe.
+        var useBlockintouchBundleID = false
+        /// One keychain (Xbox sign-in) for every version instead of one per version.
+        var sharedKeychain = false
+        /// Three fingers held for two seconds offer the way back to Blockintouch.
+        var backGesture = true
+    }
+
+    /// A tweak (.dylib or .framework) loaded into Minecraft at launch, in list order.
+    struct Tweak: Codable, Hashable, Identifiable, Sendable {
+        var id = UUID()
+        var name: String
+        /// The .dylib or .framework, relative to home.
+        var path: String
+        /// nil: every version; else that build's id.
+        var buildID: String?
+        var enabled = true
+        var signedKey: String?
+    }
+
+    struct State: Codable, Sendable {
+        var installs: [Install] = []
+        /// Hidden fallback: hand builds to LiveContainer instead of running them here.
+        var useLiveContainer = false
+        var settings: [String: MinecraftSettings] = [:]
+        var tweaks: [Tweak] = []
+        /// SHA-256 (prefix) of the stored certificate: what signed bundles are checked against.
+        var certificateKey: String?
+        /// Play-to-first-frame timings of the last launches, newest first.
+        var timings: [LaunchTiming] = []
+    }
+
+    /// What the last launches measured in the game's own process (see BTGuestBoot.m).
+    struct LaunchTiming: Codable, Hashable, Sendable {
+        var date: Date
+        var buildID: String
+        /// Play pressed → Minecraft's main() / → its first frame, in seconds.
+        var toMain: Double
+        var toFirstFrame: Double?
+        var availableMemory: Double?
+        var physicalMemory: Double?
+        var increasedMemoryLimit: Bool?
+        var extendedVirtualAddressing: Bool?
+        var maximumFramesPerSecond: Int?
+        var thermalState: Int?
+        var jit: Bool?
+        var hooks: [String]?
+        var tweaks: [String]?
+    }
+
+    /// Bump when the patching changes: older installs are set up again.
+    nonisolated static let patchRevision = 1
+    private static let file = "bedrock-inapp.json"
+
+    @Published private(set) var state = State()
+    @Published private(set) var certificate: BedrockCertificate.Info?
+    /// Builds being set up in the background, by build id.
+    @Published private(set) var preparing: [String: TaskProgress] = [:]
+    /// The next Play starts with every tweak off (safe mode).
+    var safeModeOnce = false
+    private var prepareTasks: [String: Task<Void, Never>] = [:]
+
+    private init() { load() }
+
+    func load() {
+        state = JSONStore.read(State.self, from: Self.file) ?? State()
+        state.installs.removeAll { !Files.exists(Self.home.appendingPathComponent($0.appPath).appendingPathComponent("Info.plist")) }
+        state.tweaks.removeAll { !Files.exists(Self.home.appendingPathComponent($0.path)) }
+        certificate = BedrockCertificate.storedInfo()
+        if certificate == nil { state.certificateKey = nil }
+        collectTiming()
+    }
+
+    private func save() { JSONStore.write(state, to: Self.file) }
+
+    // MARK: Paths
+
+    nonisolated static var home: URL { URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true) }
+    nonisolated static let rootPath = "Library/Application Support/Blockintouch/Bedrock"
+    nonisolated static var root: URL { home.appendingPathComponent(rootPath, isDirectory: true) }
+    nonisolated static var apps: URL { root.appendingPathComponent("Apps", isDirectory: true) }
+    nonisolated static var tweaksFolder: URL { root.appendingPathComponent("Tweaks", isDirectory: true) }
+    /// Worlds and packs every version shares, when a version is set to share them.
+    nonisolated static var sharedData: URL { root.appendingPathComponent("Shared/com.mojang", isDirectory: true) }
+
+    nonisolated static func containerPath(forBuildID id: String) -> String {
+        rootPath + "/Containers/" + Files.safeName(id)
+    }
+
+    /// The version's own home for Minecraft: Documents/games/com.mojang holds its worlds and packs.
+    nonisolated static func container(forBuildID id: String) -> URL {
+        home.appendingPathComponent(containerPath(forBuildID: id), isDirectory: true)
+    }
+
+    // MARK: Mode and settings
+
+    var useLiveContainer: Bool {
+        get { state.useLiveContainer }
+        set { state.useLiveContainer = newValue; save() }
+    }
+
+    var runsInApp: Bool { !state.useLiveContainer }
+
+    func settings(for buildID: String) -> MinecraftSettings { state.settings[buildID] ?? MinecraftSettings() }
+
+    func setSettings(_ settings: MinecraftSettings, for buildID: String) {
+        let old = self.settings(for: buildID)
+        state.settings[buildID] = settings
+        save()
+        if old.data != settings.data { try? applyDataMode(forBuildID: buildID) }
+    }
+
+    func install(for build: BedrockBuild) -> Install? {
+        state.installs.first { $0.buildID == build.id && $0.patchRevision == Self.patchRevision
+            && $0.ipaStamp == Self.stamp(of: build) }
+    }
+
+    nonisolated static func stamp(of build: BedrockBuild) -> String {
+        let url = AppPaths.bedrockBuilds.appendingPathComponent(build.ipaFileName)
+        return "\(Files.size(url))-\(Int(Files.modified(url).timeIntervalSince1970))"
+    }
+
+    /// iOS 26 and later only load code signed for the app's team; before that, JIT can stand in.
+    var jitAvailable: Bool {
+        if #available(iOS 26, *) { return false }
+        return BTGuestJITEnabled()
+    }
+
+    /// Whether this launch runs signed (JIT-less) or unsigned under JIT.
+    private func runsSigned(_ settings: MinecraftSettings) -> Bool {
+        switch settings.signing {
+        case .certificate: return true
+        case .jit: return false
+        case .automatic: return certificate != nil || !jitAvailable
+        }
+    }
+
+    func readiness(for build: BedrockBuild) -> EngineReadiness {
+        let settings = settings(for: build.id)
+        if runsSigned(settings) {
+            if certificate == nil {
+                return .needsSetup("Import your signing certificate in Builds so Minecraft can run in Blockintouch.")
+            }
+        } else if !jitAvailable {
+            if #available(iOS 26, *) {
+                return .needsSetup("JIT can't run Minecraft on iOS 26 or later. Choose Certificate in its Minecraft settings.")
+            }
+            return .needsSetup("Enable JIT for Blockintouch (StikDebug or SideStore) first, or choose Certificate in Minecraft settings.")
+        }
+        if preparing[build.id] != nil {
+            return .needsSetup("Minecraft \(build.version) is still being set up. One moment.")
+        }
+        if install(for: build) == nil {
+            return .needsSetup("Set Minecraft \(build.version) up in Builds to play it in Blockintouch.")
+        }
+        return .ready
+    }
+
+    // MARK: Certificate
+
+    func importCertificate(_ data: Data, password: String) throws {
+        certificate = try BedrockCertificate.save(data, password: password)
+        state.certificateKey = Self.key(of: data)
+        save()
+    }
+
+    func removeCertificate() {
+        BedrockCertificate.remove()
+        certificate = nil
+        state.certificateKey = nil
+        save()
+    }
+
+    nonisolated static func key(of data: Data) -> String {
+        SHA256.hash(data: data).prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// blockintouch://certificate?… from SideStore. Returns a message for the launcher, or nil when
+    /// the URL isn't a certificate.
+    func handle(_ url: URL) -> (ok: Bool, title: String, detail: String)? {
+        guard url.scheme?.lowercased() == "blockintouch", url.host?.lowercased() == "certificate" else { return nil }
+        guard let received = BedrockCertificate.certificate(fromCallback: url) else {
+            return (false, "Certificate not received", "SideStore's answer had no certificate in it.")
+        }
+        do {
+            try importCertificate(received.data, password: received.password)
+            return (true, "Certificate imported", "Team \(certificate?.team ?? "?"). Minecraft is signed for this iPad next.")
+        } catch {
+            return (false, "Certificate not imported", error.localizedDescription)
+        }
+    }
+
+    // MARK: Setting a build up (once per import, certificate or patch change)
+
+    /// Sets a build up in the background (after an import, or when the certificate changed).
+    func prewarm(_ build: BedrockBuild) {
+        guard runsInApp, !build.isEncrypted, prepareTasks[build.id] == nil, install(for: build) == nil else { return }
+        guard certificate != nil || jitAvailable else { return }
+        prepareTasks[build.id] = Task { [weak self] in
+            do {
+                try await self?.prepare(build)
+            } catch {
+                Log.error(.engines, "Minecraft \(build.version) setup failed: \(error.localizedDescription)")
+            }
+            self?.prepareTasks[build.id] = nil
+        }
+    }
+
+    /// Unpacks the build, patches its program into a library and signs every binary for this iPad.
+    func prepare(_ build: BedrockBuild, progress: (@Sendable (TaskProgress) -> Void)? = nil) async throws {
+        let identity = BedrockCertificate.storedIdentity()
+        let settings = settings(for: build.id)
+        if identity == nil && runsSigned(settings) {
+            throw BlockintouchError.message("Import your signing certificate first (from SideStore, or a .p12 file).")
+        }
+        let hostID = Bundle.main.bundleIdentifier ?? "com.blockintouch.app"
+        let ipa = AppPaths.bedrockBuilds.appendingPathComponent(build.ipaFileName)
+        let folderName = Files.safeName(build.id)
+        let boxed = identity.map(SendableIdentity.init)
+        let certificateKey = identity == nil ? nil : state.certificateKey
+        let stamp = Self.stamp(of: build)
+        let buildID = build.id
+        let report: @Sendable (TaskProgress) -> Void = { [weak self] value in
+            progress?(value)
+            Task { @MainActor in if self?.preparing[buildID] != nil { self?.preparing[buildID] = value } }
+        }
+        preparing[build.id] = TaskProgress(title: "Setting up Minecraft", detail: "Starting", fraction: 0)
+        defer { preparing[build.id] = nil }
+
+        let install = try await Task.detached(priority: .userInitiated) { () throws -> Install in
+            try Self.unpackPatchAndSign(ipa: ipa, folderName: folderName, identity: boxed?.identity, hostID: hostID,
+                                        progress: report, finish: { app, executable, mismatch, schemes in
+                Install(buildID: buildID, appPath: Self.rootPath + "/Apps/" + folderName + "/" + app,
+                        executable: executable, segCountMismatch: mismatch, signedKey: certificateKey,
+                        patchRevision: Self.patchRevision, ipaStamp: stamp, urlSchemes: schemes)
+            })
+        }.value
+
+        state.installs.removeAll { $0.buildID == build.id }
+        state.installs.append(install)
+        save()
+        try applyDataMode(forBuildID: build.id)
+    }
+
+    nonisolated private static func unpackPatchAndSign(
+        ipa: URL, folderName: String, identity: SecIdentity?, hostID: String,
+        progress: @Sendable (TaskProgress) -> Void,
+        finish: (String, String, Bool, [String]) -> Install
+    ) throws -> Install {
+        let manager = FileManager.default
+        let apps = AppPaths.ensure(Self.apps)
+        Files.excludeFromBackup(apps)
+        let staging = apps.appendingPathComponent(".setup-" + UUID().uuidString, isDirectory: true)
+        defer { try? manager.removeItem(at: staging) }
+        let title = "Setting up Minecraft"
+
+        progress(TaskProgress(title: title, detail: "Unpacking", fraction: 0))
+        let archive = try Zip.open(ipa)
+        let members = Zip.files(archive)
+        guard let plist = members.first(where: { member in
+            let parts = member.path.split(separator: "/")
+            return parts.count == 3 && parts[0] == "Payload" && parts[1].hasSuffix(".app") && parts[2] == "Info.plist"
+        }) else { throw BlockintouchError.message("That isn't an iOS app (.ipa).") }
+        let appFolder = String(plist.path.dropLast("Info.plist".count))   // "Payload/X.app/"
+        let appName = String(appFolder.dropFirst("Payload/".count).dropLast())
+        let app = staging.appendingPathComponent(appName, isDirectory: true)
+        try Zip.extract(members, under: appFolder, from: archive, to: app) { fraction in
+            progress(TaskProgress(title: title, detail: "Unpacking", fraction: fraction * 0.6))
+        }
+
+        guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Info.plist")) as? [String: Any],
+              let executable = info["CFBundleExecutable"] as? String
+        else { throw BlockintouchError.message("That IPA's Info.plist couldn't be read.") }
+        guard info["CFBundleIdentifier"] as? String == IPAInspector.minecraftBundleID else {
+            throw BlockintouchError.message("Blockintouch only runs Minecraft for iOS (\(IPAInspector.minecraftBundleID)).")
+        }
+        let schemes = ((info["CFBundleURLTypes"] as? [[String: Any]]) ?? [])
+            .flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }
+        // Read by the game's own process from its Info.plist (the bundle Blockintouch hands it):
+        // full ProMotion rate. (Game Mode, the games category and full screen come from
+        // Blockintouch's own Info.plist, which iOS reads at launch.)
+        if let editable = NSMutableDictionary(contentsOf: app.appendingPathComponent("Info.plist")) {
+            editable["CADisableMinimumFrameDurationOnPhone"] = true
+            editable["GCSupportsGameMode"] = true
+            try editable.write(to: app.appendingPathComponent("Info.plist"))
+        }
+        // App extensions and watch apps can't run inside another app, and only slow signing down.
+        for extra in ["PlugIns", "Extensions", "Watch", "SC_Info"] {
+            try? manager.removeItem(at: app.appendingPathComponent(extra))
+        }
+        let program = app.appendingPathComponent(executable)
+
+        progress(TaskProgress(title: title, detail: "Preparing the program", fraction: 0.65))
+        var mismatch: ObjCBool = false
+        if let error = BTGuestPatchExecutable(program.path, &mismatch) {
+            throw BlockintouchError.message(error)
+        }
+        BTGuestFixupARM64e(app)
+
+        if let identity {
+            progress(TaskProgress(title: title, detail: "Signing for this iPad", fraction: 0.75))
+            try BTCodeSigner.signBundle(at: app, identity: identity, identifier: hostID)
+            guard BTGuestSignatureValid(program.path) else {
+                throw BlockintouchError.message("iOS didn't accept the signature. Import the certificate again from the store that installed Blockintouch.")
+            }
+        }
+
+        progress(TaskProgress(title: title, detail: "Finishing", fraction: 0.97))
+        let destination = apps.appendingPathComponent(folderName, isDirectory: true)
+        try? manager.removeItem(at: destination)
+        try manager.createDirectory(at: destination, withIntermediateDirectories: true)
+        try manager.moveItem(at: app, to: destination.appendingPathComponent(appName, isDirectory: true))
+        return finish(appName, executable, mismatch.boolValue, schemes)
+    }
+
+    func removeInstall(for build: BedrockBuild) {
+        prepareTasks[build.id]?.cancel()
+        if let install = state.installs.first(where: { $0.buildID == build.id }) {
+            let folder = Self.home.appendingPathComponent(install.appPath).deletingLastPathComponent()
+            if folder.path.hasPrefix(Self.apps.path) { try? FileManager.default.removeItem(at: folder) }
+        }
+        state.installs.removeAll { $0.buildID == build.id }
+        tweaks(for: build.id).filter { $0.buildID == build.id }.forEach(removeTweak)
+        state.settings[build.id] = nil
+        save()
+    }
+
+    // MARK: Data: each version's own, or shared worlds and packs
+
+    /// Minecraft's folder for this version (through the shared folders when it shares them).
+    func comMojang(forBuildID id: String) -> URL {
+        BedrockAddons.comMojang(in: Self.container(forBuildID: id))
+    }
+
+    /// Makes the version's com.mojang content folders its own, or links them to the shared ones.
+    /// Nothing is lost either way: sharing moves its worlds in, unsharing copies the shared ones back.
+    func applyDataMode(forBuildID id: String) throws {
+        let manager = FileManager.default
+        let local = AppPaths.ensure(comMojang(forBuildID: id))
+        let shared = settings(for: id).data == .shared
+        for name in BedrockAddons.contentFolders {
+            let folder = local.appendingPathComponent(name, isDirectory: true)
+            let common = Self.sharedData.appendingPathComponent(name, isDirectory: true)
+            let isLink = (try? manager.destinationOfSymbolicLink(atPath: folder.path)) != nil
+            if shared {
+                if isLink { continue }
+                try manager.createDirectory(at: common, withIntermediateDirectories: true)
+                if Files.isDirectory(folder) {
+                    for item in (try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+                        try manager.moveItem(at: item, to: Files.unused(item.lastPathComponent, in: common))
+                    }
+                    try manager.removeItem(at: folder)
+                }
+                try manager.createSymbolicLink(at: folder, withDestinationURL: common)
+            } else if isLink {
+                try manager.removeItem(at: folder)
+                if Files.isDirectory(common) { try manager.copyItem(at: common, to: folder) }
+                else { try manager.createDirectory(at: folder, withIntermediateDirectories: true) }
+            }
+        }
+    }
+
+    // MARK: Tweaks
+
+    /// Tweaks that load into this version, in order: its own and the ones for every version.
+    func tweaks(for buildID: String) -> [Tweak] {
+        state.tweaks.filter { $0.buildID == nil || $0.buildID == buildID }
+    }
+
+    /// Imports a .dylib, a .framework, or a .zip holding them, and signs it with the certificate.
+    func importTweak(_ source: URL, buildID: String?) async throws -> [Tweak] {
+        let identity = BedrockCertificate.storedIdentity().map(SendableIdentity.init)
+        let hostID = Bundle.main.bundleIdentifier ?? "com.blockintouch.app"
+        let key = identity == nil ? nil : state.certificateKey
+        let added = try await Task.detached(priority: .userInitiated) { () throws -> [Tweak] in
+            try Files.reading(source) { readable in
+                try Self.placeTweaks(from: readable, buildID: buildID, identity: identity?.identity, hostID: hostID, key: key)
+            }
+        }.value
+        state.tweaks += added
+        save()
+        return added
+    }
+
+    nonisolated private static func placeTweaks(from source: URL, buildID: String?, identity: SecIdentity?,
+                                                hostID: String, key: String?) throws -> [Tweak] {
+        let manager = FileManager.default
+        let ext = source.pathExtension.lowercased()
+        var found: [URL] = []
+        let folder = AppPaths.ensure(tweaksFolder.appendingPathComponent(UUID().uuidString, isDirectory: true))
+        if ext == "dylib" || ext == "framework" {
+            let target = folder.appendingPathComponent(Files.safeName(source.lastPathComponent))
+            try manager.copyItem(at: source, to: target)
+            found = [target]
+        } else if ext == "zip" {
+            let archive = try Zip.open(source)
+            try Zip.extract(Zip.files(archive), under: "", from: archive, to: folder) { _ in }
+            let enumerator = manager.enumerator(at: folder, includingPropertiesForKeys: nil)
+            while let url = enumerator?.nextObject() as? URL {
+                let kind = url.pathExtension.lowercased()
+                if kind == "framework" { found.append(url); enumerator?.skipDescendants() }
+                else if kind == "dylib" { found.append(url) }
+            }
+        } else {
+            try? manager.removeItem(at: folder)
+            throw BlockintouchError.message("Tweaks are .dylib or .framework files (or a .zip of them).")
+        }
+        guard !found.isEmpty else {
+            try? manager.removeItem(at: folder)
+            throw BlockintouchError.message("No .dylib or .framework in \(source.lastPathComponent).")
+        }
+        var tweaks: [Tweak] = []
+        for url in found {
+            if let identity { try sign(tweakAt: url, identity: identity, hostID: hostID) }
+            let relative = String(url.path.dropFirst(home.path.count + 1))
+            tweaks.append(Tweak(name: url.lastPathComponent, path: relative, buildID: buildID, signedKey: key))
+        }
+        return tweaks
+    }
+
+    nonisolated private static func sign(tweakAt url: URL, identity: SecIdentity, hostID: String) throws {
+        if url.pathExtension.lowercased() == "framework" {
+            try BTCodeSigner.signBundle(at: url, identity: identity, identifier: hostID)
+        } else {
+            try BTCodeSigner.signFile(at: url, identity: identity, identifier: hostID)
+        }
+    }
+
+    func setTweak(_ tweak: Tweak, enabled: Bool) {
+        guard let index = state.tweaks.firstIndex(where: { $0.id == tweak.id }) else { return }
+        state.tweaks[index].enabled = enabled
+        save()
+    }
+
+    /// Moves a tweak up (-1) or down (+1) among the ones loading into the same version.
+    func moveTweak(_ tweak: Tweak, by offset: Int) {
+        guard let index = state.tweaks.firstIndex(where: { $0.id == tweak.id }) else { return }
+        let target = index + offset
+        guard state.tweaks.indices.contains(target) else { return }
+        state.tweaks.swapAt(index, target)
+        save()
+    }
+
+    func removeTweak(_ tweak: Tweak) {
+        let url = Self.home.appendingPathComponent(tweak.path).deletingLastPathComponent()
+        if url.path.hasPrefix(Self.tweaksFolder.path) { try? FileManager.default.removeItem(at: url) }
+        state.tweaks.removeAll { $0.id == tweak.id }
+        save()
+    }
+
+    // MARK: Play
+
+    /// Writes the launch request and relaunches Blockintouch into Minecraft. Doesn't come back.
+    /// `safeMode` starts it with every tweak off.
+    func launch(_ build: BedrockBuild, safeMode: Bool = false, progress: (TaskProgress) -> Void) async throws {
+        let tapped = Date()
+        let safeMode = safeMode || safeModeOnce
+        safeModeOnce = false
+        guard var install = install(for: build) else {
+            throw BlockintouchError.message("Set Minecraft \(build.version) up in Builds first.")
+        }
+        let settings = settings(for: build.id)
+        let signed = runsSigned(settings)
+        // The cache: a bundle signed with today's certificate launches as it is; only a new
+        // certificate (or a bundle left unsigned for JIT) signs again.
+        if signed && install.signedKey != state.certificateKey {
+            progress(TaskProgress(title: "Starting Minecraft", detail: "Signing for the new certificate"))
+            install = try await resign(install)
+        }
+        let tweakPaths = try await tweaksForLaunch(build.id, signed: signed, safeMode: safeMode || !settings.tweaksEnabled)
+
+        try applyBundleIdentifier(install, useHost: settings.useBlockintouchBundleID)
+        let container = AppPaths.ensure(Self.container(forBuildID: build.id))
+        try applyDataMode(forBuildID: build.id)
+        _ = container
+
+        var environment: [String: String] = [:]
+        for line in settings.environment.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, !parts[0].isEmpty { environment[parts[0]] = parts[1] }
+        }
+        let request: [String: Any] = [
+            "bundle": install.appPath,
+            "container": Self.containerPath(forBuildID: build.id),
+            "buildID": build.id,
+            "signed": signed,
+            "segCountMismatch": install.segCountMismatch,
+            "hide": settings.hideBlockintouch,
+            "language": settings.language,
+            "arguments": settings.arguments.split(whereSeparator: \.isWhitespace).map(String.init),
+            "environment": environment,
+            "backGesture": settings.backGesture,
+            "keychainTag": settings.sharedKeychain ? "minecraft-shared" : Files.safeName(build.id),
+            "tweaks": tweakPaths,
+            "verbose": Log.verbose,
+            "tapped": tapped,
+            "created": Date(),
+        ]
+        let requestURL = Self.home.appendingPathComponent(BTGuestRequestPath)
+        try FileManager.default.createDirectory(at: requestURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try PropertyListSerialization.data(fromPropertyList: request, format: .binary, options: 0)
+        try data.write(to: requestURL, options: .atomic)
+
+        progress(TaskProgress(title: "Starting Minecraft", detail: "Blockintouch reopens into the game"))
+        BTGuestRelaunch()
+        // the process ends here; if iOS takes a moment, keep the progress up
+        try? await Task.sleep(for: .seconds(10))
+        try? FileManager.default.removeItem(at: requestURL)
+        throw BlockintouchError.message("Blockintouch didn't reopen. Close it from the app switcher and open it again.")
+    }
+
+    private func resign(_ install: Install) async throws -> Install {
+        guard let identity = BedrockCertificate.storedIdentity() else {
+            throw BlockintouchError.message("Import your signing certificate in Builds first.")
+        }
+        let app = Self.home.appendingPathComponent(install.appPath, isDirectory: true)
+        let program = app.appendingPathComponent(install.executable)
+        let hostID = Bundle.main.bundleIdentifier ?? "com.blockintouch.app"
+        let boxed = SendableIdentity(identity: identity)
+        try await Task.detached(priority: .userInitiated) {
+            try BTCodeSigner.signBundle(at: app, identity: boxed.identity, identifier: hostID)
+            guard BTGuestSignatureValid(program.path) else {
+                throw BlockintouchError.message("iOS didn't accept the signature. Import the certificate again from the store that installed Blockintouch.")
+            }
+        }.value
+        var updated = install
+        updated.signedKey = state.certificateKey
+        state.installs.removeAll { $0.buildID == install.buildID }
+        state.installs.append(updated)
+        save()
+        return updated
+    }
+
+    /// Enabled tweaks for this version, in order, signed with the current certificate.
+    private func tweaksForLaunch(_ buildID: String, signed: Bool, safeMode: Bool) async throws -> [String] {
+        guard !safeMode else { return [] }
+        let chosen = tweaks(for: buildID).filter(\.enabled)
+        if signed, let identity = BedrockCertificate.storedIdentity() {
+            let stale = chosen.filter { $0.signedKey != state.certificateKey }
+            if !stale.isEmpty {
+                let boxed = SendableIdentity(identity: identity)
+                let hostID = Bundle.main.bundleIdentifier ?? "com.blockintouch.app"
+                let urls = stale.map { Self.home.appendingPathComponent($0.path) }
+                try await Task.detached(priority: .userInitiated) {
+                    for url in urls { try Self.sign(tweakAt: url, identity: boxed.identity, hostID: hostID) }
+                }.value
+                for tweak in stale {
+                    if let index = state.tweaks.firstIndex(where: { $0.id == tweak.id }) {
+                        state.tweaks[index].signedKey = state.certificateKey
+                    }
+                }
+                save()
+            }
+        }
+        return chosen.map(\.path)
+    }
+
+    /// Minecraft's Info.plist carries its own bundle identifier, or Blockintouch's when asked.
+    private func applyBundleIdentifier(_ install: Install, useHost: Bool) throws {
+        let url = Self.home.appendingPathComponent(install.appPath).appendingPathComponent("Info.plist")
+        guard let info = NSMutableDictionary(contentsOf: url) else { return }
+        let wanted = useHost ? (Bundle.main.bundleIdentifier ?? IPAInspector.minecraftBundleID) : IPAInspector.minecraftBundleID
+        guard info["CFBundleIdentifier"] as? String != wanted else { return }
+        info["CFBundleIdentifier"] = wanted
+        try info.write(to: url)
+    }
+
+    /// Minecraft URL schemes Blockintouch doesn't answer, so links back into the game would miss.
+    func missingURLSchemes(for build: BedrockBuild) -> [String] {
+        let own = Set(((Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]) ?? [])
+            .flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }.map { $0.lowercased() })
+        return (install(for: build)?.urlSchemes ?? []).filter { !own.contains($0.lowercased()) }
+    }
+
+    // MARK: After a game
+
+    /// Why the last game stopped or didn't start, once.
+    func takeLastError() -> String? {
+        let url = Self.home.appendingPathComponent(BTGuestErrorPath)
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        try? FileManager.default.removeItem(at: url)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Reads the timing the guest boot wrote (BTGuestTimingPath) into `state.timings`.
+    private func collectTiming() {
+        let url = Self.home.appendingPathComponent(BTGuestTimingPath)
+        guard let data = try? Data(contentsOf: url),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return }
+        try? FileManager.default.removeItem(at: url)
+        let timing = LaunchTiming(date: plist["date"] as? Date ?? Date(), buildID: plist["buildID"] as? String ?? "",
+                                  toMain: plist["toMain"] as? Double ?? 0, toFirstFrame: plist["toFirstFrame"] as? Double,
+                                  availableMemory: plist["availableMemory"] as? Double,
+                                  physicalMemory: plist["physicalMemory"] as? Double,
+                                  increasedMemoryLimit: plist["increasedMemoryLimit"] as? Bool,
+                                  extendedVirtualAddressing: plist["extendedVirtualAddressing"] as? Bool,
+                                  maximumFramesPerSecond: plist["maximumFramesPerSecond"] as? Int,
+                                  thermalState: plist["thermalState"] as? Int, jit: plist["jit"] as? Bool,
+                                  hooks: plist["hooks"] as? [String], tweaks: plist["tweaks"] as? [String])
+        state.timings = Array(([timing] + state.timings).prefix(10))
+        save()
+        Log.info(.engines, String(format: "Minecraft launch: %.2f s to main, %@ to first frame", timing.toMain,
+                                  timing.toFirstFrame.map { String(format: "%.2f s", $0) } ?? "?"))
+    }
+}
+
+/// SecIdentity is thread-safe; this lets it cross into the detached signing task.
+private struct SendableIdentity: @unchecked Sendable {
+    let identity: SecIdentity
+}

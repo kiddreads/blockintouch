@@ -2,7 +2,7 @@
 
 import SwiftUI
 
-@main
+// Started from main.swift, which first hands the process to Minecraft when one is waiting.
 @MainActor
 struct BlockintouchApp: App {
     @StateObject private var model = LauncherModel()

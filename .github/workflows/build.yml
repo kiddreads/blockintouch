@@ -175,6 +175,11 @@ jobs:
           else
             echo "HORIZON=missing" >> "$GITHUB_ENV"
           fi
+          # Ad-hoc sign with the entitlements (extra memory, extended addressing) so the store that
+          # installs Blockintouch asks for them; Minecraft runs in this process and needs them.
+          find "$APP/Frameworks" -name "*.dylib" -exec codesign --force --sign - --timestamp=none {} \;
+          codesign --force --sign - --timestamp=none --entitlements Sources/Blockintouch/App/Blockintouch.entitlements "$APP"
+          codesign -d --entitlements - "$APP" 2>/dev/null | grep -E "increased-memory|extended-virtual" || { echo "entitlements missing"; exit 1; }
           mkdir -p dist/Payload
           cp -R "$APP" dist/Payload/
           (cd dist && zip -qry Blockintouch.ipa Payload)
@@ -192,6 +197,8 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
       - name: Publish release
+        # Releases come from main only; a branch run just proves the build.
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

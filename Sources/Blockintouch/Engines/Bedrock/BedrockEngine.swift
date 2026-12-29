@@ -3,13 +3,18 @@ import Foundation
 import UIKit
 #endif
 
-/// Runs an imported Minecraft for iOS IPA through the player's installed LiveContainer.
+/// Runs an imported Minecraft for iOS IPA inside Blockintouch (BedrockRuntime), or, as a hidden
+/// fallback, through the player's installed LiveContainer.
 @MainActor
 final class BedrockEngine: GameEngine {
     let kind: EngineKind = .bedrockIPA
     private let library: BedrockLibrary
+    private let runtime: BedrockRuntime
 
-    init(library: BedrockLibrary) { self.library = library }
+    init(library: BedrockLibrary) {
+        self.library = library
+        self.runtime = BedrockRuntime.shared
+    }
 
     func readiness(for profile: GameProfile) -> EngineReadiness {
         guard let build = library.builds.first(where: { $0.id == profile.version }) else {
@@ -17,6 +22,9 @@ final class BedrockEngine: GameEngine {
         }
         if build.isEncrypted {
             return .unavailable("This IPA is still encrypted by the App Store. You need a decrypted IPA of your own copy.")
+        }
+        if runtime.runsInApp {
+            return runtime.readiness(for: build)
         }
         if !library.liveContainerAvailable {
             return .needsSetup("Install LiveContainer (with SideStore) to run Minecraft.")
@@ -31,6 +39,13 @@ final class BedrockEngine: GameEngine {
         switch readiness(for: profile) {
         case .ready: break
         case .needsSetup(let reason), .unavailable(let reason): throw BlockintouchError.message(reason)
+        }
+        if runtime.runsInApp {
+            guard let build = library.builds.first(where: { $0.id == profile.version }) else {
+                throw BlockintouchError.message("This profile's build is missing.")
+            }
+            try await runtime.launch(build, progress: progress)
+            return
         }
         guard let build = library.builds.first(where: { $0.id == profile.version }),
               let bundleName = build.liveContainerBundleName,

@@ -1,0 +1,23 @@
+name: Bedrock guest checks
+
+# Proves the in-app Bedrock guest path on an arm64 Mac: LiveContainer's executable patch
+# (MH_EXECUTE → MH_DYLIB), signing, dlopen and the jump to the program's LC_MAIN entry point.
+on:
+  push:
+    paths:
+      - Sources/Blockintouch/Engines/Bedrock/InApp/**
+      - tools/bedrock-guest-test/**
+      - .github/workflows/bedrock-guest.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guest:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch, sign, load and run a stand-in program
+        run: tools/bedrock-guest-test/run.sh "$RUNNER_TEMP/guest"

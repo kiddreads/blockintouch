@@ -85,6 +85,7 @@ final class BedrockLibrary: ObservableObject {
     }
 
     func delete(_ build: BedrockBuild) {
+        BedrockRuntime.shared.removeInstall(for: build)
         try? FileManager.default.removeItem(at: fileURL(for: build))
         builds.removeAll { $0.id == build.id }
         save()

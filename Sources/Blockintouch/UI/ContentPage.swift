@@ -136,7 +136,7 @@ struct ContentPage: View {
                     Button { model.exportWorld(item) } label: { Label("Export", systemImage: "square.and.arrow.up") }
                         .buttonStyle(.chunky(.secondary, fill: true))
                         .disabled(model.working != nil)
-                } else if item.kind == .bedrockContent {
+                } else if item.kind == .bedrockContent && !BedrockRuntime.shared.runsInApp {
                     Button { model.sheet = .share(item.url) } label: { Label("Open in Minecraft", systemImage: "square.and.arrow.up") }
                         .buttonStyle(.chunky(.primary, fill: true))
                 } else {
@@ -154,7 +154,9 @@ struct ContentPage: View {
 
     private func hint(_ profile: GameProfile) -> String {
         if model.edition == .bedrock {
-            return "Keep .mcworld, .mcpack and .mcaddon files here, then tap Open in Minecraft and pick the game in the share sheet."
+            return BedrockRuntime.shared.runsInApp
+                ? "Worlds, resource packs, behavior packs and skin packs go straight into this version’s Minecraft folders. Turn packs on in Minecraft’s settings."
+                : "Keep .mcworld, .mcpack and .mcaddon files here, then tap Open in Minecraft and pick the game in the share sheet."
         }
         switch shownKind {
         case .world: return "Export zips a world so you can share or back it up."

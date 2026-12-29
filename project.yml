@@ -8,6 +8,10 @@ packages:
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation
     from: "0.9.19"
+  # Bedrock in-app: reads PKCS#12 certificates Security can't (LiveContainer's parser).
+  SwiftASN1:
+    url: https://github.com/apple/swift-asn1
+    from: "1.3.0"
 targets:
   Blockintouch:
     type: application
@@ -18,6 +22,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: ZIPFoundation
+      - package: SwiftASN1
     info:
       path: Sources/Blockintouch/App/Info.plist
       properties:
@@ -29,6 +34,11 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UIRequiresFullScreen: true
+        # Minecraft runs in Blockintouch's process: iOS reads these from Blockintouch, not the game.
+        LSApplicationCategoryType: public.app-category.games
+        GCSupportsGameMode: true
+        GCSupportsControllerUserInteraction: true
+        CADisableMinimumFrameDurationOnPhone: true
         UIStatusBarHidden: true
         UILaunchScreen: {}
         UIDeviceFamily: [1, 2]
@@ -68,6 +78,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.blockintouch.app
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.10"
+        # Bedrock in-app: the guest boot and LiveContainer's hooks are Objective-C.
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Blockintouch/Engines/Bedrock/InApp/Blockintouch-Bridging-Header.h
+        CLANG_ENABLE_OBJC_ARC: "YES"
+        CLANG_ENABLE_MODULES: "YES"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"

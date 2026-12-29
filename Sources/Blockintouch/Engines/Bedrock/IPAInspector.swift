@@ -3,6 +3,9 @@ import ZIPFoundation
 
 /// Reads what Blockintouch needs from a Minecraft for iOS IPA without unpacking it.
 enum IPAInspector {
+    /// Minecraft for iOS (Bedrock Edition). The only app Blockintouch imports or runs.
+    static let minecraftBundleID = "com.mojang.minecraftpe"
+
     struct Info {
         var version: String
         var build: String
@@ -33,8 +36,11 @@ enum IPAInspector {
         else { throw notAnApp }
 
         let names = [plist["CFBundleName"], plist["CFBundleDisplayName"]].compactMap { $0 as? String } + [bundleID]
-        guard (names + [executable]).contains(where: { $0.lowercased().contains("minecraft") }) else {
-            throw BlockintouchError.message("That IPA isn't Minecraft.")
+        // Blockintouch runs Minecraft for iOS (Bedrock) and nothing else.
+        guard bundleID == minecraftBundleID else {
+            throw BlockintouchError.message(names.contains(where: { $0.lowercased().contains("minecraft") })
+                ? "That IPA is \(bundleID), not Minecraft for iOS (\(minecraftBundleID)). Blockintouch only runs Minecraft for iOS."
+                : "That IPA isn't Minecraft for iOS. Blockintouch only runs Minecraft for iOS (\(minecraftBundleID)).")
         }
         let isPreview = names.contains { name in
             let lower = name.lowercased()

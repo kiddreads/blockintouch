@@ -133,6 +133,13 @@ int main(int argc, char **argv) {
         spin(0.3);
         UIView *overlay = viewOfClass(window, @"BTTOverlay");
         CHECK(overlay != nil, @"the controls overlay is on the window");
+        // the game window becoming key again after another one must not add a second edit gesture
+        NSUInteger gestures = window.gestureRecognizers.count;
+        [overlay removeFromSuperview];
+        [NSNotificationCenter.defaultCenter postNotificationName:UIWindowDidBecomeKeyNotification object:window];
+        spin(0.3);
+        CHECK(overlay.superview == window && window.gestureRecognizers.count == gestures,
+              @"reattaching adds no second gesture (%lu)", (unsigned long)window.gestureRecognizers.count);
         CHECK([window hitTest:CGPointMake(400, 300) withEvent:nil] == game, @"touches that miss a button reach the game");
         NSMutableDictionary<NSString *, UIButton *> *buttons = [NSMutableDictionary dictionary];
         for (UIView *view in overlay.subviews) {

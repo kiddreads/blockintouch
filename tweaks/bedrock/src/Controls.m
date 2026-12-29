@@ -757,6 +757,10 @@ static void attach(UIWindow *window) {
     stopAutoTap(@"window changed");
     overlay.frame = window.bounds;
     [window addSubview:overlay];
+    // once per window: two recognizers would open edit mode and close it again
+    static const void *added = &added;
+    if (objc_getAssociatedObject(window, added)) return;
+    objc_setAssociatedObject(window, added, @YES, OBJC_ASSOCIATION_RETAIN);
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:overlay action:@selector(fourFingers:)];
     tap.numberOfTouchesRequired = 4;
     tap.cancelsTouchesInView = NO;

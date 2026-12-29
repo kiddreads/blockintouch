@@ -8,11 +8,11 @@ BUILD := build/$(PLATFORM)
 ifeq ($(PLATFORM),ios)
 SDK = $(shell xcrun --sdk iphoneos --show-sdk-path)
 CC := xcrun --sdk iphoneos clang
-TARGET := -target arm64-apple-ios15.0 -isysroot $(SDK)
+TARGET = -target arm64-apple-ios15.0 -isysroot $(SDK)
 else
 SDK = $(shell xcrun --sdk macosx --show-sdk-path)
 CC := xcrun --sdk macosx clang
-TARGET := -target arm64-apple-ios15.0-macabi -isysroot $(SDK) \
+TARGET = -target arm64-apple-ios15.0-macabi -isysroot $(SDK) \
           -iframework $(SDK)/System/iOSSupport/System/Library/Frameworks -L$(SDK)/System/iOSSupport/usr/lib
 endif
 

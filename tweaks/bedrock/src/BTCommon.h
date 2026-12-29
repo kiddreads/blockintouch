@@ -15,6 +15,9 @@ BOOL BTTIsMinecraft(void);
 
 /// Settings: Documents/BedrockTweaks.plist, then NSUserDefaults "BTTweaks.<key>", then `fallback`.
 BOOL BTTBool(NSString *key, BOOL fallback);
+double BTTDouble(NSString *key, double fallback);
+/// Saves a setting to the plist; this dylib sees it at once, the rest at the next launch.
+void BTTSetSetting(NSString *key, id value);
 NSInteger BTTInteger(NSString *key, NSInteger fallback);
 NSString *BTTString(NSString *key, NSString *fallback);
 
@@ -24,6 +27,10 @@ void BTTLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 
 /// True the first time per process: keeps Essentials and a single tweak from both hooking.
 BOOL BTTClaim(const char *feature);
+
+/// Dylibs that share an overlay say what they want; the one that claimed it draws all of it.
+void BTTWant(const char *feature);
+BOOL BTTWanted(const char *feature);
 
 /// Replaces (or adds, when inherited) `sel` on `cls` with `block`; returns the previous implementation,
 /// or NULL when the class has no such method.
@@ -45,3 +52,6 @@ void BTTInstallThermal(void);
 void BTTInstallPerformance(NSInteger defaultScale);
 void BTTInstallShareWorlds(void);
 void BTTInstallHUD(BOOL onByDefault);
+void BTTInstallPvP(BOOL onByDefault);
+void BTTInstallTouchTuning(void);
+void BTTInstallControls(BOOL buttonsByDefault, BOOL autoTapByDefault, BOOL featuresMenu);

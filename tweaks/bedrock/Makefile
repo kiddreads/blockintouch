@@ -44,7 +44,14 @@ Performance_FLAG := BT_PERFORMANCE
 HUD_SRC         := src/HUD.m
 HUD_FLAG        := BT_HUD
 
-SINGLES := Hz120 NoDim FullScreen Input Audio Thermal ShareWorlds Performance HUD
+PvP_SRC         := src/HUD.m
+PvP_FLAG        := BT_PVP
+TouchPlus_SRC   := src/TouchTuning.m src/Controls.m
+TouchPlus_FLAG  := BT_TOUCHPLUS
+AutoTap_SRC     := src/Controls.m
+AutoTap_FLAG    := BT_AUTOTAP
+
+SINGLES := Hz120 NoDim FullScreen Input Audio Thermal ShareWorlds Performance HUD PvP TouchPlus AutoTap
 MinecraftEssentials_SRC  := $(sort $(foreach name,$(SINGLES),$($(name)_SRC)))
 MinecraftEssentials_FLAG := BT_ALL
 NAMES := MinecraftEssentials $(SINGLES)
@@ -55,7 +62,7 @@ all: $(NAMES:%=$(BUILD)/%.dylib)
 define dylib
 $(BUILD)/$(1).dylib: $(COMMON) $($(1)_SRC) $(HEADERS) Makefile
 	@mkdir -p $(BUILD)
-	$(CC) $(TARGET) $(CFLAGS) -fobjc-arc -D$($(1)_FLAG) -DBT_SUFFIX=$(1) $(LDFLAGS) \
+	$$(CC) $$(TARGET) $(CFLAGS) -fobjc-arc -D$($(1)_FLAG) -DBT_SUFFIX=$(1) $(LDFLAGS) \
 	    -install_name @rpath/$(1).dylib -o $$@ $(COMMON) $($(1)_SRC)
 	codesign --force --sign - --timestamp=none $$@
 endef
@@ -63,6 +70,9 @@ $(foreach name,$(NAMES),$(eval $(call dylib,$(name))))
 
 catalyst:
 	$(MAKE) PLATFORM=catalyst all
+
+test:
+	test/run.sh
 
 clean:
 	rm -rf build

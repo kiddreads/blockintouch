@@ -67,5 +67,8 @@ jobs:
             TAG="bedrock-tweaks-$((LAST + 1))"
           fi
           NOTES="Minecraft Bedrock (iOS) tweaks for LiveContainer and Blockintouch, built from ${GITHUB_SHA::7}. Install MinecraftEssentials.dylib, or the single tweaks you want, not both. See README.md."
+          # A tag that was pushed already names the commit: passing --target as well is refused (403)
+          # when that commit touches a workflow. On main the tag is new, so it needs the target.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then AT=(--verify-tag); else AT=(--target "$GITHUB_SHA"); fi
           gh release create "$TAG" dist/* --title "Minecraft Bedrock tweaks ${TAG#bedrock-tweaks-}" \
-            --notes "$NOTES" --target "$GITHUB_SHA" --prerelease --latest=false
+            --notes "$NOTES" "${AT[@]}" --prerelease --latest=false

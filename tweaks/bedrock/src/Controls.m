@@ -1,0 +1,787 @@
+// Touch controls: buttons you place over the game, and a slow auto tap for AFK farms. AGPL-3.0.
+//
+// A button sends a touch to a point you choose (put it on the game's own sneak, jump, … button).
+// Touches are UITouch objects made here and handed to the game view under that point, inside this
+// app only: no private input APIs and no game memory is read or changed.
+//
+// Four-finger tap: edit mode (move, resize, fade, add, delete, presets; features in Essentials).
+// Auto tap: at most 6 taps a second (3 by default) with ±10% jitter, never running in the background.
+// Many servers forbid automated clicking at any speed: use it where that's allowed.
+#import <QuartzCore/QuartzCore.h>
+#import "BTCommon.h"
+
+#define SyntheticTouch BT_CLASS(BTTTouch)
+#define SyntheticEvent BT_CLASS(BTTEvent)
+#define Overlay BT_CLASS(BTTOverlay)
+
+static const double maxTapsPerSecond = 6, minTapsPerSecond = 0.1;
+
+// MARK: - Synthetic touches
+
+@interface SyntheticTouch : UITouch {
+@public
+    CGPoint point;
+    UITouchPhase state;
+    UIView *target;
+    UIWindow *host;
+    NSTimeInterval time;
+}
+@end
+
+@implementation SyntheticTouch
+- (UITouchPhase)phase { return state; }
+- (UIView *)view { return target; }
+- (UIWindow *)window { return host; }
+- (NSTimeInterval)timestamp { return time; }
+- (NSUInteger)tapCount { return 1; }
+- (UITouchType)type { return UITouchTypeDirect; }
+- (CGFloat)force { return 0; }
+- (CGFloat)maximumPossibleForce { return 0; }
+- (CGFloat)majorRadius { return 20; }
+- (CGFloat)majorRadiusTolerance { return 5; }
+- (NSArray<UIGestureRecognizer *> *)gestureRecognizers { return @[]; }
+- (CGPoint)locationInView:(UIView *)view { return view ? [view convertPoint:point fromView:nil] : point; }
+- (CGPoint)previousLocationInView:(UIView *)view { return [self locationInView:view]; }
+- (CGPoint)preciseLocationInView:(UIView *)view { return [self locationInView:view]; }
+- (CGPoint)precisePreviousLocationInView:(UIView *)view { return [self locationInView:view]; }
+@end
+
+@interface SyntheticEvent : UIEvent {
+@public
+    SyntheticTouch *touch;
+}
+@end
+
+@implementation SyntheticEvent
+- (UIEventType)type { return UIEventTypeTouches; }
+- (UIEventSubtype)subtype { return UIEventSubtypeNone; }
+- (NSTimeInterval)timestamp { return touch->time; }
+- (NSSet<UITouch *> *)allTouches { return [NSSet setWithObject:touch]; }
+- (NSSet<UITouch *> *)touchesForView:(UIView *)view { return view == touch->target ? self.allTouches : nil; }
+- (NSSet<UITouch *> *)touchesForWindow:(UIWindow *)window { return window == touch->host ? self.allTouches : nil; }
+- (NSArray<UITouch *> *)coalescedTouchesForTouch:(UITouch *)other { return other == touch ? @[touch] : nil; }
+- (NSArray<UITouch *> *)predictedTouchesForTouch:(UITouch *)other { return @[]; }
+- (UIKeyModifierFlags)modifierFlags { return 0; }
+@end
+
+// MARK: - The overlay
+
+@interface Overlay : UIView <UIGestureRecognizerDelegate> {
+@public
+    BOOL editing;
+    NSMutableArray<NSMutableDictionary *> *buttons;
+    NSMutableArray<UIButton *> *views;
+    NSInteger selected;
+}
+@end
+
+static Overlay *overlay;
+
+/// The view a finger at `point` would reach if the overlay weren't there.
+static UIView *viewUnder(UIWindow *window, CGPoint point) {
+    BOOL was = overlay.userInteractionEnabled;
+    overlay.userInteractionEnabled = NO;
+    UIView *view = [window hitTest:point withEvent:nil];
+    overlay.userInteractionEnabled = was;
+    return view;
+}
+
+static SyntheticTouch *touchDown(UIWindow *window, CGPoint point) {
+    UIView *view = window ? viewUnder(window, point) : nil;
+    if (!view) return nil;
+    SyntheticTouch *touch = [SyntheticTouch new];
+    touch->point = point;
+    touch->state = UITouchPhaseBegan;
+    touch->target = view;
+    touch->host = window;
+    touch->time = NSProcessInfo.processInfo.systemUptime;
+    SyntheticEvent *event = [SyntheticEvent new];
+    event->touch = touch;
+    [view touchesBegan:[NSSet setWithObject:touch] withEvent:event];
+    return touch;
+}
+
+static void touchUp(SyntheticTouch *touch) {
+    if (!touch || touch->state == UITouchPhaseEnded) return;
+    touch->state = UITouchPhaseEnded;
+    touch->time = NSProcessInfo.processInfo.systemUptime;
+    SyntheticEvent *event = [SyntheticEvent new];
+    event->touch = touch;
+    [touch->target touchesEnded:[NSSet setWithObject:touch] withEvent:event];
+}
+
+static void tapAt(UIWindow *window, CGPoint point) {
+    SyntheticTouch *touch = touchDown(window, point);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        touchUp(touch);
+    });
+}
+
+static void haptic(UIImpactFeedbackStyle style) {
+    if (!BTTBool(@"haptics", YES)) return; // iPads have no Taptic Engine: nothing happens there
+    static UIImpactFeedbackGenerator *generators[3];
+    NSInteger index = MIN(2, MAX(0, (NSInteger)style));
+    if (!generators[index]) generators[index] = [[UIImpactFeedbackGenerator alloc] initWithStyle:style];
+    [generators[index] impactOccurred];
+}
+
+/// A button's target in window points; the keys hold fractions of the window.
+static CGPoint pointFor(NSDictionary *button, NSString *x, NSString *y) {
+    CGSize size = overlay.bounds.size;
+    return CGPointMake([button[x] doubleValue] * size.width, [button[y] doubleValue] * size.height);
+}
+
+// MARK: - Auto tap
+
+static BOOL autoRunning;
+static NSUInteger autoRun;            // bumps on every start and stop, so stale timers do nothing
+static SyntheticTouch *autoHeld;
+static NSDictionary *autoButton;
+static UILabel *autoBanner;
+static double autoRate = 3;
+
+static double clampedRate(double rate) {
+    return rate > 0 ? MIN(maxTapsPerSecond, MAX(minTapsPerSecond, rate)) : 3;
+}
+
+static CGPoint autoPoint(void) {
+    BOOL use = [BTTString(@"autoTapMode", @"attack") isEqualToString:@"use"];
+    return pointFor(autoButton, use ? @"ux" : @"tx", use ? @"uy" : @"ty");
+}
+
+static void markAutoButtons(void);
+
+static void stopAutoTap(NSString *why) {
+    if (!autoRunning) return;
+    autoRunning = NO;
+    autoRun++;
+    touchUp(autoHeld);
+    autoHeld = nil;
+    [autoBanner removeFromSuperview];
+    markAutoButtons();
+    BTTLog(@"Auto tap: stopped (%@)", why);
+}
+
+static void scheduleTap(NSUInteger run) {
+    // ±10% so the timing isn't machine-perfect, never faster than the hard maximum
+    double jitter = 0.9 + arc4random_uniform(2001) / 10000.0;
+    double interval = MAX(1.0 / maxTapsPerSecond, jitter / autoRate);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!autoRunning || run != autoRun) return;
+        UIWindow *window = overlay.window;
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+            stopAutoTap(@"app left the foreground");
+            return;
+        }
+        // never into an alert or a share sheet
+        if (window && !window.rootViewController.presentedViewController) tapAt(window, autoPoint());
+        scheduleTap(run);
+    });
+}
+
+static void startAutoTap(NSDictionary *button) {
+    if (autoRunning || !overlay.window || overlay->editing) return;
+    autoRunning = YES;
+    autoRun++;
+    autoButton = button;
+    autoRate = clampedRate(BTTDouble(@"autoTapCPS", 3));
+    BOOL hold = [BTTString(@"autoTapAction", @"tap") isEqualToString:@"hold"];
+
+    if (!autoBanner) {
+        autoBanner = [UILabel new];
+        autoBanner.userInteractionEnabled = NO;
+        autoBanner.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+        autoBanner.textColor = UIColor.whiteColor;
+        autoBanner.backgroundColor = [UIColor colorWithRed:0.85 green:0.1 blue:0.1 alpha:0.9];
+        autoBanner.textAlignment = NSTextAlignmentCenter;
+        autoBanner.layer.cornerRadius = 8;
+        autoBanner.layer.masksToBounds = YES;
+    }
+    autoBanner.text = hold ? @"● AUTO HOLD ON" : [NSString stringWithFormat:@"● AUTO TAP ON · %g/s", autoRate];
+    CGSize size = [autoBanner sizeThatFits:CGSizeMake(400, 40)];
+    autoBanner.frame = CGRectMake((overlay.bounds.size.width - size.width - 20) / 2,
+                                  overlay.safeAreaInsets.top + 6, size.width + 20, size.height + 8);
+    [overlay addSubview:autoBanner];
+    markAutoButtons();
+
+    if (hold) autoHeld = touchDown(overlay.window, autoPoint());
+    else scheduleTap(autoRun);
+
+    NSInteger minutes = BTTInteger(@"autoTapStopMinutes", 0);
+    if (minutes > 0) {
+        NSUInteger run = autoRun;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(minutes * 60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (run != autoRun) return;
+            stopAutoTap(@"auto-stop timer");
+            haptic(UIImpactFeedbackStyleHeavy);
+        });
+    }
+    BTTLog(@"Auto tap: started (%@, %g/s)", hold ? @"hold" : @"tap", autoRate);
+}
+
+// MARK: - Layout storage
+
+static NSString *layoutPath(void) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/BedrockControls.plist"];
+}
+
+static NSMutableDictionary *button(NSString *title, NSString *kind, double x, double y, double tx, double ty) {
+    return [@{@"title": title, @"kind": kind, @"x": @(x), @"y": @(y), @"tx": @(tx), @"ty": @(ty),
+              @"ux": @(tx), @"uy": @(ty), @"size": @52, @"alpha": @0.6} mutableCopy];
+}
+
+/// The targets are only starting guesses: drag each one onto the game's own button in edit mode.
+static NSArray<NSMutableDictionary *> *defaultButtons(void) {
+    NSMutableArray *list = [NSMutableArray array];
+    [list addObjectsFromArray:@[
+        button(@"Sneak", @"toggle", 0.07, 0.28, 0.12, 0.80),
+        button(@"Sprint", @"toggle", 0.07, 0.42, 0.12, 0.68),
+        button(@"Jump", @"toggle", 0.93, 0.42, 0.88, 0.78),
+        button(@"Inv", @"tap", 0.93, 0.28, 0.66, 0.94),
+        button(@"Emote", @"tap", 0.80, 0.09, 0.56, 0.05),
+        button(@"View", @"tap", 0.88, 0.09, 0.44, 0.05),
+        button(@"AFK", @"autotap", 0.07, 0.14, 0.5, 0.5),
+    ]];
+    return list;
+}
+
+static NSMutableDictionary *savedLayouts(void) {
+    NSData *data = [NSData dataWithContentsOfFile:layoutPath()];
+    id plist = data ? [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListMutableContainers
+                                                                 format:NULL error:nil] : nil;
+    return [plist isKindOfClass:NSMutableDictionary.class] ? plist : [NSMutableDictionary dictionary];
+}
+
+/// Keeps only well-formed buttons.
+static NSMutableArray<NSMutableDictionary *> *buttonsFrom(id value) {
+    NSMutableArray *out = [NSMutableArray array];
+    if (![value isKindOfClass:NSArray.class]) return out;
+    for (id item in value) {
+        if ([item isKindOfClass:NSDictionary.class] && [item[@"kind"] isKindOfClass:NSString.class]
+            && [item[@"title"] isKindOfClass:NSString.class]) {
+            [out addObject:[item mutableCopy]];
+        }
+    }
+    return out;
+}
+
+static void saveLayouts(NSDictionary *layouts) {
+    if (![layouts writeToFile:layoutPath() atomically:YES]) BTTLog(@"Controls: couldn't save the layout");
+}
+
+static void saveCurrent(void) {
+    NSMutableDictionary *layouts = savedLayouts();
+    layouts[@"buttons"] = overlay->buttons;
+    saveLayouts(layouts);
+}
+
+// MARK: - Menus
+
+static UIViewController *topController(void) {
+    UIViewController *top = overlay.window.rootViewController;
+    while (top.presentedViewController) top = top.presentedViewController;
+    return top;
+}
+
+typedef void (^Action)(void);
+
+/// Opens a follow-up menu once the alert that asked for it has gone.
+static void later(Action action) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), action);
+}
+
+static void menu(NSString *title, NSString *message, NSArray<NSString *> *titles, NSArray<Action> *actions) {
+    UIViewController *top = topController();
+    if (!top || [top isKindOfClass:UIAlertController.class]) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        Action action = actions[i];
+        [alert addAction:[UIAlertAction actionWithTitle:titles[i] style:UIAlertActionStyleDefault
+                                               handler:^(UIAlertAction *a) { action(); }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [top presentViewController:alert animated:YES completion:nil];
+}
+
+static void ask(NSString *title, NSString *placeholder, UIKeyboardType keyboard, void (^done)(NSString *text)) {
+    UIViewController *top = topController();
+    if (!top || [top isKindOfClass:UIAlertController.class]) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:nil
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = placeholder;
+        field.keyboardType = keyboard;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *text = [alert.textFields.firstObject.text
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (text.length) done(text);
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [top presentViewController:alert animated:YES completion:nil];
+}
+
+static void autoTapMenu(void) {
+    stopAutoTap(@"settings");
+    BOOL hold = [BTTString(@"autoTapAction", @"tap") isEqualToString:@"hold"];
+    BOOL use = [BTTString(@"autoTapMode", @"attack") isEqualToString:@"use"];
+    NSInteger minutes = BTTInteger(@"autoTapStopMinutes", 0);
+    NSInteger next = minutes == 0 ? 10 : minutes < 30 ? 30 : minutes < 60 ? 60 : 0;
+    Action (^rate)(double) = ^Action(double value) {
+        return ^{ BTTSetSetting(@"autoTapCPS", @(value)); };
+    };
+    menu(@"Auto tap", [NSString stringWithFormat:@"%g taps a second (at most %g). Many servers forbid auto clickers.",
+                       clampedRate(BTTDouble(@"autoTapCPS", 3)), maxTapsPerSecond],
+         @[@"3 per second", @"4 per second", @"6 per second", @"Custom speed…",
+           hold ? @"Action: hold (switch to tap)" : @"Action: tap (switch to hold)",
+           use ? @"Target: use (switch to attack)" : @"Target: attack (switch to use)",
+           [NSString stringWithFormat:@"Auto-stop: %@", minutes ? [NSString stringWithFormat:@"%ld min", (long)minutes] : @"off"]],
+         @[rate(3), rate(4), rate(6),
+           ^{
+               later(^{
+                   ask(@"Taps a second (0.1–6)", @"3", UIKeyboardTypeDecimalPad, ^(NSString *text) {
+                       double value = [text stringByReplacingOccurrencesOfString:@"," withString:@"."].doubleValue;
+                       BTTSetSetting(@"autoTapCPS", @(clampedRate(value)));
+                   });
+               });
+           },
+           ^{ BTTSetSetting(@"autoTapAction", hold ? @"tap" : @"hold"); },
+           ^{ BTTSetSetting(@"autoTapMode", use ? @"attack" : @"use"); },
+           ^{ BTTSetSetting(@"autoTapStopMinutes", @(next)); }]);
+}
+
+static void featuresMenu(void) {
+    NSArray *keys = @[@"hz120", @"noDimming", @"fullScreen", @"input", @"audio", @"thermal", @"shareWorlds",
+                      @"lowLatencyTouch", @"touchControls", @"autoTap", @"crosshair", @"fpsCounter", @"cps",
+                      @"keystrokes", @"showTouches", @"hud"];
+    NSArray *names = @[@"120 Hz / pacing", @"No dimming", @"Full screen", @"Mouse pointer lock", @"Audio mixing",
+                       @"Thermal log", @"Share worlds", @"Low-latency touch", @"Touch buttons", @"Auto tap (AFK)",
+                       @"Crosshair", @"FPS counter", @"CPS counter", @"Keystrokes", @"Show touches", @"Diagnostics HUD"];
+    NSSet *offByDefault = [NSSet setWithArray:@[@"touchControls", @"autoTap", @"crosshair", @"fpsCounter", @"cps",
+                                                 @"keystrokes", @"showTouches", @"hud"]];
+    NSMutableArray *titles = [NSMutableArray array];
+    NSMutableArray *actions = [NSMutableArray array];
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        NSString *key = keys[i];
+        BOOL on = BTTBool(key, ![offByDefault containsObject:key]);
+        [titles addObject:[NSString stringWithFormat:@"%@ %@", on ? @"✓" : @"✗", names[i]]];
+        [actions addObject:^{
+            BTTSetSetting(key, @(!on));
+            later(^{ featuresMenu(); });
+        }];
+    }
+    NSInteger scale = BTTInteger(@"renderScale", 100);
+    NSInteger nextScale = scale > 85 ? 85 : scale > 75 ? 75 : scale > 60 ? 60 : 100;
+    [titles addObject:[NSString stringWithFormat:@"Render scale: %ld%%", (long)scale]];
+    [actions addObject:^{
+        BTTSetSetting(@"renderScale", @(nextScale));
+        later(^{ featuresMenu(); });
+    }];
+    NSArray *rates = @[@"max", @"120", @"90", @"60", @"stable90", @"stable60"];
+    NSString *current = BTTString(@"frameRate", @"max");
+    NSUInteger index = [rates indexOfObject:current];
+    NSString *nextRate = rates[index == NSNotFound ? 0 : (index + 1) % rates.count];
+    [titles addObject:[@"Frame rate: " stringByAppendingString:current]];
+    [actions addObject:^{
+        BTTSetSetting(@"frameRate", nextRate);
+        later(^{ featuresMenu(); });
+    }];
+    menu(@"Features", @"Changes apply the next time Minecraft starts.", titles, actions);
+}
+
+// MARK: - The overlay view
+
+static void markAutoButtons(void) {
+    for (NSUInteger i = 0; i < overlay->views.count && i < overlay->buttons.count; i++) {
+        if (![overlay->buttons[i][@"kind"] isEqualToString:@"autotap"]) continue;
+        overlay->views[i].layer.borderColor = (autoRunning ? UIColor.redColor : UIColor.whiteColor).CGColor;
+        overlay->views[i].backgroundColor = autoRunning ? [UIColor colorWithRed:0.8 green:0 blue:0 alpha:0.8]
+                                                        : [UIColor colorWithWhite:0 alpha:0.6];
+    }
+}
+
+@implementation Overlay {
+    UIStackView *toolbar;
+    UIView *marker;
+    NSMapTable<UIButton *, SyntheticTouch *> *held;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.multipleTouchEnabled = YES;
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        views = [NSMutableArray array];
+        held = [NSMapTable strongToStrongObjectsMapTable];
+        selected = -1;
+    }
+    return self;
+}
+
+// Touches that miss a button go to the game, except while editing.
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *view = [super hitTest:point withEvent:event];
+    return (view == self && !editing) ? nil : view;
+}
+
+- (void)releaseHeld {
+    for (UIButton *view in held.keyEnumerator.allObjects) {
+        touchUp([held objectForKey:view]);
+        view.layer.borderColor = UIColor.whiteColor.CGColor;
+    }
+    [held removeAllObjects];
+}
+
+- (void)reload {
+    stopAutoTap(@"layout changed");
+    [self releaseHeld];
+    [views makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    [views removeAllObjects];
+    for (NSDictionary *item in buttons) {
+        UIButton *view = [UIButton buttonWithType:UIButtonTypeCustom];
+        [view setTitle:item[@"title"] forState:UIControlStateNormal];
+        view.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        view.titleLabel.adjustsFontSizeToFitWidth = YES;
+        view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
+        view.layer.borderWidth = 2;
+        view.layer.borderColor = UIColor.whiteColor.CGColor;
+        if ([item[@"kind"] isEqualToString:@"autotap"]) {
+            [view addTarget:self action:@selector(toggleAuto:) forControlEvents:UIControlEventTouchUpInside];
+            UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPress:)];
+            press.enabled = !editing; // a finger that rests before dragging must still drag
+            [view addGestureRecognizer:press];
+        } else {
+            [view addTarget:self action:@selector(press:) forControlEvents:UIControlEventTouchDown];
+            [view addTarget:self action:@selector(release_:)
+                forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        }
+        [view addTarget:self action:@selector(select_:) forControlEvents:UIControlEventTouchDown];
+        UIPanGestureRecognizer *drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)];
+        drag.enabled = editing;
+        [view addGestureRecognizer:drag];
+        view.hidden = !BTTWanted([item[@"kind"] isEqualToString:@"autotap"] ? "autotap" : "buttons");
+        [views addObject:view];
+        [self addSubview:view];
+    }
+    markAutoButtons();
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGSize size = self.bounds.size;
+    for (NSUInteger i = 0; i < views.count; i++) {
+        NSDictionary *item = buttons[i];
+        CGFloat side = MIN(120, MAX(32, [item[@"size"] doubleValue]));
+        views[i].bounds = CGRectMake(0, 0, side, side);
+        views[i].center = pointFor(item, @"x", @"y");
+        views[i].layer.cornerRadius = side / 2;
+        // never fully invisible: it has to be findable again
+        views[i].alpha = editing ? 1 : MIN(1, MAX(0.1, [item[@"alpha"] doubleValue]));
+    }
+    if (toolbar) {
+        CGSize fit = [toolbar systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+        toolbar.frame = CGRectMake((size.width - fit.width) / 2, self.safeAreaInsets.top + 6, fit.width, MAX(36, fit.height));
+        [self bringSubviewToFront:toolbar];
+    }
+    [self placeMarker];
+}
+
+- (void)placeMarker {
+    if (!editing || selected < 0 || selected >= (NSInteger)buttons.count) {
+        marker.hidden = YES;
+        return;
+    }
+    if (!marker) {
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 44, 44)];
+        label.text = @"⌖";
+        label.textAlignment = NSTextAlignmentCenter;
+        label.font = [UIFont systemFontOfSize:34];
+        label.textColor = UIColor.yellowColor;
+        label.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4];
+        label.layer.cornerRadius = 22;
+        label.layer.masksToBounds = YES;
+        label.userInteractionEnabled = YES;
+        [label addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
+        marker = label;
+    }
+    if (marker.superview != self) [self addSubview:marker];
+    marker.hidden = NO;
+    BOOL use = [self editingUseTarget];
+    marker.center = pointFor(buttons[selected], use ? @"ux" : @"tx", use ? @"uy" : @"ty");
+    [self bringSubviewToFront:marker];
+}
+
+/// The auto tap button keeps one target for attack and one for use.
+- (BOOL)editingUseTarget {
+    return selected >= 0 && [buttons[selected][@"kind"] isEqualToString:@"autotap"]
+        && [BTTString(@"autoTapMode", @"attack") isEqualToString:@"use"];
+}
+
+- (void)toggleAuto:(UIButton *)view {
+    NSUInteger index = [views indexOfObject:view];
+    if (editing || index == NSNotFound) return;
+    haptic(UIImpactFeedbackStyleMedium);
+    if (autoRunning) stopAutoTap(@"button");
+    else startAutoTap(buttons[index]);
+}
+
+- (void)longPress:(UILongPressGestureRecognizer *)press {
+    if (!editing && press.state == UIGestureRecognizerStateBegan) {
+        haptic(UIImpactFeedbackStyleMedium);
+        autoTapMenu();
+    }
+}
+
+- (void)press:(UIButton *)view {
+    NSUInteger index = [views indexOfObject:view];
+    if (editing || index == NSNotFound) return;
+    NSDictionary *item = buttons[index];
+    CGPoint point = pointFor(item, @"tx", @"ty");
+    NSString *kind = item[@"kind"];
+    haptic(UIImpactFeedbackStyleLight);
+    if ([kind isEqualToString:@"tap"]) {
+        tapAt(self.window, point);
+    } else if ([held objectForKey:view]) { // a toggle pressed again
+        touchUp([held objectForKey:view]);
+        [held removeObjectForKey:view];
+        view.layer.borderColor = UIColor.whiteColor.CGColor;
+    } else {
+        SyntheticTouch *touch = touchDown(self.window, point);
+        if (!touch) return;
+        [held setObject:touch forKey:view];
+        view.layer.borderColor = UIColor.greenColor.CGColor;
+    }
+}
+
+- (void)release_:(UIButton *)view {
+    NSUInteger index = [views indexOfObject:view];
+    if (editing || index == NSNotFound || ![buttons[index][@"kind"] isEqualToString:@"hold"]) return;
+    touchUp([held objectForKey:view]);
+    [held removeObjectForKey:view];
+    view.layer.borderColor = UIColor.whiteColor.CGColor;
+}
+
+- (void)select_:(UIButton *)view {
+    if (!editing) return;
+    NSUInteger index = [views indexOfObject:view];
+    if (index == NSNotFound) return;
+    selected = (NSInteger)index;
+    [self buildToolbar];
+    [self placeMarker];
+}
+
+- (void)drag:(UIPanGestureRecognizer *)drag {
+    if (!editing) return;
+    CGPoint point = [drag locationInView:self];
+    CGSize size = self.bounds.size;
+    if (size.width <= 0 || size.height <= 0) return;
+    double x = MIN(1, MAX(0, point.x / size.width)), y = MIN(1, MAX(0, point.y / size.height));
+    if (drag.view == marker) {
+        if (selected < 0) return;
+        BOOL use = [self editingUseTarget];
+        buttons[selected][use ? @"ux" : @"tx"] = @(x);
+        buttons[selected][use ? @"uy" : @"ty"] = @(y);
+    } else {
+        NSUInteger index = [views indexOfObject:(UIButton *)drag.view];
+        if (index == NSNotFound) return;
+        selected = (NSInteger)index;
+        buttons[index][@"x"] = @(x);
+        buttons[index][@"y"] = @(y);
+    }
+    [self setNeedsLayout];
+    if (drag.state == UIGestureRecognizerStateEnded) {
+        saveCurrent();
+        [self buildToolbar];
+    }
+}
+
+- (void)buildToolbar {
+    [toolbar removeFromSuperview];
+    toolbar = nil;
+    if (!editing) return;
+    NSMutableArray<NSString *> *titles = [@[@"Done", @"Add", @"Presets"] mutableCopy];
+    if (BTTWanted("menu")) [titles addObject:@"Features"];
+    if (selected >= 0) [titles addObjectsFromArray:@[@"Size −", @"Size +", @"Fade −", @"Fade +", @"Delete"]];
+    toolbar = [UIStackView new];
+    toolbar.spacing = 4;
+    for (NSString *title in titles) {
+        UIButton *item = [UIButton buttonWithType:UIButtonTypeSystem];
+        [item setTitle:[NSString stringWithFormat:@" %@ ", title] forState:UIControlStateNormal];
+        [item setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        item.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        item.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.9];
+        item.layer.cornerRadius = 8;
+        item.accessibilityIdentifier = title;
+        [item addTarget:self action:@selector(tool:) forControlEvents:UIControlEventTouchUpInside];
+        [toolbar addArrangedSubview:item];
+    }
+    [self addSubview:toolbar];
+    [self setNeedsLayout];
+}
+
+- (void)tool:(UIButton *)item {
+    NSString *title = item.accessibilityIdentifier;
+    if ([title isEqualToString:@"Done"]) {
+        [self setEditingMode:NO];
+    } else if ([title isEqualToString:@"Add"]) {
+        [self addMenu];
+    } else if ([title isEqualToString:@"Presets"]) {
+        [self presetsMenu];
+    } else if ([title isEqualToString:@"Features"]) {
+        featuresMenu();
+    } else if (selected >= 0 && selected < (NSInteger)buttons.count) {
+        NSMutableDictionary *current = buttons[selected];
+        double size = [current[@"size"] doubleValue], alpha = [current[@"alpha"] doubleValue];
+        if ([title isEqualToString:@"Delete"]) {
+            [buttons removeObjectAtIndex:selected];
+            selected = -1;
+            [self reload];
+            [self buildToolbar];
+        } else if ([title hasPrefix:@"Size"]) {
+            current[@"size"] = @(MIN(120, MAX(32, size + ([title hasSuffix:@"+"] ? 8 : -8))));
+        } else {
+            current[@"alpha"] = @(MIN(1, MAX(0.1, alpha + ([title hasSuffix:@"+"] ? 0.1 : -0.1))));
+            views[selected].alpha = [current[@"alpha"] doubleValue]; // preview while editing
+        }
+        saveCurrent();
+        [self setNeedsLayout];
+    }
+}
+
+- (void)addMenu {
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    NSMutableArray<Action> *actions = [NSMutableArray array];
+    void (^offer)(NSString *, NSString *, NSString *) = ^(NSString *label, NSString *title, NSString *kind) {
+        [titles addObject:label];
+        [actions addObject:^{
+            [overlay->buttons addObject:button(title, kind, 0.5, 0.3, 0.5, 0.5)];
+            overlay->selected = (NSInteger)overlay->buttons.count - 1;
+            saveCurrent();
+            [overlay reload];
+            [overlay buildToolbar];
+        }];
+    };
+    if (BTTWanted("buttons")) {
+        offer(@"Tap button", @"Tap", @"tap");
+        offer(@"Hold button", @"Hold", @"hold");
+        offer(@"Toggle button", @"Toggle", @"toggle");
+        offer(@"Sneak (toggle)", @"Sneak", @"toggle");
+        offer(@"Sprint (toggle)", @"Sprint", @"toggle");
+        offer(@"Jump (toggle)", @"Jump", @"toggle");
+        offer(@"Inventory", @"Inv", @"tap");
+        offer(@"Emote", @"Emote", @"tap");
+        offer(@"Perspective", @"View", @"tap");
+    }
+    if (BTTWanted("autotap")) offer(@"Auto tap (AFK)", @"AFK", @"autotap");
+    menu(@"Add a button", @"Then drag its ⌖ onto the game's own button.", titles, actions);
+}
+
+- (void)presetsMenu {
+    NSDictionary *presets = savedLayouts()[@"presets"];
+    if (![presets isKindOfClass:NSDictionary.class]) presets = @{};
+    NSMutableArray<NSString *> *titles = [@[@"Save current as…", @"Reset to defaults"] mutableCopy];
+    NSMutableArray<Action> *actions = [NSMutableArray array];
+    [actions addObject:^{
+        later(^{
+            ask(@"Preset name", @"Mining", UIKeyboardTypeDefault, ^(NSString *name) {
+                NSMutableDictionary *layouts = savedLayouts();
+                NSMutableDictionary *all = [layouts[@"presets"] isKindOfClass:NSDictionary.class]
+                    ? [layouts[@"presets"] mutableCopy] : [NSMutableDictionary dictionary];
+                all[name] = overlay->buttons;
+                layouts[@"presets"] = all;
+                saveLayouts(layouts);
+            });
+        });
+    }];
+    void (^use)(NSArray *) = ^(NSArray *list) {
+        overlay->buttons = buttonsFrom(list);
+        overlay->selected = -1;
+        saveCurrent();
+        [overlay reload];
+        [overlay buildToolbar];
+    };
+    [actions addObject:^{ use(defaultButtons()); }];
+    for (NSString *name in [presets.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
+        [titles addObject:[@"Load " stringByAppendingString:name]];
+        [actions addObject:^{ use(presets[name]); }];
+    }
+    menu(@"Layout presets", nil, titles, actions);
+}
+
+- (void)setEditingMode:(BOOL)on {
+    stopAutoTap(@"edit mode");
+    [self releaseHeld];
+    editing = on;
+    selected = -1;
+    self.backgroundColor = on ? [UIColor colorWithWhite:0 alpha:0.25] : nil;
+    for (UIButton *view in views) {
+        for (UIGestureRecognizer *gesture in view.gestureRecognizers) {
+            gesture.enabled = [gesture isKindOfClass:UIPanGestureRecognizer.class] ? on : !on;
+        }
+    }
+    if (!on) saveCurrent();
+    [self buildToolbar];
+    [self setNeedsLayout];
+}
+
+- (void)fourFingers:(UITapGestureRecognizer *)tap {
+    if (tap.state == UIGestureRecognizerStateRecognized) [self setEditingMode:!editing];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
+@end
+
+static void attach(UIWindow *window) {
+    if (!window.rootViewController) return;
+    if (!overlay) {
+        overlay = [[Overlay alloc] initWithFrame:window.bounds];
+        id saved = savedLayouts()[@"buttons"];
+        overlay->buttons = saved ? buttonsFrom(saved) : [defaultButtons() mutableCopy];
+        // auto tap is useless without its button
+        NSPredicate *isAuto = [NSPredicate predicateWithFormat:@"kind == 'autotap'"];
+        if (BTTWanted("autotap") && ![overlay->buttons filteredArrayUsingPredicate:isAuto].count) {
+            [overlay->buttons addObject:button(@"AFK", @"autotap", 0.07, 0.14, 0.5, 0.5)];
+        }
+        [overlay reload];
+        BTTLog(@"Controls: %lu buttons", (unsigned long)overlay->buttons.count);
+    }
+    if (overlay.superview == window) {
+        [window bringSubviewToFront:overlay];
+        return;
+    }
+    stopAutoTap(@"window changed");
+    overlay.frame = window.bounds;
+    [window addSubview:overlay];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:overlay action:@selector(fourFingers:)];
+    tap.numberOfTouchesRequired = 4;
+    tap.cancelsTouchesInView = NO;
+    tap.delaysTouchesBegan = NO;
+    tap.delaysTouchesEnded = NO;
+    tap.delegate = overlay;
+    [window addGestureRecognizer:tap];
+}
+
+void BTTInstallControls(BOOL buttonsByDefault, BOOL autoTapByDefault, BOOL featuresMenuWanted) {
+    BOOL wantsButtons = BTTBool(@"touchControls", buttonsByDefault);
+    BOOL wantsAutoTap = BTTBool(@"autoTap", autoTapByDefault);
+    if (wantsButtons) BTTWant("buttons");
+    if (wantsAutoTap) BTTWant("autotap");
+    if (featuresMenuWanted) BTTWant("menu");
+    if (!(wantsButtons || wantsAutoTap || featuresMenuWanted) || !BTTClaim("controls")) return;
+
+    BTTOnWindows(^(UIWindow *window) {
+        // next turn of the run loop, after the game has added its own views
+        dispatch_async(dispatch_get_main_queue(), ^{ attach(window); });
+    });
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil
+                                                usingBlock:^(NSNotification *note) {
+        stopAutoTap(@"app left the foreground");
+        [overlay releaseHeld];
+    }];
+    BTTLog(@"Controls: on (four-finger tap to edit)");
+}

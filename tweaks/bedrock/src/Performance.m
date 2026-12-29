@@ -14,9 +14,11 @@ static BOOL isMetalView(UIView *view) { return [view.layer isKindOfClass:CAMetal
 static void applyToViews(UIView *view) {
     if (isMetalView(view)) {
         CAMetalLayer *layer = (CAMetalLayer *)view.layer;
-        CGSize size = layer.drawableSize;
         view.contentScaleFactor = scaleLimit();
-        if (size.width > 0 && size.height > 0) layer.drawableSize = size; // re-clamped by the hook
+        // A size the layer derives from its scale has already followed. One the game set itself hasn't:
+        // setting it again lets the hook clamp it. (Setting a derived one would stop it following.)
+        CGSize size = layer.drawableSize;
+        if (size.width > layer.bounds.size.width * scaleLimit() + 1) layer.drawableSize = size;
         BTTLog(@"Performance: %@ renders %.0f x %.0f", NSStringFromClass(view.class), layer.drawableSize.width, layer.drawableSize.height);
     }
     for (UIView *child in view.subviews) applyToViews(child);

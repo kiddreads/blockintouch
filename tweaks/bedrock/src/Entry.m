@@ -33,9 +33,24 @@ __attribute__((constructor)) static void BTTStart(void) {
         BTTInstallShareWorlds();
 #endif
 #if defined(BT_HUD)
-        BTTInstallHUD(YES); // installing the HUD's own dylib is asking for it
+        BTTInstallHUD(YES); // installing a feature's own dylib is asking for it
 #elif defined(BT_ALL)
         BTTInstallHUD(NO);
+#endif
+#if defined(BT_PVP)
+        BTTInstallPvP(YES);
+#elif defined(BT_ALL)
+        BTTInstallPvP(NO);
+#endif
+#if defined(BT_ALL) || defined(BT_TOUCHPLUS)
+        BTTInstallTouchTuning();
+#endif
+#if defined(BT_TOUCHPLUS)
+        BTTInstallControls(YES, NO, NO);
+#elif defined(BT_AUTOTAP)
+        BTTInstallControls(NO, YES, NO);
+#elif defined(BT_ALL)
+        BTTInstallControls(NO, NO, YES);
 #endif
     }
 }

@@ -14,19 +14,37 @@ static NSString *documentsFile(NSString *name) {
     return [[NSHomeDirectory() stringByAppendingPathComponent:@"Documents"] stringByAppendingPathComponent:name];
 }
 
-static id setting(NSString *key) {
-    static NSDictionary *file;
+static NSMutableDictionary *fileSettings(void) {
+    static NSMutableDictionary *file;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        file = [NSDictionary dictionaryWithContentsOfFile:documentsFile(@"BedrockTweaks.plist")];
+        file = [NSMutableDictionary dictionaryWithContentsOfFile:documentsFile(@"BedrockTweaks.plist")]
+            ?: [NSMutableDictionary dictionary];
     });
-    id value = file[key] ?: [NSUserDefaults.standardUserDefaults objectForKey:[@"BTTweaks." stringByAppendingString:key]];
+    return file;
+}
+
+static id setting(NSString *key) {
+    id value = fileSettings()[key] ?: [NSUserDefaults.standardUserDefaults objectForKey:[@"BTTweaks." stringByAppendingString:key]];
     return ([value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSString.class]) ? value : nil;
 }
 
 BOOL BTTBool(NSString *key, BOOL fallback) {
     id value = setting(key);
     return value ? [value boolValue] : fallback;
+}
+
+double BTTDouble(NSString *key, double fallback) {
+    id value = setting(key);
+    return value ? [value doubleValue] : fallback;
+}
+
+void BTTSetSetting(NSString *key, id value) {
+    NSMutableDictionary *file = fileSettings();
+    file[key] = value;
+    [NSFileManager.defaultManager createDirectoryAtPath:documentsFile(@"").stringByStandardizingPath
+                            withIntermediateDirectories:YES attributes:nil error:nil];
+    if (![file writeToFile:documentsFile(@"BedrockTweaks.plist") atomically:YES]) BTTLog(@"Couldn't save %@", key);
 }
 
 NSInteger BTTInteger(NSString *key, NSInteger fallback) {
@@ -63,17 +81,21 @@ void BTTLog(NSString *format, ...) {
     close(fd);
 }
 
-BOOL BTTClaim(const char *feature) {
-    char name[64];
-    snprintf(name, sizeof(name), "BT_BEDROCK_%s", feature);
-    // the process id guards against a value inherited from a parent process
-    char pid[16];
+// Process-wide flags shared by the dylibs, kept in the environment. The process id is the value, so
+// one inherited from another process doesn't count.
+static BOOL flagged(const char *prefix, const char *feature, BOOL set) {
+    char name[64], pid[16];
+    snprintf(name, sizeof(name), "BT_BEDROCK_%s%s", prefix, feature);
     snprintf(pid, sizeof(pid), "%d", getpid());
     const char *current = getenv(name);
-    if (current && strcmp(current, pid) == 0) return NO;
-    setenv(name, pid, 1);
-    return YES;
+    BOOL had = current && strcmp(current, pid) == 0;
+    if (set && !had) setenv(name, pid, 1);
+    return had;
 }
+
+BOOL BTTClaim(const char *feature) { return !flagged("", feature, YES); }
+void BTTWant(const char *feature) { flagged("WANT_", feature, YES); }
+BOOL BTTWanted(const char *feature) { return flagged("WANT_", feature, NO); }
 
 IMP BTTReplace(Class cls, SEL sel, id block) {
     Method method = cls ? class_getInstanceMethod(cls, sel) : NULL;

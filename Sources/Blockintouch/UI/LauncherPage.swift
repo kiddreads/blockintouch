@@ -3,7 +3,7 @@
 import Foundation
 
 enum LauncherPage: String, CaseIterable, Identifiable {
-    case play, installations, content, builds, horizon, accounts, activity, settings
+    case play, installations, content, mods, builds, horizon, accounts, activity, settings
     /// Versions: what can be played, and what is downloaded.
     case library
     /// Reached from Settings.
@@ -18,6 +18,7 @@ enum LauncherPage: String, CaseIterable, Identifiable {
         case .play: "Play"
         case .installations: "Installations"
         case .content: "Worlds & Content"
+        case .mods: "Mods & Packs"
         case .builds: "Bedrock Builds"
         case .horizon: "Horizon Setup"
         case .library: "Versions"
@@ -33,6 +34,7 @@ enum LauncherPage: String, CaseIterable, Identifiable {
         switch self {
         case .installations: "Installs"
         case .content: "Worlds"
+        case .mods: "Mods"
         default: title
         }
     }
@@ -42,6 +44,7 @@ enum LauncherPage: String, CaseIterable, Identifiable {
         case .play: "gamecontroller.fill"
         case .installations: "square.stack.3d.up.fill"
         case .content: "globe.americas.fill"
+        case .mods: "puzzlepiece.extension.fill"
         case .builds: "shippingbox.fill"
         case .horizon: "bolt.fill"
         case .library: "books.vertical.fill"
@@ -55,11 +58,12 @@ enum LauncherPage: String, CaseIterable, Identifiable {
 
     /// An edition's tabs, in the header's order.
     static func tabs(for edition: GameEdition) -> [LauncherPage] {
-        [.play, .library, .installations, .content, edition == .bedrock ? .builds : .horizon]
+        edition == .bedrock ? [.play, .library, .installations, .content, .builds]
+            : [.play, .library, .installations, .content, .mods, .horizon]
     }
 
     static let launcherPages: [LauncherPage] = [.accounts, .activity, .settings]
-    var isGameTab: Bool { [.play, .library, .installations, .content, .builds, .horizon].contains(self) }
+    var isGameTab: Bool { [.play, .library, .installations, .content, .mods, .builds, .horizon].contains(self) }
 }
 
 /// The one sheet the launcher shows at a time.
@@ -91,6 +95,8 @@ enum LauncherImport {
     case ipa
     case horizon
     case content(GameProfile)
+    /// A page that reads the file itself.
+    case custom(@MainActor (URL) async throws -> Void)
 }
 
 /// A big alert card.

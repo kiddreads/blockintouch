@@ -674,7 +674,7 @@ final class LauncherModel: ObservableObject {
         switch importRequest {
         case .ipa: [UTType(filenameExtension: "ipa") ?? .zip, .zip]
         case .horizon: [.zip, .folder]
-        case .content, .none: [.data, .folder]
+        case .content, .custom, .none: [.data, .folder]
         }
     }
 
@@ -715,6 +715,8 @@ final class LauncherModel: ObservableObject {
                     try await horizon.importResources(from: url, progress: progress)
                     horizon.load()
                     importedHorizon()
+                case .custom(let take):
+                    try await take(url)
                 case .content(let profile):
                     let kind = try await content.importContent(url, into: profile)
                     inbox.post(.success, "Added to " + profile.name, url.lastPathComponent + " · " + kind.launcherTitle)

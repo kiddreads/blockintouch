@@ -9,12 +9,15 @@ enum HorizonRuntime {
     typealias PadConnected = @convention(c) (Int32, UnsafePointer<CChar>?) -> Void
     typealias PadDisconnected = @convention(c) () -> Void
     typealias PadState = @convention(c) (UInt32, Float, Float, Float, Float, Float, Float) -> Void
+    typealias SaveNow = @convention(c) () -> Void
 
     struct Library {
         var run: Run
         var padConnected: PadConnected?
         var padDisconnected: PadDisconnected?
         var padState: PadState?
+        /// Added by horizon-patch/save-hook.patch.
+        var saveNow: SaveNow?
     }
 
     /// The game takes over the process, so it starts once.
@@ -32,7 +35,8 @@ enum HorizonRuntime {
             run: unsafeBitCast(run, to: Run.self),
             padConnected: dlsym(handle, "horizon_ios_pad_connected").map { unsafeBitCast($0, to: PadConnected.self) },
             padDisconnected: dlsym(handle, "horizon_ios_pad_disconnected").map { unsafeBitCast($0, to: PadDisconnected.self) },
-            padState: dlsym(handle, "horizon_ios_pad_state").map { unsafeBitCast($0, to: PadState.self) })
+            padState: dlsym(handle, "horizon_ios_pad_state").map { unsafeBitCast($0, to: PadState.self) },
+            saveNow: dlsym(handle, "horizon_ios_save_now").map { unsafeBitCast($0, to: SaveNow.self) })
     }
 
     /// Calls `horizon_ios_run` on the main thread, outside UIKit's own callout and outside a main
@@ -149,6 +153,7 @@ final class HorizonEngine: GameEngine {
         #if canImport(GameController)
         HorizonPadBridge.start(library)
         #endif
+        HorizonAutosave.start(library.saveNow)
         #endif
         LaunchBreadcrumb.setArguments(arguments)
         HorizonRuntime.start(library.run, arguments: arguments, keepAwake: settings.settings.keepScreenAwake)

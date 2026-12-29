@@ -204,7 +204,7 @@ struct ModsPage: View {
         case .mod: "Content mods (.hmod) add blocks and items. Rust and WebAssembly mods, Java .jar mods and modpacks can’t run on iPad."
         case .resourcePack: "The last pack you turn on goes on top. Changes show the next time you play."
         case .shaderPack: "One shader pack at a time. Horizon also has built-in ones under Video Settings."
-        case .dataPack: "Horizon runs a data pack’s functions and predicates. Recipes, loot and worldgen don’t work yet."
+        case .dataPack: "Horizon runs a data pack’s functions and predicates. Recipes, loot and worldgen don’t work."
         }
     }
 

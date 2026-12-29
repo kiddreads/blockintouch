@@ -38,7 +38,7 @@ struct ContentPage: View {
                              buttonTitle: "Add") {
                     model.runImport(.content(profile), from: $0)
                 }
-                if profile.engine == .amethyst {
+                if profile.engine == .amethyst && !EmbeddedJava.active {
                     LauncherGuidanceCard(title: "Amethyst has its own folders",
                                          message: "Files added here stay in Blockintouch. To use them in Classic Java, add them in Amethyst too.",
                                          symbol: "folder.badge.questionmark")

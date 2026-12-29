@@ -216,9 +216,9 @@ struct HorizonContent: Sendable {
     static func dataPackWarning(_ pack: URL) -> String? {
         let support = dataPackSupport(pack)
         if !support.runs {
-            return "Horizon runs data pack functions and predicates, not recipes, loot or worldgen yet. This pack has nothing it can run."
+            return "Horizon runs data pack functions and predicates, not recipes, loot or worldgen. This pack has nothing it can run."
         }
-        return support.skips ? "Only partly works: its recipes, loot, advancements and worldgen don’t run on Horizon yet." : nil
+        return support.skips ? "Only partly works: its recipes, loot, advancements and worldgen don’t run on Horizon." : nil
     }
 
     /// Mod ids, "file/…" pack ids or the shader key that are turned on.

@@ -84,9 +84,11 @@ struct PlayPage: View {
 
     private func heroNote(_ profile: GameProfile) -> String {
         switch profile.engine {
-        case .bedrockIPA: "Your Minecraft for iOS, run through LiveContainer."
+        case .bedrockIPA: BedrockRuntime.shared.runsInApp ? "Your Minecraft for iOS, played right here."
+                                                        : "Your Minecraft for iOS, run through LiveContainer."
         case .horizon: "Horizon: rebuilt natively in Rust, on Metal."
-        case .amethyst: "Classic Java runs in Amethyst. It needs JIT."
+        case .amethyst: EmbeddedJava.active ? "Classic Java, played right here. It needs JIT."
+                                            : "Classic Java runs in Amethyst. It needs JIT."
         }
     }
 
@@ -335,11 +337,15 @@ struct PlayPage: View {
 }
 
 extension EngineKind {
-    var launcherBlurb: String {
+    @MainActor var launcherBlurb: String {
         switch self {
-        case .bedrockIPA: "Bring your own Minecraft for iOS IPA. Blockintouch hands it to LiveContainer and launches it from there."
+        case .bedrockIPA: BedrockRuntime.shared.runsInApp
+            ? "Bring your own Minecraft for iOS IPA. Blockintouch runs it right here."
+            : "Bring your own Minecraft for iOS IPA. Blockintouch hands it to LiveContainer and launches it from there."
         case .horizon: "Minecraft Java 26.4.1 rewritten in Rust, drawing with Metal. Fast, and no JIT needed."
-        case .amethyst: "The original Java game on a JVM. Play opens the Amethyst app, which needs JIT; you choose the version there."
+        case .amethyst: EmbeddedJava.active
+            ? "The original Java game on a JVM, run right here by Blockintouch's built-in Java. Needs JIT."
+            : "The original Java game on a JVM. Play opens the Amethyst app, which needs JIT; you choose the version there."
         }
     }
 }
@@ -353,13 +359,19 @@ struct EngineBadges: View {
             switch engine {
             case .bedrockIPA:
                 LauncherBadge(text: "Bedrock", symbol: "iphone")
-                LauncherBadge(text: "Needs LiveContainer", symbol: "shippingbox.fill", tint: LauncherLook.sand)
+                if !BedrockRuntime.shared.runsInApp {
+                    LauncherBadge(text: "Needs LiveContainer", symbol: "shippingbox.fill", tint: LauncherLook.sand)
+                }
             case .horizon:
                 LauncherBadge(text: "Recommended · #1", symbol: "star.fill")
                 LauncherBadge(text: "Native", symbol: "bolt.fill")
             case .amethyst:
                 LauncherBadge(text: "Needs JIT", symbol: "exclamationmark.triangle.fill", tint: LauncherLook.sand)
-                LauncherBadge(text: "Opens Amethyst", symbol: "arrow.up.forward.app.fill")
+                if EmbeddedJava.active {
+                    LauncherBadge(text: "Built in · beta", symbol: "cup.and.saucer.fill")
+                } else {
+                    LauncherBadge(text: "Opens Amethyst", symbol: "arrow.up.forward.app.fill")
+                }
             }
         }
     }

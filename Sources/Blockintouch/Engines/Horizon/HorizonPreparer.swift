@@ -165,8 +165,8 @@ final class HorizonPreparer: @unchecked Sendable {
         let resolved = try await resolve()
         guard let facts = resolved.facts else {
             throw BlockintouchError.message(
-                "Horizon's prepared tables for \(Self.minecraft) aren't published yet, so Blockintouch can't finish "
-                + "preparing on its own. Import a \(Self.factsName) in Library, or import ready resources.")
+                "Blockintouch couldn't get Horizon's prepared tables for \(Self.minecraft), so it can't prepare "
+                + "Minecraft. Check your connection and try again later.")
         }
         let library = try PrepareKit.load()
 

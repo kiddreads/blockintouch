@@ -179,7 +179,7 @@ struct StoragePage: View {
                 StorageRow(title: "Download store", detail: "Kept for quick repairs", bytes: report.download,
                            action: "Clear", disabled: busy) {
                     confirm("Clear the download store?",
-                            "A repair will download those files again. An imported facts file is removed too.",
+                            "A repair will download those files again.",
                             button: "Clear") { HorizonPreparer.clearDownloads() }
                 }
             }

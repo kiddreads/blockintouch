@@ -387,7 +387,7 @@ struct ClassicJavaHelpSheet: View {
             LauncherPanel(title: "STATUS", badge: installed ? "FOUND" : "NOT FOUND") {
                 Text(installed ? "Amethyst is installed." : "Amethyst isn’t installed yet.")
                     .font(look.font(20, .bold))
-                LauncherNote("Blockintouch has no Java runtime of its own yet. Play opens Amethyst, where you pick the version.")
+                LauncherNote("Blockintouch has no Java runtime of its own. Play opens Amethyst, where you pick the version.")
             }
             LauncherPanel(title: "HOW") {
                 LauncherStep(number: 1, title: "Install Amethyst", detail: "With SideStore, like Blockintouch.", done: installed)

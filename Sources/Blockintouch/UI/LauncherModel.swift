@@ -422,7 +422,9 @@ final class LauncherModel: ObservableObject {
                 if profile.engine != .horizon { LaunchBreadcrumb.finish(.handedOff) }
                 log.append(profile.name + " started.")
                 switch profile.engine {
-                case .bedrockIPA: inbox.post(.success, "Opened in LiveContainer", profile.name)
+                case .bedrockIPA:
+                    inbox.post(.success, BedrockRuntime.shared.runsInApp ? "Minecraft is starting" : "Opened in LiveContainer",
+                               profile.name)
                 case .amethyst where EmbeddedJava.active: inbox.post(.success, "Minecraft is starting", profile.name)
                 case .amethyst: inbox.post(.success, "Opened Amethyst", "Choose \(profile.version) there and press Play.")
                 case .horizon:
@@ -463,7 +465,7 @@ final class LauncherModel: ObservableObject {
             if let plan {
                 message += " (\(plan.files) files), then builds Horizon’s game files from them. It needs about "
                     + LauncherFormat.bytes(plan.neededBytes) + " free"
-                if !plan.factsAvailable { message += ". Horizon’s tables for this version aren’t published yet, so preparing will stop after the download" }
+                if !plan.factsAvailable { message += ". Horizon’s tables for this version couldn’t be found, so it can’t be prepared right now" }
                 message += "."
             } else {
                 message += " plus the files it builds from them. (Mojang couldn’t be reached to check the exact size.)"
@@ -782,7 +784,8 @@ final class LauncherModel: ObservableObject {
 
     func deleteBuild(_ build: BedrockBuild) {
         alert = LauncherAlert(title: "Delete Minecraft " + build.version + "?",
-                              message: "The imported IPA is removed from Blockintouch. A copy installed in LiveContainer stays there.",
+                              message: "The imported IPA is removed from Blockintouch."
+                                  + (BedrockRuntime.shared.runsInApp ? "" : " A copy installed in LiveContainer stays there."),
                               symbol: "trash.fill", actions: [
             .init(title: "Delete build", destructive: true) { [weak self] in
                 guard let self else { return }

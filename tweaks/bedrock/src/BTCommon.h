@@ -1,0 +1,47 @@
+// Blockintouch Bedrock tweaks: shared helpers. AGPL-3.0.
+// Every dylib compiles its own copy, so nothing here is exported (-fvisibility=hidden) and the few
+// Objective-C classes are renamed per dylib with BT_CLASS().
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+
+#define BT_PASTE_(a, b) a##_##b
+#define BT_PASTE(a, b) BT_PASTE_(a, b)
+#define BT_CLASS(name) BT_PASTE(name, BT_SUFFIX)
+
+/// True in Minecraft for iOS only, so a global tweak folder can't change other apps.
+BOOL BTTIsMinecraft(void);
+
+/// Settings: Documents/BedrockTweaks.plist, then NSUserDefaults "BTTweaks.<key>", then `fallback`.
+BOOL BTTBool(NSString *key, BOOL fallback);
+NSInteger BTTInteger(NSString *key, NSInteger fallback);
+NSString *BTTString(NSString *key, NSString *fallback);
+
+/// NSLog, plus Documents/BedrockTweaks.log (started fresh every launch).
+void BTTStartLog(void);
+void BTTLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
+
+/// True the first time per process: keeps Essentials and a single tweak from both hooking.
+BOOL BTTClaim(const char *feature);
+
+/// Replaces (or adds, when inherited) `sel` on `cls` with `block`; returns the previous implementation,
+/// or NULL when the class has no such method.
+IMP BTTReplace(Class cls, SEL sel, id block);
+
+/// Runs `block` on the main thread now if the app is active, and each time it becomes active.
+void BTTWhenActive(void (^block)(void));
+/// Runs `block` for each normal-level window when it becomes key and when the app becomes active.
+void BTTOnWindows(void (^block)(UIWindow *window));
+NSArray<UIWindow *> *BTTWindows(void);
+UIWindow *BTTGameWindow(void);
+
+void BTTInstallHz120(void);
+void BTTInstallNoDimming(void);
+void BTTInstallFullScreen(void);
+void BTTInstallInput(void);
+void BTTInstallAudio(void);
+void BTTInstallThermal(void);
+void BTTInstallPerformance(NSInteger defaultScale);
+void BTTInstallShareWorlds(void);
+void BTTInstallHUD(BOOL onByDefault);

@@ -1,0 +1,71 @@
+name: Bedrock tweaks
+
+# Builds the Minecraft Bedrock tweak dylibs (tweaks/bedrock) and keeps them as an artifact. On main,
+# and on a bedrock-tweaks-N tag, they are also attached to a release of that name. Those releases are
+# pre-releases and never "Latest", so the app's own releases (build.yml) are untouched.
+on:
+  push:
+    branches: ['**']
+    tags: ['bedrock-tweaks-*']
+    paths:
+      - tweaks/bedrock/**
+      - .github/workflows/bedrock-tweaks.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke test (Mac Catalyst)
+        run: |
+          if [ -x tweaks/bedrock/test/run.sh ]; then tweaks/bedrock/test/run.sh; fi
+      - name: Build for iOS
+        run: |
+          make -C tweaks/bedrock -k all
+          cp tweaks/bedrock/build/ios/*.dylib tweaks/bedrock/
+          mkdir -p dist
+          mv tweaks/bedrock/*.dylib dist/
+          cp tweaks/bedrock/BedrockTweaks.plist tweaks/bedrock/README.md dist/ 2>/dev/null || true
+          (cd dist && shasum -a 256 *.dylib > SHA256SUMS)
+          for f in dist/*.dylib; do
+            echo "== $f"; xcrun lipo -archs "$f"; xcrun vtool -show-build "$f" | grep -E "platform|minos"
+            xcrun otool -L "$f" | tail -n +2
+            codesign --verify "$f"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bedrock-tweaks
+          path: dist/
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/bedrock-tweaks-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bedrock-tweaks
+          path: dist
+      - name: Publish release
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            LAST=$(gh release list --limit 200 --json tagName --jq '[.[].tagName | select(test("^bedrock-tweaks-[0-9]+$")) | ltrimstr("bedrock-tweaks-") | tonumber] | max // 0')
+            TAG="bedrock-tweaks-$((LAST + 1))"
+          fi
+          NOTES="Minecraft Bedrock (iOS) tweaks for LiveContainer and Blockintouch, built from ${GITHUB_SHA::7}. Install MinecraftEssentials.dylib, or the single tweaks you want, not both. See README.md."
+          gh release create "$TAG" dist/* --title "Minecraft Bedrock tweaks ${TAG#bedrock-tweaks-}" \
+            --notes "$NOTES" --target "$GITHUB_SHA" --prerelease --latest=false

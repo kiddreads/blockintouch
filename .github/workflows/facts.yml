@@ -1,0 +1,115 @@
+name: Horizon facts
+
+# Makes the "facts" archive that lets the iPad prepare Horizon's resources without Java
+# (horizon-prepare's pack-facts / assemble, docs/prepare-without-java.md upstream): runs the full
+# JVM preparation once here, packs only the computed tables (no Mojang code, assets or jars),
+# and attaches them to a DRAFT release. Drafts are visible only to the repo's owner: publishing
+# the tables is the owner's call (upstream left it open, horizon-rust/horizon#1750). To publish:
+#   gh release edit horizon-facts-26.4.1-<commit7> --draft=false
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if the release already has the archive
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/facts.yml
+      - tools/mojang_fetch.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: facts
+  cancel-in-progress: false
+
+env:
+  HORIZON_REPO: horizon-rust/horizon
+  HORIZON_COMMIT: ec103f73863e7c82b0de8d8499a990bf75b0d7a1
+  MINECRAFT: "26.4.1"
+
+jobs:
+  facts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Already made?
+        id: have
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="horizon-facts-${MINECRAFT}-${HORIZON_COMMIT::7}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.force }}" != "true" ] && gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -q "horizon-facts-${MINECRAFT}.zip"; then
+            echo "have=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check out Horizon
+        if: steps.have.outputs.have != 'true'
+        run: |
+          git init -q horizon && cd horizon
+          git remote add origin "https://github.com/${HORIZON_REPO}.git"
+          git fetch -q --depth 1 origin "$HORIZON_COMMIT"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-java@v4
+        if: steps.have.outputs.have != 'true'
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Rust
+        if: steps.have.outputs.have != 'true'
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        if: steps.have.outputs.have != 'true'
+        with:
+          workspaces: horizon
+          key: prepare-${{ env.HORIZON_COMMIT }}
+      - name: Build horizon-prepare
+        if: steps.have.outputs.have != 'true'
+        working-directory: horizon
+        run: cargo build --release -p horizon-prepare --bin horizon-prepare
+      - name: Download ${{ env.MINECRAFT }} from Mojang
+        if: steps.have.outputs.have != 'true'
+        run: python3 tools/mojang_fetch.py "$MINECRAFT" "$RUNNER_TEMP/mc" "$RUNNER_TEMP/server.jar" --os linux
+      - name: Prepare (JVM)
+        if: steps.have.outputs.have != 'true'
+        run: |
+          set -o pipefail
+          horizon/target/release/horizon-prepare --prepare --root horizon \
+            --minecraft-dir "$RUNNER_TEMP/mc" --server-jar "$RUNNER_TEMP/server.jar" \
+            --java-home "$JAVA_HOME" --output "$RUNNER_TEMP/prepared" --complete 2>&1 | tee prepare.log
+      - name: Pack facts
+        if: steps.have.outputs.have != 'true'
+        run: |
+          horizon/target/release/horizon-prepare pack-facts --resources "$RUNNER_TEMP/prepared" \
+            --out "horizon-facts-${MINECRAFT}.zip"
+          sha256sum "horizon-facts-${MINECRAFT}.zip" | cut -d' ' -f1 > "horizon-facts-${MINECRAFT}.zip.sha256"
+          ls -la horizon-facts-*
+          unzip -l "horizon-facts-${MINECRAFT}.zip" | tail -3
+      - name: Attach to the draft release
+        if: steps.have.outputs.have != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.have.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "horizon-facts-${MINECRAFT}.zip" "horizon-facts-${MINECRAFT}.zip.sha256" --clobber
+          else
+            gh release create "$TAG" "horizon-facts-${MINECRAFT}.zip" "horizon-facts-${MINECRAFT}.zip.sha256" \
+              --draft --title "Horizon facts ${MINECRAFT} (horizon@${HORIZON_COMMIT::7})" \
+              --notes "Computed tables for preparing Horizon ${MINECRAFT} on the iPad without Java (horizon-prepare pack-facts, output version from horizon@${HORIZON_COMMIT::7}). No Mojang code, assets or jars: the app combines them with your own client jar and assets, downloaded from Mojang after you sign in." \
+              --target "$GITHUB_SHA"
+          fi
+      - name: Logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: facts-logs
+          path: |
+            prepare.log
+            ${{ runner.temp }}/prepared/*.log
+          retention-days: 3
+          if-no-files-found: ignore

@@ -1,0 +1,24 @@
+[package]
+name = "blockintouch-prepare"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+description = "C entry points over Horizon's horizon-prepare `assemble` (prepare without Java), for Blockintouch on iOS"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# horizon-rust/horizon's crates/horizon-prepare at the pinned commit (HORIZON_COMMIT in
+# .github/workflows/build.yml). CI copies it to vendor/ (fetch-horizon-prepare.sh); not committed.
+horizon-prepare = { path = "vendor/horizon-prepare" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
+panic = "unwind"
+
+[workspace]

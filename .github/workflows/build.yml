@@ -256,6 +256,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # One release per commit: Codemagic builds may already have published this one.
+          if gh release list --limit 50 --json tagName --jq '.[].tagName' | while read -r t; do
+               [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$t" --jq .sha 2>/dev/null)" = "$GITHUB_SHA" ] && echo "$t"
+             done | grep -q .; then
+            echo "A release for ${GITHUB_SHA::7} already exists: not publishing another."
+            exit 0
+          fi
           TAG="build-${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" dist/Blockintouch.ipa \
             --title "Blockintouch build ${GITHUB_RUN_NUMBER}" \

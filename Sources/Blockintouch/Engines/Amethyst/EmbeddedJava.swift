@@ -185,34 +185,19 @@ enum EmbeddedJava {
         guard status == 0 else { throw BlockintouchError.message("Java couldn't use this installation (\(status)).") }
     }
 
-    private final class DownloadBox {
-        let progress: (Double, String) -> Void
+    fileprivate final class DownloadBox {
+        let progress: @Sendable (Double, String) -> Void
         var continuation: CheckedContinuation<Void, Error>?
-        init(_ progress: @escaping (Double, String) -> Void) { self.progress = progress }
+        init(_ progress: @escaping @Sendable (Double, String) -> Void) { self.progress = progress }
     }
 
     /// Downloads the version with Amethyst's downloader (Mojang's version JSON, libraries,
     /// natives, assets; checked against Mojang's SHA-1s; kept in gameStore).
-    static func download(versionID: String, manifest: Data?, progress: @escaping (Double, String) -> Void) async throws {
+    static func download(versionID: String, manifest: Data?, progress: @escaping @Sendable (Double, String) -> Void) async throws {
         let bridge = try load()
         let box = DownloadBox(progress)
         let context = Unmanaged.passRetained(box)
-        let onProgress: ProgressFn = { context, fraction, text in
-            guard let context else { return }
-            let box = Unmanaged<DownloadBox>.fromOpaque(context).takeUnretainedValue()
-            box.progress(fraction, text.map { String(cString: $0) } ?? "")
-        }
-        let onDone: DoneFn = { context, ok, message in
-            guard let context else { return }
-            let box = Unmanaged<DownloadBox>.fromOpaque(context).takeRetainedValue()
-            if ok != 0 {
-                box.continuation?.resume()
-            } else {
-                let text = message.map { String(cString: $0) } ?? "Downloading the game failed."
-                box.continuation?.resume(throwing: BlockintouchError.message(text))
-            }
-            box.continuation = nil
-        }
+        let (onProgress, onDone) = downloadCallbacks()
         let manifestText = manifest.map { String(decoding: $0, as: UTF8.self) }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             box.continuation = continuation
@@ -249,4 +234,25 @@ enum EmbeddedJava {
         let c = Array(plain)
         return [String(c[0..<8]), String(c[8..<12]), String(c[12..<16]), String(c[16..<20]), String(c[20..<32])].joined(separator: "-")
     }
+}
+
+/// The download's C callbacks, made outside the main actor (C function pointers carry no isolation).
+private func downloadCallbacks() -> (EmbeddedJava.ProgressFn, EmbeddedJava.DoneFn) {
+    let onProgress: EmbeddedJava.ProgressFn = { context, fraction, text in
+        guard let context else { return }
+        let box = Unmanaged<EmbeddedJava.DownloadBox>.fromOpaque(context).takeUnretainedValue()
+        box.progress(fraction, text.map { String(cString: $0) } ?? "")
+    }
+    let onDone: EmbeddedJava.DoneFn = { context, ok, message in
+        guard let context else { return }
+        let box = Unmanaged<EmbeddedJava.DownloadBox>.fromOpaque(context).takeRetainedValue()
+        if ok != 0 {
+            box.continuation?.resume()
+        } else {
+            let text = message.map { String(cString: $0) } ?? "Downloading the game failed."
+            box.continuation?.resume(throwing: BlockintouchError.message(text))
+        }
+        box.continuation = nil
+    }
+    return (onProgress, onDone)
 }

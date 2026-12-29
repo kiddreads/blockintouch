@@ -12,7 +12,7 @@ enum LogLevel: Int, CaseIterable, Comparable, Sendable {
 }
 
 enum LogCategory: String, CaseIterable, Sendable {
-    case launcher, accounts, downloads, engines, horizon, touch
+    case launcher, accounts, downloads, engines, horizon, touch, jit
 }
 
 struct LogLine: Identifiable, Sendable {

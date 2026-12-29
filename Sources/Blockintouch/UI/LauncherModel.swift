@@ -405,6 +405,17 @@ final class LauncherModel: ObservableObject {
                     }
                 }
                 try Task.checkCancellation()
+                if settings.jitAutoEnable && JITService.wants(profile) && !JITService.shared.isOn && JITService.shared.canTryBuiltIn {
+                    report(TaskProgress(title: "Turning on JIT", detail: "Built in, through LocalDevVPN"), token: token)
+                    let on = await JITService.shared.enable { [weak self] text in
+                        self?.report(TaskProgress(title: "Turning on JIT", detail: text), token: token)
+                    }
+                    if !on, let last = JITService.shared.last {
+                        // the engine asks StikDebug or SideStore next, or plays without JIT
+                        log.append("JIT: " + last.title)
+                    }
+                    try Task.checkCancellation()
+                }
                 beginPlaySession(profile)
                 LaunchBreadcrumb.begin(profile)
                 try await engine.launch(profile, session: session, progress: { [weak self] value in
@@ -831,6 +842,11 @@ final class LauncherModel: ObservableObject {
 
     /// A file opened in Blockintouch from Files, AirDrop or another app.
     func open(_ url: URL) {
+        if let answer = JITService.shared.handle(url) {
+            inbox.post(answer.ok ? .success : .warning, answer.title, answer.detail)
+            page = .settings
+            return
+        }
         if let answer = BedrockRuntime.shared.handle(url) {
             inbox.post(answer.ok ? .success : .warning, answer.title, answer.detail)
             edition = .bedrock
@@ -844,6 +860,10 @@ final class LauncherModel: ObservableObject {
         // progress and errors show on the page, not under a sheet
         if !signingIn { sheet = nil }
         switch url.pathExtension.lowercased() {
+        case "mobiledevicepairing", "mobiledevicepair":
+            let answer = JITService.shared.importPairing(url)
+            inbox.post(answer.ok ? .success : .warning, answer.title, answer.detail)
+            page = .settings
         case "ipa":
             page = .builds
             edition = .bedrock

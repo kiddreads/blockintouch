@@ -39,6 +39,7 @@ struct SettingsPage: View {
                         .buttonStyle(.chunky(.secondary, fill: true))
                     LauncherNote("See what takes up space, delete it, or export a backup.")
                 }
+                JITSettingsPanel()
                 LogsSettingsPanel()
                 LauncherPanel(title: "SETUP") {
                     Button { model.showOnboarding() } label: { Label("Run setup again", systemImage: "sparkles") }
@@ -49,6 +50,7 @@ struct SettingsPage: View {
                 }
             } aside: {
                 about
+                JITDiagnosticsPanel()
             }
         }
     }
@@ -68,6 +70,8 @@ struct SettingsPage: View {
             credit("LiveContainer", "AGPL-3.0 · runs your Bedrock IPA", "https://github.com/LiveContainer/LiveContainer")
             credit("Amethyst", "GPL-3.0 · the classic Java path", "https://github.com/AngelAuraMC/Amethyst-iOS")
             credit("ZIPFoundation", "MIT · zip files", "https://github.com/weichsel/ZIPFoundation")
+            credit("idevice", "MIT · the built-in JIT enabler", "https://github.com/jkcoxson/idevice")
+            credit("StikDebug", "AGPL-3.0 · how JIT is enabled on the iPad", "https://github.com/StephenDev0/StikDebug")
             credit("GNU AGPL-3.0", "Read the licence", "https://www.gnu.org/licenses/agpl-3.0.html")
             LauncherNote("Blockintouch is not an official Minecraft product and is not approved by or associated with Mojang, Microsoft or Apple. It ships no game files: you bring your own copy.")
         }

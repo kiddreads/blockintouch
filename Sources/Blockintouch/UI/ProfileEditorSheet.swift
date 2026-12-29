@@ -22,7 +22,7 @@ struct ProfileEditorSheet: View {
         _name = State(initialValue: original?.name ?? "")
         _version = State(initialValue: original?.version ?? "")
         _loader = State(initialValue: original?.loader ?? "")
-        _icon = State(initialValue: original.map { LauncherArt.renamed[$0.icon] ?? $0.icon } ?? (engine == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock))
+        _icon = State(initialValue: original?.icon ?? (engine == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock))
         _server = State(initialValue: original?.options["server"] ?? "")
     }
 

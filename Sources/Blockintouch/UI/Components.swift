@@ -11,7 +11,6 @@ enum LauncherArt {
     private static var cache: [String: UIImage] = [:]
 
     static func image(_ file: String) -> UIImage? {
-        let file = renamed[file] ?? file
         if let cached = cache[file] { return cached }
         let name = (file as NSString).deletingPathExtension
         let ext = (file as NSString).pathExtension
@@ -21,29 +20,19 @@ enum LauncherArt {
         return image
     }
 
-    // Original artwork, drawn by tools/art/render.swift.
-    nonisolated static let grassBlock = "block-grass.png"
-    nonisolated static let worldsBlock = "block-world.png"
-    nonisolated static let bedrockBlock = "block-stone.png"
-    /// The app icon's block with its touch ripple, for headers.
-    nonisolated static let appBlock = "block-touch.png"
-    nonisolated static let javaKeyArt = "art-java.png"
-    nonisolated static let iosKeyArt = "art-bedrock.png"
-    nonisolated static let defaultBackground = "bg-default.png"
-    nonisolated static let worldsBackground = "bg-worlds.png"
-    nonisolated static let modsBackground = "bg-mods.png"
-    nonisolated static let bell = "glyph-bell.png"
-    nonisolated static let palette = "glyph-palette.png"
-    nonisolated static let trash = "glyph-trash.png"
-    nonisolated static let pencil = "glyph-pencil.png"
-
-    /// Pictures earlier versions bundled, which saved profiles may still name as their icon.
-    nonisolated static let renamed = [
-        "minecraft-block.png": grassBlock, "worlds-block.png": worldsBlock, "bedrock-sidebar-block.png": bedrockBlock,
-        "java-key-art.webp": javaKeyArt, "ios-edition-art.webp": iosKeyArt,
-        "launcher-default-background.png": defaultBackground, "worlds-card-background.png": worldsBackground,
-        "mods-card-background.png": modsBackground,
-    ]
+    nonisolated static let grassBlock = "minecraft-block.png"
+    nonisolated static let worldsBlock = "worlds-block.png"
+    nonisolated static let bedrockBlock = "bedrock-sidebar-block.png"
+    nonisolated static let javaKeyArt = "java-key-art.webp"
+    nonisolated static let iosKeyArt = "ios-edition-art.webp"
+    nonisolated static let previewWordmark = "minecraft-preview.webp"
+    nonisolated static let defaultBackground = "launcher-default-background.png"
+    nonisolated static let worldsBackground = "worlds-card-background.png"
+    nonisolated static let modsBackground = "mods-card-background.png"
+    nonisolated static let bell = "notification-bell.png"
+    nonisolated static let palette = "theme-palette.png"
+    nonisolated static let trash = "delete-trash.png"
+    nonisolated static let pencil = "editor-pencil.png"
 }
 
 /// A bundled picture that fits its frame; `pixel` keeps tiny pixel art sharp and tinted.

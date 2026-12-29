@@ -43,18 +43,21 @@ struct PlayPage: View {
             LauncherKeyArt(file: bedrock ? LauncherArt.iosKeyArt : LauncherArt.javaKeyArt)
             LinearGradient(colors: [.black.opacity(0.35), .clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
             VStack(spacing: look.s(8)) {
-                // Plain text, no logo marks: the edition's name, and a badge for preview builds.
-                Text(model.edition.title.uppercased())
-                    .font(.system(size: min(look.s(56), height * 0.2), weight: .black))
-                    .tracking(3)
-                    .lineLimit(1).minimumScaleFactor(0.5)
-                    .shadow(color: .black.opacity(0.8), radius: 0, x: 3, y: 4)
-                if preview {
-                    Text("PREVIEW")
-                        .font(look.font(16, .heavy)).tracking(3)
-                        .padding(.horizontal, look.s(12)).padding(.vertical, look.s(6))
-                        .background(Color.black.opacity(0.5))
+                if preview, let wordmark = LauncherArt.image(LauncherArt.previewWordmark) {
+                    Image(uiImage: wordmark).resizable().scaledToFit()
+                        .frame(maxWidth: look.s(440), maxHeight: min(look.s(120), height * 0.45))
+                        .accessibilityLabel("Minecraft Preview")
+                } else {
+                    Text("MINECRAFT")
+                        .font(.system(size: min(look.s(64), height * 0.22), weight: .black))
+                        .tracking(3)
+                        .lineLimit(1).minimumScaleFactor(0.5)
+                        .shadow(color: .black.opacity(0.8), radius: 0, x: 3, y: 4)
                 }
+                Text(model.edition.title.uppercased())
+                    .font(look.font(16, .heavy)).tracking(3)
+                    .padding(.horizontal, look.s(12)).padding(.vertical, look.s(6))
+                    .background(Color.black.opacity(0.5))
                 Spacer(minLength: 0)
                 HStack(alignment: .bottom) {
                     if !look.compact {

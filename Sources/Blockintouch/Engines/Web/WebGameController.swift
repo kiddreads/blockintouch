@@ -204,9 +204,11 @@ final class WebGameController: UIViewController, WKNavigationDelegate, WKUIDeleg
         detachMouse()
         web.navigationDelegate = nil
         web.uiDelegate = nil
+        NSObject.cancelPreviousPerformRequests(withTarget: self)
         web.stopLoading()
         web.configuration.userContentController.removeScriptMessageHandler(forName: "bt")
         web.configuration.userContentController.removeAllUserScripts()
+        web.loadHTMLString("", baseURL: nil) // the game stops now, not when the view is freed
         web.removeFromSuperview() // ends the page's process, and its sound
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         let done = onExit
@@ -247,22 +249,17 @@ final class WebGameController: UIViewController, WKNavigationDelegate, WKUIDeleg
             self?.startAudio()
             self?.run("window.__btNative && window.__btNative.resumeAudio()")
         }
-        for name in [Notification.Name.GCMouseDidConnect, .GCMouseDidDisconnect, .GCMouseDidBecomeCurrent] {
+        for name in [Notification.Name.GCMouseDidConnect, .GCMouseDidDisconnect, .GCMouseDidBecomeCurrent,
+                     UIPointerLockState.didChangeNotification] {
             on(name) { [weak self] _ in self?.updatePointer() }
         }
     }
 
     /// The pause menu makes the game save; a few seconds in the background let it finish.
     private func saveNow() {
-        var task = UIBackgroundTaskIdentifier.invalid
-        let end = {
-            guard task != .invalid else { return }
-            UIApplication.shared.endBackgroundTask(task)
-            task = .invalid
-        }
-        task = UIApplication.shared.beginBackgroundTask(withName: "Saving the world") { MainActor.assumeIsolated { end() } }
+        let background = BackgroundTime("Saving the world")
         run("window.__btNative && window.__btNative.pause()")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { MainActor.assumeIsolated { end() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { MainActor.assumeIsolated { background.end() } }
     }
 
     private func run(_ script: String) { web.evaluateJavaScript(script, completionHandler: nil) }
@@ -323,7 +320,9 @@ final class WebGameController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     private func updatePointer() {
         setNeedsUpdateOfPrefersPointerLocked()
-        if prefersPointerLocked { attachMouse() } else { detachMouse() }
+        // iPadOS may refuse the lock (Split View, Stage Manager); the page's own mouse events then stay in charge
+        let granted = view.window?.windowScene?.pointerLockState?.isLocked ?? false
+        if prefersPointerLocked && granted { attachMouse() } else { detachMouse() }
     }
 
     private func attachMouse() {
@@ -458,7 +457,7 @@ final class WebGameController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping @MainActor () -> Void) {
-        guard presentedViewController == nil else { return completionHandler() }
+        guard presentedViewController == nil, !leaving else { return completionHandler() }
         let alert = UIAlertController(title: nil, message: String(message.prefix(600)), preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
         present(alert, animated: true)
@@ -466,7 +465,7 @@ final class WebGameController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping @MainActor (Bool) -> Void) {
-        guard presentedViewController == nil else { return completionHandler(false) }
+        guard presentedViewController == nil, !leaving else { return completionHandler(false) }
         let alert = UIAlertController(title: nil, message: String(message.prefix(600)), preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
         alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
@@ -475,7 +474,7 @@ final class WebGameController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (String?) -> Void) {
-        guard presentedViewController == nil else { return completionHandler(nil) }
+        guard presentedViewController == nil, !leaving else { return completionHandler(nil) }
         let alert = UIAlertController(title: nil, message: String(prompt.prefix(600)), preferredStyle: .alert)
         alert.addTextField { $0.text = defaultText }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })

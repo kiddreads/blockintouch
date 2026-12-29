@@ -20,6 +20,8 @@ struct WebWorld: Identifiable, Hashable {
 final class WebStorage: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
     static let saveExtension = "btsave"
     private static let marker = "bt.json"
+    private static let end = "bt-end.json"
+    private static let entryLimit = 256 << 20
 
     let web: WKWebView
     private let token = WebOptions.newToken()
@@ -116,6 +118,7 @@ final class WebStorage: NSObject, WKScriptMessageHandlerWithReply, WKNavigationD
         }
         do {
             written += 1
+            guard text.utf8.count < Self.entryLimit else { throw BlockintouchError.message("One saved file is too large to export.") }
             try Self.add(Data(text.utf8), as: String(format: "%06d.json", written), to: writer)
             replyHandler(true, nil)
         } catch {
@@ -130,21 +133,27 @@ final class WebStorage: NSObject, WKScriptMessageHandlerWithReply, WKNavigationD
         }
     }
 
-    /// All of the installation's storage, or one world, as a .btsave file at `url`.
+    /// All of the installation's storage, or one world, as a .btsave file at `url`. The file only
+    /// appears there once it is complete.
     func export(to url: URL, world: WebWorld? = nil) async throws {
-        try? FileManager.default.removeItem(at: url)
-        let archive = try Archive(url: url, accessMode: .create)
-        try Self.add(try JSONSerialization.data(withJSONObject: ["format": 1, "world": world?.name ?? ""]), as: Self.marker, to: archive)
-        writer = archive
-        written = 0
-        writeError = nil
-        defer { writer = nil }
+        let partial = url.appendingPathExtension("part")
+        try? FileManager.default.removeItem(at: partial)
+        defer { try? FileManager.default.removeItem(at: partial) }
         do {
+            let archive = try Archive(url: partial, accessMode: .create)
+            try Self.add(try JSONSerialization.data(withJSONObject: ["format": 1, "world": world?.name ?? ""]),
+                         as: Self.marker, to: archive)
+            writer = archive
+            written = 0
+            writeError = nil
+            defer { writer = nil }
             _ = try await call("return await window.__btSaves.dump(world);", ["world": world?.object ?? NSNull()])
+            try Self.add(try JSONSerialization.data(withJSONObject: ["entries": written]), as: Self.end, to: archive)
         } catch {
-            try? FileManager.default.removeItem(at: url)
             throw writeError ?? error
         }
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.moveItem(at: partial, to: url)
     }
 
     // MARK: - import
@@ -162,36 +171,72 @@ final class WebStorage: NSObject, WKScriptMessageHandlerWithReply, WKNavigationD
         return name
     }
 
-    /// Reads a .btsave: a whole-installation file replaces everything; a world is added beside the
-    /// others. Returns the added world's name.
-    @discardableResult
-    func restore(from url: URL) async throws -> String? {
-        let wrong = BlockintouchError.message("That isn't a Java (Web) save file.")
-        let archive = try Zip.open(url)
-        func read(_ entry: Entry) throws -> Data {
-            guard entry.uncompressedSize < 64 << 20 else { throw wrong }
-            var data = Data()
-            _ = try archive.extract(entry) { data.append($0) }
-            return data
-        }
-        guard let info = Self.information(archive), info["format"] as? Int == 1 else { throw wrong }
-        let entries = archive.filter { $0.path != Self.marker && $0.path.hasSuffix(".json") }.sorted { $0.path < $1.path }
-        var added: String?
-        if let world = info["world"] as? String, !world.isEmpty {
-            // the last message names the world's folder
-            guard let last = entries.last,
-                  let message = (try? JSONSerialization.jsonObject(with: try read(last))) as? [String: Any],
-                  let prefix = message["prefix"] as? String, let name = message["name"] as? String else { throw wrong }
-            added = try await call("return await window.__btSaves.chooseFolder(target);",
-                                   ["target": ["prefix": prefix, "name": name]]) as? String
-        } else {
-            _ = try await call("await window.__btSaves.wipe(); return true;")
-        }
+    private static let wrong = BlockintouchError.message("That isn't a complete Java (Web) save file.")
+
+    private static func read(_ entry: Entry, of archive: Archive) throws -> Data {
+        guard entry.uncompressedSize < entryLimit else { throw wrong }
+        var data = Data()
+        _ = try archive.extract(entry) { data.append($0) }
+        return data
+    }
+
+    /// The file's entries in order, after every one has been read once: nothing is touched for a
+    /// file that is cut short or damaged.
+    private static func checked(_ archive: Archive) throws -> [Entry] {
+        guard information(archive)?["format"] as? Int == 1, let last = archive[end],
+              let count = ((try? JSONSerialization.jsonObject(with: try read(last, of: archive))) as? [String: Any])?["entries"] as? Int
+        else { throw wrong }
+        let entries = archive.filter { $0.path != marker && $0.path != end && $0.path.hasSuffix(".json") }.sorted { $0.path < $1.path }
+        guard entries.count == count, count > 0 else { throw wrong }
         for entry in entries {
-            let text = String(decoding: try read(entry), as: UTF8.self)
+            try autoreleasepool {
+                let message = (try? JSONSerialization.jsonObject(with: try read(entry, of: archive))) as? [String: Any]
+                guard ["local", "db", "records", "world"].contains(message?["type"] as? String ?? "") else { throw wrong }
+            }
+        }
+        return entries
+    }
+
+    private func apply(_ entries: [Entry], of archive: Archive) async throws {
+        for entry in entries {
+            let text = String(decoding: try Self.read(entry, of: archive), as: UTF8.self)
             _ = try await call("return await window.__btSaves.apply(text);", ["text": text])
         }
-        return added
+    }
+
+    /// Reads a .btsave: a whole-installation file replaces everything; a world is added beside the
+    /// others. Returns the added world's name. Before replacing, the present saves are written to
+    /// `safety`, and put back if the import fails.
+    @discardableResult
+    func restore(from url: URL, safety: URL) async throws -> String? {
+        let archive = try Zip.open(url)
+        let entries = try Self.checked(archive)
+        if let world = Self.information(archive)?["world"] as? String, !world.isEmpty {
+            // the last message names the world's folder
+            guard let last = entries.last,
+                  let message = (try? JSONSerialization.jsonObject(with: try Self.read(last, of: archive))) as? [String: Any],
+                  let prefix = message["prefix"] as? String, let name = message["name"] as? String else { throw Self.wrong }
+            let added = try await call("return await window.__btSaves.chooseFolder(target);",
+                                       ["target": ["prefix": prefix, "name": name]]) as? String
+            try await apply(entries, of: archive)
+            return added
+        }
+        try await export(to: safety)
+        do {
+            _ = try await call("await window.__btSaves.wipe(); return true;")
+            try await apply(entries, of: archive)
+        } catch {
+            let kept = try Zip.open(safety)
+            _ = try? await call("await window.__btSaves.wipe(); return true;")
+            try await apply(try Self.checked(kept), of: kept)
+            throw BlockintouchError.message("The import didn't work, so your saves were put back. " + error.localizedDescription)
+        }
+        return nil
+    }
+
+    /// Whether the game has stored anything worth keeping.
+    func hasData() async throws -> Bool {
+        try await call("return (await indexedDB.databases()).length > 0;") as? Bool ?? true
     }
 }
 
@@ -207,19 +252,43 @@ enum WebSaves {
         Files.safeName(profile.name) + " " + profile.id.uuidString.prefix(8)
     }
 
-    static func worlds(_ profile: GameProfile) async throws -> [WebWorld] {
-        let storage = try await WebStorage.open(profile: profile.id)
-        defer { storage.finish() }
-        return try await storage.worlds()
+    /// The last job on each installation's saves: they run one after another.
+    private static var jobs: [UUID: Task<Void, Never>] = [:]
+
+    /// Puts `work` behind the installation's earlier jobs, at once.
+    private static func queued<T: Sendable>(_ id: UUID, _ work: @escaping @MainActor () async throws -> T) -> Task<T, Error> {
+        let previous = jobs[id]
+        let task = Task { @MainActor () async throws -> T in
+            await previous?.value
+            return try await work()
+        }
+        jobs[id] = Task { _ = try? await task.value }
+        return task
     }
 
-    static func export(_ profile: GameProfile, world: WebWorld? = nil) async throws -> URL {
-        let storage = try await WebStorage.open(profile: profile.id)
+    /// Returns once nothing is reading or writing this installation's saves.
+    static func idle(_ id: UUID) async { await jobs[id]?.value }
+
+    private static func withStorage<T: Sendable>(_ id: UUID, _ work: @escaping @MainActor (WebStorage) async throws -> T) async throws -> T {
+        try await queued(id) { try await open(id, work) }.value
+    }
+
+    private static func open<T: Sendable>(_ id: UUID, _ work: @MainActor (WebStorage) async throws -> T) async throws -> T {
+        let storage = try await WebStorage.open(profile: id)
         defer { storage.finish() }
+        return try await work(storage)
+    }
+
+    static func worlds(_ profile: GameProfile) async throws -> [WebWorld] {
+        try await withStorage(profile.id) { try await $0.worlds() }
+    }
+
+    /// Writes a save file; without `url`, into Web Exports, never over an earlier one.
+    static func export(_ profile: GameProfile, world: WebWorld? = nil, to url: URL? = nil) async throws -> URL {
         let name = Files.safeName(world?.name ?? profile.name, fallback: "Saves") + "." + WebStorage.saveExtension
-        let url = AppPaths.ensure(exports).appendingPathComponent(name)
-        try await storage.export(to: url, world: world)
-        return url
+        let target = url ?? Files.unused(name, in: AppPaths.ensure(exports))
+        try await withStorage(profile.id) { try await $0.export(to: target, world: world) }
+        return target
     }
 
     static func restore(_ profile: GameProfile, from url: URL) async throws -> String? {
@@ -229,35 +298,53 @@ enum WebSaves {
         try await Task.detached {
             try Files.reading(url) { try Files.copy($0, to: copy) { _ in } }
         }.value
-        let storage = try await WebStorage.open(profile: profile.id)
-        defer { storage.finish() }
-        return try await storage.restore(from: copy)
+        let folder = AppPaths.ensure(backups.appendingPathComponent(folderName(profile), isDirectory: true))
+        let safety = Files.unused("Before import " + stamp() + "." + WebStorage.saveExtension, in: folder)
+        return try await withStorage(profile.id) { try await $0.restore(from: copy, safety: safety) }
+    }
+
+    private static func stamp() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
+        return formatter.string(from: Date())
     }
 
     /// A copy of the storage in Documents, keeping the last few.
-    static func backUp(_ profile: GameProfile) async {
-        let task = UIApplication.shared.beginBackgroundTask(withName: "Backing up worlds")
-        defer { UIApplication.shared.endBackgroundTask(task) }
-        do {
-            let storage = try await WebStorage.open(profile: profile.id)
-            defer { storage.finish() }
-            guard try await !storage.worlds().isEmpty else { return }
-            let folder = AppPaths.ensure(backups.appendingPathComponent(folderName(profile), isDirectory: true))
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
-            let url = folder.appendingPathComponent(formatter.string(from: Date()) + "." + WebStorage.saveExtension)
-            let partial = url.appendingPathExtension("part")
-            try await storage.export(to: partial)
-            try FileManager.default.moveItem(at: partial, to: url)
+    static func backUp(_ profile: GameProfile) async throws {
+        try await queuedBackUp(profile).value
+    }
+
+    /// Queued at once, so Play pressed again waits for it.
+    static func backUpAfterPlay(_ profile: GameProfile) {
+        let job = queuedBackUp(profile)
+        Task { @MainActor in
+            do {
+                try await job.value
+            } catch {
+                Log.error(.web, "Backup of \(profile.name) failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private static func queuedBackUp(_ profile: GameProfile) -> Task<Void, Error> {
+        let background = BackgroundTime("Backing up worlds")
+        return queued(profile.id) {
+            defer { background.end() }
+            let folder = backups.appendingPathComponent(folderName(profile), isDirectory: true)
+            let url = folder.appendingPathComponent(stamp() + "." + WebStorage.saveExtension)
+            try await open(profile.id) { storage in
+                guard try await storage.hasData() else { return }
+                _ = AppPaths.ensure(folder)
+                try await storage.export(to: url)
+            }
+            // only the dated ones are rotated; "Before import" copies stay until the player removes them
             let kept = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
-                .filter { $0.hasSuffix("." + WebStorage.saveExtension) }.sorted()
+                .filter { $0.hasSuffix("." + WebStorage.saveExtension) && $0.first?.isNumber == true }.sorted()
             for name in kept.dropLast(keptBackups) {
                 try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
             }
             Log.info(.web, "Backed up \(profile.name)'s saves")
-        } catch {
-            Log.error(.web, "Backup of \(profile.name) failed: \(error.localizedDescription)")
         }
     }
 
@@ -291,6 +378,24 @@ enum WebSaves {
     }
 
     static func stored() async -> [UUID] { await WKWebsiteDataStore.allDataStoreIdentifiers }
+}
+
+/// A few more seconds from iOS if the app goes to the background, given back when it runs out.
+@MainActor
+final class BackgroundTime {
+    private var task = UIBackgroundTaskIdentifier.invalid
+
+    init(_ name: String) {
+        task = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard task != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        task = .invalid
+    }
 }
 
 /// How every Java (Web) view is set up.

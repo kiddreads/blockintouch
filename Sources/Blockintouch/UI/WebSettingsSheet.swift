@@ -232,14 +232,25 @@ struct WebSettingsSheet: View {
         }
     }
 
-    /// Runs one job on the saves, showing what it is doing and what went wrong.
-    private func job(_ title: String, _ work: @escaping @MainActor () async throws -> Void) {
-        guard busy == nil else { return }
+    /// Runs one job on the saves, showing what it is doing and what went wrong. The launcher counts
+    /// it as its current task, so the game can't be started halfway through.
+    private func job(_ title: String, then: @escaping @MainActor () -> Void = {},
+                     _ work: @escaping @MainActor () async throws -> Void) {
+        guard busy == nil, model.working == nil else { return }
         busy = title
         message = nil
+        model.working = TaskProgress(title: title, detail: profile.name)
         Task {
-            do { try await work() } catch { message = error.localizedDescription }
+            var failed = false
+            do {
+                try await work()
+            } catch {
+                failed = true
+                message = error.localizedDescription
+            }
             busy = nil
+            model.working = nil
+            if !failed { then() }
         }
     }
 
@@ -249,7 +260,8 @@ struct WebSettingsSheet: View {
 
     private func share(_ title: String, _ export: @escaping @MainActor () async throws -> URL) {
         keep()
-        job(title) { model.sheet = .share(try await export()) }
+        var file: URL?
+        job(title, then: { if let file { model.sheet = .share(file) } }) { file = try await export() }
     }
 
     /// A single world is added beside the others; a whole-installation file asks first.

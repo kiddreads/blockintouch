@@ -59,11 +59,13 @@ final class WebEngine: GameEngine {
         let account = accounts.account(for: profile)
         if let account { accounts.remember(account, for: .web) }
         let identity = await WebIdentity.of(account)
+        await WebSaves.idle(profile.id) // a backup or import still writing
         try Task.checkCancellation()
 
         let host = WebServerHost.shared
         try await host.start()
-        let relay = WebRelay.Config(login: { [weak self] in
+        let allowed = Set(options.servers.filter(\.isDirect).compactMap(\.target).map { "\($0.host.lowercased()):\($0.port)" })
+        let relay = WebRelay.Config(allows: { allowed.contains("\($0.lowercased()):\($1)") }, login: { [weak self] in
             guard let self else { return .init() }
             return try await self.relayLogin(profile)
         })
@@ -101,7 +103,7 @@ final class WebEngine: GameEngine {
             controller.onExit = { [weak self] in
                 host.unmount(token)
                 self?.onExit(profile)
-                if backup { Task { await WebSaves.backUp(profile) } }
+                if backup { WebSaves.backUpAfterPlay(profile) }
                 Self.prewarm(profile)
             }
             guard let presenter = Self.topController() else {

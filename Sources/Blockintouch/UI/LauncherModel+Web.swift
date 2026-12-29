@@ -56,7 +56,14 @@ extension LauncherModel {
         guard working == nil, launch == nil else { return }
         working = TaskProgress(title: backUp ? "Keeping a copy" : "Deleting", detail: profile.name)
         Task {
-            if backUp { await WebSaves.backUp(profile) }
+            if backUp {
+                do {
+                    try await WebSaves.backUp(profile)
+                } catch {
+                    working = nil
+                    return fail("Nothing was deleted", "The copy of the saves couldn’t be made. " + error.localizedDescription)
+                }
+            }
             delete(profile, deleteFiles: true)
             do {
                 try await WebSaves.delete(profile.id)
@@ -70,7 +77,8 @@ extension LauncherModel {
 
     func copyWebSaves(from source: GameProfile, to copy: GameProfile) async {
         do {
-            let file = try await WebSaves.export(source)
+            let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".btsave")
+            let file = try await WebSaves.export(source, to: scratch)
             defer { try? FileManager.default.removeItem(at: file) }
             _ = try await WebSaves.restore(copy, from: file)
             inbox.post(.success, "Installation duplicated", copy.name)

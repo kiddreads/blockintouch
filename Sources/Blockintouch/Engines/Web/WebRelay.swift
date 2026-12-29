@@ -16,6 +16,8 @@ final class WebRelay: @unchecked Sendable {
     }
 
     struct Config {
+        /// Only the servers the player added: the page must not be able to sign in anywhere else.
+        var allows: @Sendable (String, UInt16) -> Bool
         /// Who to log in as; asked once per connection.
         var login: @Sendable () async throws -> Login
         var sessionJoin = URL(string: "https://sessionserver.mojang.com/session/minecraft/join")!
@@ -381,19 +383,24 @@ final class JavaConnection {
 
     init(host: String, port: UInt16, queue: DispatchQueue) {
         let options = NWProtocolTCP.Options()
-        options.connectionTimeout = 10
+        options.connectionTimeout = 20
         options.noDelay = true
         connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!,
                                   using: NWParameters(tls: nil, tcp: options))
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .ready: self?.connected = true
-            case .failed, .waiting: self?.fail(nil)
+            case .failed: self?.fail(nil)
+            // refused is final; anything else (the local network prompt, no route yet) gets the time below
+            case .waiting(.posix(.ECONNREFUSED)): self?.fail(nil)
             default: break
             }
         }
         connection.start(queue: queue)
         receive()
+        queue.asyncAfter(deadline: .now() + 20) { [weak self] in
+            if self?.connected == false { self?.fail(nil) }
+        }
     }
 
     /// Everything after this call is encrypted, both ways.

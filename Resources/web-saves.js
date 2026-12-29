@@ -301,7 +301,7 @@
                 }
             } finally { db.close(); }
         }
-        if (world) await emit({ type: "world", prefix: world.prefix, name: world.name });
+        if (world) await emit({ type: "world", db: world.db, store: world.store, prefix: world.prefix, name: world.name });
         return true;
     }
 
@@ -394,14 +394,16 @@
                 await finished(tx);
             } finally { db.close(); }
         } else if (message.type === "world") {
-            await listWorld(importing ? importing.name : message.name);
+            const name = importing ? importing.name : message.name;
+            if (!await listWorld(name)) await startList(message.db, message.store, name);
             importing = null;
         }
         return true;
     }
 
-    /** The game lists its worlds in worlds_list.txt: add the new one there. */
+    /** The game lists its worlds in worlds_list.txt: add the new one there. False when there is none. */
     async function listWorld(world) {
+        let listed = false;
         for (const name of await databases()) {
             const db = await open(name);
             try {
@@ -415,6 +417,7 @@
                     const data = value && value.data !== undefined ? value.data : value;
                     if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) continue;
                     const lines = new TextDecoder().decode(data).split("\n").filter(l => l.length);
+                    listed = true;
                     if (lines.includes(world)) continue;
                     lines.push(world);
                     const bytes = new TextEncoder().encode(lines.join("\n") + "\n");
@@ -428,6 +431,21 @@
                 }
             } finally { db.close(); }
         }
+        return listed;
+    }
+
+    /** A first list, shaped like the world's own records, for an installation that has none yet. */
+    async function startList(name, storeName, world) {
+        const db = await open(name);
+        try {
+            const keyPath = db.transaction(storeName, "readonly").objectStore(storeName).keyPath;
+            const bytes = new TextEncoder().encode(world + "\n").buffer;
+            const write = db.transaction(storeName, "readwrite");
+            const store = write.objectStore(storeName);
+            if (keyPath === null) store.put(bytes, "worlds_list.txt");
+            else store.put({ path: "worlds_list.txt", data: bytes });
+            await finished(write);
+        } finally { db.close(); }
     }
 
     window.__btSaves = { prepare, dump, worlds, wipe, chooseFolder, apply, readNBT, writeNBT, toBase64, fromBase64, gzip, gunzip };

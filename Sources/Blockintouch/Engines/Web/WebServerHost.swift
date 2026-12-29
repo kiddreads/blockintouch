@@ -22,6 +22,7 @@ final class WebServerHost: @unchecked Sendable {
     let port: UInt16
     private let queue = DispatchQueue(label: "net.blockintouch.web.server")
     private var listener: NWListener?
+    private var waiting: [CheckedContinuation<Void, Error>] = [] // callers of the start in progress
     private var mounts: [String: Mount] = [:]
     private var sessions: [ObjectIdentifier: (token: String, session: WebRelay)] = [:]
 
@@ -53,33 +54,45 @@ final class WebServerHost: @unchecked Sendable {
     }
 
     /// Starts listening, or does nothing when already listening. Fails when the port is taken.
+    /// Callers during a start all wait for that one.
     func start() async throws {
-        if queue.sync(execute: { listener?.state == .ready }) { return }
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            queue.async { self.listen(done) }
+        }
+    }
+
+    private func listen(_ done: CheckedContinuation<Void, Error>) {
+        if listener?.state == .ready { return done.resume() }
+        waiting.append(done)
+        guard waiting.count == 1 else { return }
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
-        let next = try NWListener(using: parameters)
+        listener?.cancel()
+        let next: NWListener
+        do { next = try NWListener(using: parameters) } catch { return started(.failure(error)) }
+        listener = next
         next.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            let answer = Once(done)
-            next.stateUpdateHandler = { [weak self] state in
-                switch state {
-                case .ready:
-                    answer.resume(.success(()))
-                case .failed(let error), .waiting(let error):
-                    self?.log("Local server: \(error)")
-                    next.cancel()
-                    answer.resume(.failure(BlockintouchError.message(
-                        "Java (Web) couldn't start: something else on this iPad is using its local port. Restart Blockintouch and try again.")))
-                default: break
-                }
-            }
-            queue.async {
-                self.listener?.cancel()
-                self.listener = next
-                next.start(queue: self.queue)
+        next.stateUpdateHandler = { [weak self, weak next] state in
+            guard let self, let next, self.listener === next else { return }
+            switch state {
+            case .ready: self.started(.success(()))
+            case .failed(let error), .waiting(let error):
+                self.log("Local server: \(error)")
+                next.cancel()
+                self.listener = nil
+                self.started(.failure(BlockintouchError.message(
+                    "Java (Web) couldn't start: something else on this iPad is using its local port. Restart Blockintouch and try again.")))
+            default: break
             }
         }
+        next.start(queue: queue)
+    }
+
+    private func started(_ result: Result<Void, Error>) {
+        let all = waiting
+        waiting = []
+        all.forEach { $0.resume(with: result) }
     }
 
     // MARK: - requests
@@ -128,7 +141,9 @@ final class WebServerHost: @unchecked Sendable {
             guard path.hasPrefix("mc/"), let config = mount.relay, headers["origin"] == origin,
                   let key = headers["sec-websocket-key"],
                   let decoded = String(path.dropFirst(3)).removingPercentEncoding,
-                  let target = WebServer.target(decoded) else { return refuse(connection, "403 Forbidden") }
+                  let target = WebServer.target(decoded), config.allows(target.host, target.port) else {
+                return refuse(connection, "403 Forbidden")
+            }
             upgrade(connection, key: key, rest: rest, token: token, config: config, host: target.host, port: target.port)
             return
         }
@@ -208,16 +223,6 @@ final class WebServerHost: @unchecked Sendable {
         sessions[id] = (token, session)
         session.onEnd = { [weak self] in self?.sessions[id] = nil }
         socket.start(with: rest)
-    }
-}
-
-/// Resumes a continuation the first time only. Used on the server's queue.
-private final class Once: @unchecked Sendable {
-    private var waiting: CheckedContinuation<Void, Error>?
-    init(_ waiting: CheckedContinuation<Void, Error>) { self.waiting = waiting }
-    func resume(_ result: Result<Void, Error>) {
-        waiting?.resume(with: result)
-        waiting = nil
     }
 }
 

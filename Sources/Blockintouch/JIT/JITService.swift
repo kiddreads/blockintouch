@@ -40,7 +40,7 @@ final class JITService: ObservableObject {
     nonisolated static func executableMemoryWorks() -> Bool {
         let size = Int(getpagesize())
         let page = mmap(nil, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | 0x800 /* MAP_JIT */, -1, 0)
-        guard let page, page != MAP_FAILED else { return false }
+        guard let page, page != UnsafeMutableRawPointer(bitPattern: -1) else { return false }
         munmap(page, size)
         return true
     }
@@ -182,26 +182,27 @@ final class JITService: ObservableObject {
     }
 
     private static func explain(_ outcome: JITKit.Outcome) -> Result {
-        let (title, detail): (String, String)
+        let pair: (String, String)
         switch outcome.stage {
         case "connect":
-            (title, detail) = ("Turn on LocalDevVPN first", "Blockintouch couldn't reach this iPad. Turn on LocalDevVPN, then try again.")
+            pair = ("Turn on LocalDevVPN first", "Blockintouch couldn't reach this iPad. Turn on LocalDevVPN, then try again.")
         case "pairing":
-            (title, detail) = ("Pairing file problem", outcome.message)
+            pair = ("Pairing file problem", outcome.message)
         case "pair":
-            (title, detail) = ("Pairing file not accepted", "Make a new pairing file for this iPad (a passcode change or reset makes the old one stop working).")
+            pair = ("Pairing file not accepted", "Make a new pairing file for this iPad (a passcode change or reset makes the old one stop working).")
         case "tunnel":
-            (title, detail) = ("Connection failed", "The iPad answered but the tunnel didn't open. Turn LocalDevVPN off and on, then try again.")
+            pair = ("Connection failed", "The iPad answered but the tunnel didn't open. Turn LocalDevVPN off and on, then try again.")
         case "ddi":
-            (title, detail) = ("Developer disk image failed", outcome.message)
+            pair = ("Developer disk image failed", outcome.message)
         case "debug":
-            (title, detail) = ("Debugger unavailable", "Turn on Developer Mode in Settings → Privacy & Security, then try again.")
+            pair = ("Debugger unavailable", "Turn on Developer Mode in Settings → Privacy & Security, then try again.")
         case "attach":
-            (title, detail) = ("Debugger said no", outcome.message)
+            pair = ("Debugger said no", outcome.message)
         default:
-            (title, detail) = ("JIT didn't turn on", outcome.message)
+            pair = ("JIT didn't turn on", outcome.message)
         }
-        return Result(ok: false, title: title, detail: detail + (outcome.stage == "connect" ? "" : " (" + outcome.message + ")"),
+        let (title, detail) = pair
+        return Result(ok: false, title: title, detail: ["pair", "tunnel", "debug"].contains(outcome.stage) ? detail + " (" + outcome.message + ")" : detail,
                       stage: outcome.stage)
     }
 

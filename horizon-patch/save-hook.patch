@@ -1,0 +1,75 @@
+diff --git a/crates/horizon-client/src/game/world/integrated.rs b/crates/horizon-client/src/game/world/integrated.rs
+index 918a46e..809150e 100644
+--- a/crates/horizon-client/src/game/world/integrated.rs
++++ b/crates/horizon-client/src/game/world/integrated.rs
+@@ -1223,6 +1223,8 @@ impl Game<'_> {
+         let mut next = Instant::now();
+         let mut was_paused = false;
+         let mut was_lockstep = false;
++        // Blockintouch: a request left over from before this world opened has nothing to save.
++        crate::save_request::take();
+         while !flags.stop.load(Ordering::Acquire) {
+             self.run_tasks(flags);
+             if flags.stop.load(Ordering::Acquire) {
+@@ -1263,6 +1265,13 @@ impl Game<'_> {
+                     self.save_game_if_storage_healthy(false)?;
+                 }
+                 was_paused = paused;
++                // Blockintouch: the host asked for a save (its timer, or the app going away).
++                // As the autosave: a failure ends no tick, and the next request tries again.
++                if crate::save_request::take()
++                    && let Err(error) = self.save_game_if_storage_healthy(false)
++                {
++                    log::warn!("Blockintouch: the requested save failed: {error}");
++                }
+                 if paused {
+                     // IntegratedServer.tickPaused: only the connections run,
+                     // then every player counts Time with World Open.
+diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
+index f5fe2a0..e10815a 100644
+--- a/crates/horizon-client/src/lib.rs
++++ b/crates/horizon-client/src/lib.rs
+@@ -36,6 +36,7 @@ pub use game::mob_tick_bench;
+ #[doc(hidden)]
+ pub use game::structures_bench;
+ pub mod orb_limits;
++pub mod save_request;
+ pub mod server_impulse;
+ 
+ #[cfg(test)]
+diff --git a/crates/horizon-client/src/save_request.rs b/crates/horizon-client/src/save_request.rs
+new file mode 100644
+index 0000000..4901959
+--- /dev/null
++++ b/crates/horizon-client/src/save_request.rs
+@@ -0,0 +1,15 @@
++//! Blockintouch: a host app's "save the world now". The integrated server takes the request
++//! between two ticks, paused or not, so it needs no frame from the window.
++use std::sync::atomic::{AtomicBool, Ordering};
++
++static REQUESTED: AtomicBool = AtomicBool::new(false);
++
++/// Ask for a save of the single-player world. Safe from any thread.
++pub fn request() {
++    REQUESTED.store(true, Ordering::Release);
++}
++
++/// Whether a save was asked for since the last call.
++pub(crate) fn take() -> bool {
++    REQUESTED.swap(false, Ordering::AcqRel)
++}
+diff --git a/ios/rust/horizon-ios/src/lib.rs b/ios/rust/horizon-ios/src/lib.rs
+index 75bcf75..1da7bc3 100644
+--- a/ios/rust/horizon-ios/src/lib.rs
++++ b/ios/rust/horizon-ios/src/lib.rs
+@@ -99,3 +99,10 @@ pub extern "C" fn horizon_ios_pad_state(
+         triggers: [lt, rt],
+     });
+ }
++
++/// Blockintouch: saves the single-player world now, between two server ticks. Returns at once;
++/// does nothing without a world. Safe from any thread.
++#[unsafe(no_mangle)]
++pub extern "C" fn horizon_ios_save_now() {
++    horizon_client::save_request::request();
++}

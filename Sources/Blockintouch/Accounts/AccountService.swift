@@ -12,6 +12,9 @@ final class AccountService: ObservableObject {
     @Published var prompt: DeviceCodePrompt?
     @Published var lastError: String?
 
+    /// Set by LauncherModel. Without a path, sessions come from the saved profile.
+    var network: NetworkMonitor?
+
     private let settings: SettingsStore
     private var signInTask: Task<MinecraftAccount, Error>?
     private var attempt = 0
@@ -97,6 +100,8 @@ final class AccountService: ObservableObject {
         }
         selectedID = account.id
         save()
+        OfflineProfiles.remember(CachedProfile(name: account.name, uuid: account.uuid,
+                                               skinURL: account.skinURL, xuid: account.xuid))
         return account
     }
 
@@ -107,15 +112,18 @@ final class AccountService: ObservableObject {
 
     func remove(_ account: MinecraftAccount) {
         Keychain.delete(account: account.uuid)
+        OfflineProfiles.forget(account.uuid)
         accounts.removeAll { $0.uuid == account.uuid }
         if selectedID == account.id { selectedID = accounts.first?.id }
         save()
     }
 
-    /// A fresh Minecraft session for launching (renews tokens). Throws a player-facing error.
+    /// A fresh Minecraft session for launching (renews tokens). Without a network, an offline
+    /// session from the saved profile (singleplayer only). Throws a player-facing error.
     func session(for account: MinecraftAccount) async throws -> GameSession {
         lastError = nil
         do {
+            if isOffline { return try offlineSession(for: account) }
             guard let stored = try Keychain.read(account: account.uuid) else {
                 throw BlockintouchError.message("This sign-in is missing from the Keychain. Sign in again in Accounts.")
             }
@@ -133,8 +141,14 @@ final class AccountService: ObservableObject {
                 accounts[index].gamertag = session.gamertag ?? accounts[index].gamertag
                 save()
             }
+            OfflineProfiles.remember(CachedProfile(name: profile.name, uuid: account.uuid,
+                                                   skinURL: profile.skin, xuid: session.xuid ?? account.xuid))
             return GameSession(name: profile.name, uuid: profile.id, access_token: session.token,
                                xuid: session.xuid ?? account.xuid)
+        } catch let error as MinecraftAuth.Unreachable where error.isNetworkDown
+                    && OfflineProfiles.profile(for: account.uuid) != nil {
+            try Task.checkCancellation()
+            return try offlineSession(for: account)
         } catch {
             if Task.isCancelled || error is CancellationError { throw CancellationError() }
             lastError = error.localizedDescription

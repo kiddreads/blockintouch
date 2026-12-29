@@ -126,6 +126,7 @@ struct LauncherPageContent: View {
             case .content: ContentPage()
             case .builds: BuildsPage()
             case .horizon: HorizonPage()
+            case .library: LibraryPage()
             case .accounts: AccountsPage()
             case .activity: ActivityPage()
             case .settings: SettingsPage()
@@ -275,6 +276,7 @@ struct LauncherHeader: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: look.s(10)) {
+                OfflineBadge(short: look.contentWidth < 900)
                 ThemeButton()
                 NotificationButton()
             }
@@ -329,6 +331,7 @@ struct LauncherCompactHeader: View {
                 Text(model.page.title).font(look.font(24, .heavy)).lineLimit(1)
                 Spacer(minLength: 0)
             }
+            OfflineBadge(short: true)
             NotificationButton()
         }
         .padding(.horizontal, look.s(12))
@@ -355,7 +358,7 @@ private let compactPages: [LauncherPage] = [.play, .installations, .content, .ac
 
 /// The "More" entry stays lit on the pages it leads to.
 private func isLit(_ item: LauncherPage, on page: LauncherPage) -> Bool {
-    item == page || (item == .more && [.builds, .horizon, .activity, .settings].contains(page))
+    item == page || (item == .more && [.library, .builds, .horizon, .activity, .settings].contains(page))
 }
 
 private struct LauncherNavItem: View {
@@ -418,7 +421,7 @@ struct MorePage: View {
     var body: some View {
         ScrollView {
             VStack(spacing: look.s(12)) {
-                ForEach([LauncherPage.builds, .horizon, .activity, .settings]) { page in
+                ForEach([LauncherPage.library, .builds, .horizon, .activity, .settings]) { page in
                     Button {
                         if page == .builds { model.edition = .bedrock }
                         if page == .horizon { model.edition = .java }

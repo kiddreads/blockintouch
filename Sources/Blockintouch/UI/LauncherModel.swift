@@ -20,6 +20,7 @@ final class LauncherModel: ObservableObject {
     let horizon: HorizonResources
     let content: ContentLibrary
     let catalog: JavaCatalog
+    let network = NetworkMonitor()
     let log = LauncherActivityLog()
     let inbox = LauncherInbox()
     private let engines: [EngineKind: GameEngine]
@@ -44,6 +45,9 @@ final class LauncherModel: ObservableObject {
     @Published private(set) var dropped: [URL] = []
     /// Bumped whenever something on disk may have changed, so pages look again.
     @Published private(set) var revision = 0
+    /// Horizon's game files are downloading.
+    @Published private(set) var downloading = false
+    private var downloadTask: Task<Void, Never>?
 
     private static let editionKey = "launcherEdition"
     private static let selectionKey = "launcherSelectedProfiles"
@@ -104,6 +108,8 @@ final class LauncherModel: ObservableObject {
         forward(horizon)
         forward(catalog)
         forward(inbox)
+        forward(network)
+        accounts.network = network
 
         load()
         watchAppState()
@@ -118,6 +124,7 @@ final class LauncherModel: ObservableObject {
     // MARK: - Loading
 
     private func load() {
+        Log.appStarted()
         _ = AppPaths.ensure(AppPaths.inbox)
         settingsStore.load()
         profileStore.load()
@@ -297,11 +304,10 @@ final class LauncherModel: ObservableObject {
                 page = .builds
             }
         case .horizon:
-            if needsJavaAccount(profile) && horizon.installedVersions.contains(profile.version) {
-                // resources are there, only the account is missing
+            if needsJavaAccount(profile) {
                 if accounts.selected == nil { signIn() } else { page = .accounts }
             } else {
-                page = .horizon
+                page = .library
             }
         case .amethyst:
             sheet = .classicHelp
@@ -351,6 +357,10 @@ final class LauncherModel: ObservableObject {
         launchTask = Task { [weak self] in
             guard let self else { return }
             do {
+                if needsDownload(profile) {
+                    report(TaskProgress(title: "Downloading Minecraft", detail: profile.version), token: token)
+                    try await fetchHorizon()
+                }
                 var session: GameSession?
                 // only Horizon takes the session; Amethyst signs in by itself
                 if profile.engine == .horizon, let account = accounts.selected {
@@ -359,6 +369,7 @@ final class LauncherModel: ObservableObject {
                 }
                 try Task.checkCancellation()
                 beginPlaySession(profile)
+                LaunchBreadcrumb.begin(profile)
                 try await engine.launch(profile, session: session, progress: { [weak self] value in
                     // engines report from the main thread; apply at once so it shows before a long step
                     if Thread.isMainThread {
@@ -369,6 +380,7 @@ final class LauncherModel: ObservableObject {
                 })
                 guard token == launchToken else { return }
                 ChunkyHaptics.success()
+                if profile.engine != .horizon { LaunchBreadcrumb.finish(.handedOff) }
                 log.append(profile.name + " started.")
                 switch profile.engine {
                 case .bedrockIPA: inbox.post(.success, "Opened in LiveContainer", profile.name)
@@ -380,10 +392,11 @@ final class LauncherModel: ObservableObject {
                     return
                 }
             } catch is CancellationError {
-                if token == launchToken { playSession = nil }
+                if token == launchToken { playSession = nil; LaunchBreadcrumb.finish(.cancelled) }
             } catch {
                 guard token == launchToken else { return }
                 playSession = nil
+                LaunchBreadcrumb.finish(.failed)
                 if !Task.isCancelled { fail("Minecraft didn’t start", error.localizedDescription) }
             }
             guard token == launchToken else { return }
@@ -391,6 +404,63 @@ final class LauncherModel: ObservableObject {
             launchTask = nil
             setAwake(false)
         }
+    }
+
+    // MARK: - Horizon download
+
+    /// Horizon's game files are missing: Play downloads them before launching.
+    func needsDownload(_ profile: GameProfile) -> Bool {
+        profile.engine == .horizon && profile.version == HorizonResources.minecraftVersion
+            && !horizon.installedVersions.contains(profile.version)
+    }
+
+    /// Download (or repair) from the Versions page.
+    func downloadHorizon() {
+        guard launch == nil, working == nil, !downloading else {
+            inbox.post(.info, "One moment", "Wait for the current task to finish.")
+            return
+        }
+        downloading = true
+        setAwake(true)
+        downloadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await fetchHorizon()
+                ChunkyHaptics.success()
+                inbox.post(.success, "Minecraft \(HorizonResources.minecraftVersion) downloaded", "Ready to play.")
+            } catch is CancellationError {
+                log.append("Download cancelled.")
+            } catch {
+                if !Task.isCancelled { fail("Download didn’t work", error.localizedDescription) }
+            }
+            downloading = false
+            downloadTask = nil
+            setAwake(false)
+        }
+    }
+
+    func cancelDownload() { downloadTask?.cancel() }
+
+    /// Checks free space, then downloads with the progress bar showing.
+    private func fetchHorizon() async throws {
+        try Files.requireSpace(HorizonResources.estimatedDownloadBytes)
+        workToken += 1
+        let token = workToken
+        working = TaskProgress(title: "Downloading Minecraft", detail: HorizonResources.minecraftVersion)
+        log.append("Downloading Minecraft " + HorizonResources.minecraftVersion)
+        defer {
+            if token == workToken { working = nil }
+            horizon.load()
+            revision += 1
+        }
+        try await horizon.download { [weak self] value in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { if self?.workToken == token && self?.working != nil { self?.working = value } }
+            } else {
+                Task { @MainActor in if self?.workToken == token && self?.working != nil { self?.working = value } }
+            }
+        }
+        try Task.checkCancellation()
     }
 
     private func report(_ value: TaskProgress, token: Int) {
@@ -474,6 +544,7 @@ final class LauncherModel: ObservableObject {
     func fail(_ title: String, _ message: String) {
         ChunkyHaptics.failure()
         log.append(title + ": " + message)
+        Log.error(.launcher, title + ": " + message)
         alert = LauncherAlert(title: title, message: message, actions: [
             .init(title: "OK"),
             .init(title: "Show activity") { [weak self] in self?.page = .activity }
@@ -495,6 +566,7 @@ final class LauncherModel: ObservableObject {
                 let account = try await accounts.signIn()
                 guard token == signInToken else { return }
                 accounts.selectedID = account.id
+                Log.info(.accounts, "Sign-in succeeded (owns Java: \(account.ownsJava))")
                 ChunkyHaptics.success()
                 inbox.post(account.ownsJava ? .success : .warning, "Signed in as " + account.name,
                            account.ownsJava ? "This account owns Minecraft: Java Edition."
@@ -504,6 +576,7 @@ final class LauncherModel: ObservableObject {
                 guard token == signInToken else { return }
                 if !(error is CancellationError) && !Task.isCancelled {
                     if case .signIn? = sheet { sheet = nil }
+                    Log.error(.accounts, "Sign-in failed: " + error.localizedDescription)
                     fail("Sign-in didn’t finish", error.localizedDescription)
                 }
             }
@@ -641,7 +714,7 @@ final class LauncherModel: ObservableObject {
 
     func deleteHorizon(_ version: String) {
         alert = LauncherAlert(title: "Delete Horizon resources \(version)?",
-                              message: "You would need to prepare and import them again to play.",
+                              message: "You can download them again in Versions.",
                               symbol: "trash.fill", actions: [
             .init(title: "Delete", destructive: true) { [weak self] in
                 guard let self else { return }

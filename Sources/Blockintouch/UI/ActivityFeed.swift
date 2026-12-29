@@ -16,6 +16,7 @@ final class LauncherActivityLog: ObservableObject {
 
     func append(_ line: String) {
         guard !line.isEmpty else { return }
+        Log.info(.launcher, line)
         shown += "[" + Self.clock.string(from: Date()) + "] " + line + "\n"
         if shown.utf8.count > Self.limit { shown = String(shown.suffix(Self.kept)) }
     }

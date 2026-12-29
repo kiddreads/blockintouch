@@ -217,9 +217,9 @@ struct OnboardingView: View {
             LauncherStep(number: 2, title: "Import your Minecraft IPA", detail: "A decrypted copy you own.")
             LauncherStep(number: 3, title: "Install it, then Play", detail: "Bedrock Builds walks you through it.")
         } else {
-            LauncherStep(number: 1, title: "Prepare resources on a computer",
-                         detail: "With Horizon’s horizon-prepare, from your Minecraft \(HorizonResources.minecraftVersion).")
-            LauncherStep(number: 2, title: "Import them here", detail: "A zip or the folder. Horizon Setup has the steps.")
+            LauncherStep(number: 1, title: "Download in Versions",
+                         detail: "Minecraft \(HorizonResources.minecraftVersion), downloaded right on this device.")
+            LauncherStep(number: 2, title: "Pick an installation", detail: "One is made when you press Play in Versions.")
             LauncherStep(number: 3, title: "Press Play", detail: "No JIT needed. Classic Java, through Amethyst, is there too.")
         }
     }
@@ -229,7 +229,7 @@ struct OnboardingView: View {
         case .welcome: "GET STARTED"
         case .signIn: model.accounts.selected == nil ? "SIGN IN WITH MICROSOFT" : "CONTINUE"
         case .edition: "CONTINUE"
-        case .ready: model.edition == .bedrock ? "OPEN BEDROCK BUILDS" : "OPEN HORIZON SETUP"
+        case .ready: model.edition == .bedrock ? "OPEN BEDROCK BUILDS" : "OPEN VERSIONS"
         }
     }
 
@@ -240,7 +240,7 @@ struct OnboardingView: View {
             if model.accounts.selected == nil { model.signIn() } else { step = .edition }
         case .edition: step = .ready
         case .ready:
-            model.page = model.edition == .bedrock ? .builds : .horizon
+            model.page = model.edition == .bedrock ? .builds : .library
             model.finishOnboarding()
         }
     }

@@ -22,7 +22,7 @@ struct ProfileEditorSheet: View {
         _name = State(initialValue: original?.name ?? "")
         _version = State(initialValue: original?.version ?? "")
         _loader = State(initialValue: original?.loader ?? "")
-        _icon = State(initialValue: original?.icon ?? (engine == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock))
+        _icon = State(initialValue: original.map { LauncherArt.renamed[$0.icon] ?? $0.icon } ?? (engine == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock))
         _server = State(initialValue: original?.options["server"] ?? "")
     }
 
@@ -49,6 +49,11 @@ struct ProfileEditorSheet: View {
             if engine == .horizon {
                 LauncherPanel(title: "JOIN A SERVER ON START (OPTIONAL)") {
                     ChunkyField(placeholder: "Server address", text: $server)
+                        .disabled(!model.network.isOnline)
+                        .opacity(model.network.isOnline ? 1 : 0.5)
+                    if !model.network.isOnline {
+                        LauncherNote("Offline: singleplayer only. Servers come back when you’re online.")
+                    }
                 }
             }
             LauncherPanel(title: "ICON") {
@@ -141,10 +146,10 @@ struct ProfileEditorSheet: View {
             case .bedrockIPA:
                 if model.bedrock.builds.isEmpty {
                     LauncherNote("No builds yet. Import your own Minecraft for iOS IPA first; you can also save now and choose later.")
-                    Button("Open Bedrock Builds") {
+                    Button("Import an IPA in Versions") {
                         model.sheet = nil
                         model.edition = .bedrock
-                        model.page = .builds
+                        model.page = .library
                     }
                     .buttonStyle(.chunky(.secondary, fill: true))
                 } else {
@@ -157,7 +162,9 @@ struct ProfileEditorSheet: View {
             case .horizon:
                 ForEach(horizonVersions, id: \.self) { item in
                     versionRow(item, title: "Minecraft " + item,
-                               detail: model.horizon.installedVersions.contains(item) ? "Resources imported" : "Resources not imported yet")
+                               detail: model.horizon.installedVersions.contains(item)
+                                   ? "Downloaded"
+                                   : "Not downloaded · Play downloads about " + LauncherFormat.bytes(HorizonResources.estimatedDownloadBytes))
                 }
             case .amethyst:
                 Button { choosingVersion = true } label: {
@@ -241,10 +248,7 @@ struct JavaVersionPickerSheet: View {
     @State private var loading = false
 
     private var shown: [JavaCatalog.Version] {
-        model.catalog.versions.filter { item in
-            let kind = item.type == "release" || (snapshots && item.type == "snapshot") || (old && item.type.hasPrefix("old_"))
-            return kind && (search.isEmpty || item.id.localizedCaseInsensitiveContains(search))
-        }
+        model.catalog.versions(snapshots: snapshots, old: old, matching: search)
     }
 
     var body: some View {

@@ -34,6 +34,7 @@ struct SettingsPage: View {
                     Button { model.page = .activity } label: { Label("Open activity log", systemImage: "terminal.fill") }
                         .buttonStyle(.chunky(.secondary, fill: true))
                 }
+                LogsSettingsPanel()
                 LauncherPanel(title: "SETUP") {
                     Button { model.showOnboarding() } label: { Label("Run setup again", systemImage: "sparkles") }
                         .buttonStyle(.chunky(.secondary, fill: true))
@@ -50,7 +51,7 @@ struct SettingsPage: View {
     private var about: some View {
         LauncherPanel(title: "ABOUT & CREDITS") {
             HStack(spacing: look.s(14)) {
-                LauncherAssetImage(file: LauncherArt.grassBlock).frame(width: look.s(56), height: look.s(56))
+                LauncherAssetImage(file: LauncherArt.appBlock).frame(width: look.s(56), height: look.s(56))
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Blockintouch").font(look.font(24, .heavy))
                     Text("Version " + version).font(look.font(15)).foregroundStyle(look.muted)

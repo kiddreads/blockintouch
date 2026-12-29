@@ -4,6 +4,8 @@ import Foundation
 
 enum LauncherPage: String, CaseIterable, Identifiable {
     case play, installations, content, builds, horizon, accounts, activity, settings
+    /// Versions: what can be played, and what is downloaded.
+    case library
     /// iPhone only: the list of pages that don't fit its tab bar.
     case more
 
@@ -16,6 +18,7 @@ enum LauncherPage: String, CaseIterable, Identifiable {
         case .content: "Worlds & Content"
         case .builds: "Bedrock Builds"
         case .horizon: "Horizon Setup"
+        case .library: "Versions"
         case .accounts: "Accounts"
         case .activity: "Activity"
         case .settings: "Settings"
@@ -38,6 +41,7 @@ enum LauncherPage: String, CaseIterable, Identifiable {
         case .content: "globe.americas.fill"
         case .builds: "shippingbox.fill"
         case .horizon: "bolt.fill"
+        case .library: "books.vertical.fill"
         case .accounts: "person.2.fill"
         case .activity: "terminal.fill"
         case .settings: "gearshape.fill"
@@ -47,11 +51,11 @@ enum LauncherPage: String, CaseIterable, Identifiable {
 
     /// An edition's tabs, in the header's order.
     static func tabs(for edition: GameEdition) -> [LauncherPage] {
-        [.play, .installations, .content, edition == .bedrock ? .builds : .horizon]
+        [.play, .library, .installations, .content, edition == .bedrock ? .builds : .horizon]
     }
 
     static let launcherPages: [LauncherPage] = [.accounts, .activity, .settings]
-    var isGameTab: Bool { [.play, .installations, .content, .builds, .horizon].contains(self) }
+    var isGameTab: Bool { [.play, .library, .installations, .content, .builds, .horizon].contains(self) }
 }
 
 /// The one sheet the launcher shows at a time.

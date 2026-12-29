@@ -1,7 +1,7 @@
 name: Build IPA
 
 # Builds the prebuilt, unsigned Blockintouch.ipa (SideStore / LiveContainer sign it on the iPad)
-# and publishes it as a GitHub release. Artifact storage is not used on purpose (quota).
+# and publishes it as a GitHub release. The IPA never goes to artifact storage (quota); only failure logs do.
 on:
   push:
     branches: [main]
@@ -10,11 +10,20 @@ on:
 permissions:
   contents: write
 
+# A newer push supersedes a run that is still building.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   # Horizon (horizon-rust/horizon), the native Java engine. Bump deliberately.
   HORIZON_REPO: horizon-rust/horizon
   HORIZON_COMMIT: ec103f73863e7c82b0de8d8499a990bf75b0d7a1
   HORIZON_PROFILE: fast
+  # Patches to Horizon will live here. While the folder exists, a hash of it is appended to the engine
+  # and cargo cache keys (both jobs compute it the same way); without it the keys are unchanged.
+  HORIZON_PATCH_DIR: horizon-patch
+  XCODEGEN_VERSION: "2.49.1"
   IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 
 jobs:
@@ -23,12 +32,22 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 150
     steps:
+      - uses: actions/checkout@v4
+      - name: Patch hash
+        id: patch
+        shell: bash
+        run: |
+          suffix=""
+          if [ -d "$HORIZON_PATCH_DIR" ]; then
+            suffix="-p$(find "$HORIZON_PATCH_DIR" -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-12)"
+          fi
+          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
       - name: Cache the built engine
         id: cache
         uses: actions/cache@v4
         with:
           path: out/libhorizon_ios.dylib
-          key: horizon-ios-${{ env.HORIZON_COMMIT }}-${{ env.HORIZON_PROFILE }}-v1
+          key: horizon-ios-${{ env.HORIZON_COMMIT }}-${{ env.HORIZON_PROFILE }}-v1${{ steps.patch.outputs.suffix }}
       - name: Check out Horizon
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -50,44 +69,98 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             horizon/target
-          key: cargo-ios-${{ env.HORIZON_COMMIT }}-${{ env.HORIZON_PROFILE }}
-          restore-keys: cargo-ios-
+          key: cargo-ios-${{ env.HORIZON_COMMIT }}-${{ env.HORIZON_PROFILE }}${{ steps.patch.outputs.suffix }}
+          restore-keys: |
+            cargo-ios-${{ env.HORIZON_COMMIT }}-${{ env.HORIZON_PROFILE }}
+            cargo-ios-
       - name: Build horizon-ios
         if: steps.cache.outputs.cache-hit != 'true'
         working-directory: horizon
+        shell: bash
         run: |
-          cargo build --locked --profile "$HORIZON_PROFILE" -p horizon-ios --target aarch64-apple-ios \
-            || cargo build --profile "$HORIZON_PROFILE" -p horizon-ios --target aarch64-apple-ios
+          { cargo build --locked --profile "$HORIZON_PROFILE" -p horizon-ios --target aarch64-apple-ios \
+            || cargo build --profile "$HORIZON_PROFILE" -p horizon-ios --target aarch64-apple-ios; } 2>&1 | tee ../cargo-build.log
           mkdir -p ../out
           cp "target/aarch64-apple-ios/$HORIZON_PROFILE/libhorizon_ios.dylib" ../out/
           install_name_tool -id @rpath/libhorizon_ios.dylib ../out/libhorizon_ios.dylib
           ls -la ../out
+      - name: Upload cargo log on failure
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-log
+          path: cargo-build.log
+          retention-days: 3
+          if-no-files-found: ignore
 
   app:
     name: Blockintouch.ipa
     runs-on: macos-26
     needs: horizon
-    if: always()
+    # Builds without the engine if that job failed, but not when the run was superseded.
+    if: '!cancelled()'
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Patch hash
+        id: patch
+        shell: bash
+        run: |
+          suffix=""
+          if [ -d "$HORIZON_PATCH_DIR" ]; then
+            suffix="-p$(find "$HORIZON_PATCH_DIR" -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-12)"
+          fi
+          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
       # Handed over through the cache the horizon job saves (no artifact storage).
       - name: Engine from the horizon job
         if: needs.horizon.result == 'success'
         uses: actions/cache/restore@v4
         with:
           path: out/libhorizon_ios.dylib
-          key: horizon-ios-${{ env.HORIZON_COMMIT }}-${{ env.HORIZON_PROFILE }}-v1
+          key: horizon-ios-${{ env.HORIZON_COMMIT }}-${{ env.HORIZON_PROFILE }}-v1${{ steps.patch.outputs.suffix }}
+      - name: Cache XcodeGen
+        uses: actions/cache@v4
+        with:
+          path: ~/xcodegen-dist
+          key: xcodegen-${{ env.XCODEGEN_VERSION }}
       - name: Tools
+        id: tools
+        shell: bash
         run: |
-          brew install xcodegen
+          DIST="$HOME/xcodegen-dist"
+          if [ ! -x "$DIST/xcodegen/bin/xcodegen" ]; then
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+              "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip" \
+              && unzip -qo "$RUNNER_TEMP/xcodegen.zip" -d "$DIST" || echo "XcodeGen download failed"
+          fi
+          if [ -x "$DIST/xcodegen/bin/xcodegen" ]; then
+            echo "$DIST/xcodegen/bin" >> "$GITHUB_PATH"
+          else
+            brew install xcodegen
+          fi
           xcodebuild -version
+          echo "xcode=$(xcodebuild -version | tail -1 | awk '{print $NF}')" >> "$GITHUB_OUTPUT"
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: build/SourcePackages
+          key: spm-${{ hashFiles('project.yml', '**/Package.resolved') }}
+          restore-keys: spm-
+      - name: Cache DerivedData
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/Build
+            build/ModuleCache.noindex
+          key: dd-${{ steps.tools.outputs.xcode }}-${{ hashFiles('project.yml', 'Sources/**', 'Resources/**') }}
+          restore-keys: dd-${{ steps.tools.outputs.xcode }}-
       - name: Generate project
         run: xcodegen generate
       - name: Build
         run: |
           xcodebuild -project Blockintouch.xcodeproj -scheme Blockintouch -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > xcodebuild.log 2>&1 || { grep -E "error:" xcodebuild.log; exit 1; }
           grep -E "warning: unre|BUILD SUCCEEDED" xcodebuild.log || true
           test -d build/Build/Products/Release-iphoneos/Blockintouch.app
@@ -95,6 +168,7 @@ jobs:
         run: |
           APP=build/Build/Products/Release-iphoneos/Blockintouch.app
           mkdir -p "$APP/Frameworks"
+          rm -f "$APP/Frameworks/libhorizon_ios.dylib" # could be left over in cached DerivedData
           if [ -f out/libhorizon_ios.dylib ]; then
             cp out/libhorizon_ios.dylib "$APP/Frameworks/"
             echo "HORIZON=included" >> "$GITHUB_ENV"
@@ -105,9 +179,18 @@ jobs:
           cp -R "$APP" dist/Payload/
           (cd dist && zip -qry Blockintouch.ipa Payload)
           ls -la dist
-      - name: Upload build log on failure
+      - name: Show build log on failure
         if: failure()
         run: tail -200 xcodebuild.log || true
+      - name: Upload build log on failure
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -45,6 +45,7 @@ enum HorizonRuntime {
             MainActor.assumeIsolated { UIApplication.shared.isIdleTimerDisabled = keepAwake }
             #endif
             let pointers: [UnsafePointer<CChar>?] = arguments.map { UnsafePointer(strdup($0)) }
+            HorizonOutputCapture.start()
             pointers.withUnsafeBufferPointer { run(Int32($0.count), $0.baseAddress) }
         }
         CFRunLoopWakeUp(CFRunLoopGetMain())
@@ -72,9 +73,6 @@ final class HorizonEngine: GameEngine {
         if !resources.engineIncluded {
             return .unavailable("This build of Blockintouch doesn't include Horizon.")
         }
-        if (try? HorizonResources.validate(resources.folder(for: HorizonResources.minecraftVersion))) == nil {
-            return .needsSetup("Add Horizon's game resources: run horizon-prepare on a computer, zip its folder and import it.")
-        }
         guard let account = accounts.selected else {
             return .needsSetup("Sign in with the Microsoft account that owns Java Edition.")
         }
@@ -84,13 +82,30 @@ final class HorizonEngine: GameEngine {
         if HorizonRuntime.started {
             return .unavailable("Horizon is already running.")
         }
+        // Missing game files are no obstacle while online: Play downloads them first.
+        if accounts.isOffline {
+            if !hasResources {
+                return .needsSetup("You’re offline and Minecraft \(HorizonResources.minecraftVersion) isn’t downloaded yet. Connect to the internet and download it in Versions.")
+            }
+            if OfflineProfiles.profile(for: account.uuid) == nil {
+                return .needsSetup("You’re offline, and this account has no saved profile yet. Connect to the internet and play once.")
+            }
+        }
         return .ready
+    }
+
+    /// Horizon's game files are on this device and complete.
+    var hasResources: Bool {
+        (try? HorizonResources.validate(resources.folder(for: HorizonResources.minecraftVersion))) != nil
     }
 
     func launch(_ profile: GameProfile, session: GameSession?, progress: @escaping (TaskProgress) -> Void) async throws {
         switch readiness(for: profile) {
         case .ready: break
         case .needsSetup(let reason), .unavailable(let reason): throw BlockintouchError.message(reason)
+        }
+        guard hasResources else {
+            throw BlockintouchError.message("Minecraft \(HorizonResources.minecraftVersion) isn’t downloaded yet. Download it in Versions.")
         }
         var account = session
         if account == nil {
@@ -104,8 +119,10 @@ final class HorizonEngine: GameEngine {
 
         progress(TaskProgress(title: "Starting Horizon", detail: "Loading the game"))
         let library = try HorizonRuntime.load()
+        Log.info(.engines, "Horizon library loaded")
         let instance = AppPaths.ensure(AppPaths.instance(profile))
         try writeRenderDistance(in: instance)
+        HorizonTouchFile.write(for: profile)
         guard FileManager.default.changeCurrentDirectoryPath(instance.path) else {
             throw BlockintouchError.message("This profile's game folder couldn't be opened.")
         }
@@ -120,7 +137,9 @@ final class HorizonEngine: GameEngine {
             "--session-file", sessionFile.path,
         ]
         if settings.settings.horizonFullscreen { arguments.append("--fullscreen") }
-        if let server = profile.options["server"]?.trimmingCharacters(in: .whitespaces), !server.isEmpty {
+        // Offline is singleplayer only: no server to join at start.
+        if !account.isOffline, !accounts.isOffline,
+           let server = profile.options["server"]?.trimmingCharacters(in: .whitespaces), !server.isEmpty {
             arguments += ["--quickPlayMultiplayer", server]
         }
 
@@ -130,6 +149,7 @@ final class HorizonEngine: GameEngine {
         HorizonPadBridge.start(library)
         #endif
         #endif
+        LaunchBreadcrumb.setArguments(arguments)
         HorizonRuntime.start(library.run, arguments: arguments, keepAwake: settings.settings.keepScreenAwake)
     }
 

@@ -43,21 +43,18 @@ struct PlayPage: View {
             LauncherKeyArt(file: bedrock ? LauncherArt.iosKeyArt : LauncherArt.javaKeyArt)
             LinearGradient(colors: [.black.opacity(0.35), .clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
             VStack(spacing: look.s(8)) {
-                if preview, let wordmark = LauncherArt.image(LauncherArt.previewWordmark) {
-                    Image(uiImage: wordmark).resizable().scaledToFit()
-                        .frame(maxWidth: look.s(440), maxHeight: min(look.s(120), height * 0.45))
-                        .accessibilityLabel("Minecraft Preview")
-                } else {
-                    Text("MINECRAFT")
-                        .font(.system(size: min(look.s(64), height * 0.22), weight: .black))
-                        .tracking(3)
-                        .lineLimit(1).minimumScaleFactor(0.5)
-                        .shadow(color: .black.opacity(0.8), radius: 0, x: 3, y: 4)
-                }
+                // Plain text, no logo marks: the edition's name, and a badge for preview builds.
                 Text(model.edition.title.uppercased())
-                    .font(look.font(16, .heavy)).tracking(3)
-                    .padding(.horizontal, look.s(12)).padding(.vertical, look.s(6))
-                    .background(Color.black.opacity(0.5))
+                    .font(.system(size: min(look.s(56), height * 0.2), weight: .black))
+                    .tracking(3)
+                    .lineLimit(1).minimumScaleFactor(0.5)
+                    .shadow(color: .black.opacity(0.8), radius: 0, x: 3, y: 4)
+                if preview {
+                    Text("PREVIEW")
+                        .font(look.font(16, .heavy)).tracking(3)
+                        .padding(.horizontal, look.s(12)).padding(.vertical, look.s(6))
+                        .background(Color.black.opacity(0.5))
+                }
                 Spacer(minLength: 0)
                 HStack(alignment: .bottom) {
                     if !look.compact {
@@ -93,7 +90,8 @@ struct PlayPage: View {
     // MARK: Play bar
 
     @ViewBuilder private func playBar(profile: GameProfile?, readiness: EngineReadiness?) -> some View {
-        Group {
+        VStack(spacing: look.s(12)) {
+            OfflineBadge(fill: true)
             if look.isWide {
                 HStack(spacing: look.s(16)) {
                     picker(profile).frame(maxWidth: .infinity)
@@ -174,7 +172,7 @@ struct PlayPage: View {
             case .unavailable:
                 Button("PLAY") {}.buttonStyle(PlayButtonStyle()).disabled(true)
             default:
-                Button("PLAY") { model.play(profile) }
+                Button(model.needsDownload(profile) ? "DOWNLOAD & PLAY" : "PLAY") { model.play(profile) }
                     .buttonStyle(PlayButtonStyle())
                     .disabled(model.working != nil)
                     .keyboardShortcut(.defaultAction)
@@ -232,16 +230,21 @@ struct PlayPage: View {
                                          message: "Horizon needs a Microsoft account that owns Minecraft: Java Edition.",
                                          symbol: "person.crop.circle.badge.exclamationmark",
                                          buttonTitle: "Sign in with Microsoft") { model.signIn() }
+                } else if model.needsDownload(profile) {
+                    LauncherGuidanceCard(title: "Download needed",
+                                         message: "Play downloads Minecraft \(profile.version) first: about \(LauncherFormat.bytes(HorizonResources.estimatedDownloadBytes)).",
+                                         symbol: "arrow.down.circle.fill",
+                                         buttonTitle: "Open Versions") { model.page = .library }
                 }
             }
         } else if profile == nil {
             LauncherGuidanceCard(title: "Set up \(model.edition.title)",
                                  message: model.edition == .bedrock
                                      ? "Import your own Minecraft for iOS IPA, and an installation is made for you."
-                                     : "Import Horizon’s prepared resources, or create a Classic Java installation.",
+                                     : "Download Minecraft in Versions, or pick a Classic Java version there.",
                                  symbol: "sparkles",
-                                 buttonTitle: model.edition == .bedrock ? "Open Bedrock Builds" : "Open Horizon Setup") {
-                model.page = model.edition == .bedrock ? .builds : .horizon
+                                 buttonTitle: model.edition == .bedrock ? "Open Bedrock Builds" : "Open Versions") {
+                model.page = model.edition == .bedrock ? .builds : .library
             }
         }
     }
@@ -250,8 +253,8 @@ struct PlayPage: View {
         switch profile.engine {
         case .bedrockIPA: "Fix in Bedrock Builds"
         case .horizon:
-            model.needsJavaAccount(profile) && model.horizon.installedVersions.contains(profile.version)
-                ? "Sign in with Microsoft" : "Fix Horizon setup"
+            !model.needsJavaAccount(profile) ? "Open Versions"
+                : model.accounts.selected == nil ? "Sign in with Microsoft" : "Choose an account"
         case .amethyst: "How to set up Classic Java"
         }
     }

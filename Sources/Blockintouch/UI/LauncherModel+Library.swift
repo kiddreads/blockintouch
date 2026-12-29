@@ -1,0 +1,39 @@
+// Picking a version on the Versions page: it becomes (or selects) an installation.
+
+import Foundation
+
+extension LauncherModel {
+    /// The installation that already plays this version this way.
+    func installation(_ engine: EngineKind, _ version: String) -> GameProfile? {
+        profiles(for: engine.edition).first { $0.engine == engine && $0.version == version }
+    }
+
+    /// Selects the installation for a version, making one when there is none.
+    @discardableResult
+    func useVersion(_ engine: EngineKind, _ version: String, name: String, icon: String) -> GameProfile {
+        if let existing = installation(engine, version) {
+            select(existing)
+            return existing
+        }
+        let profile = GameProfile(name: name, engine: engine, version: version, icon: icon)
+        save(profile, isNew: true)
+        return profile
+    }
+
+    func playVersion(_ profile: GameProfile) {
+        select(profile)
+        page = .play
+        play(profile)
+    }
+
+    /// A Classic Java version was chosen: it gets an installation, and the offer to play it.
+    func chooseClassic(_ version: String) {
+        let profile = useVersion(.amethyst, version, name: "Classic Java " + version, icon: LauncherArt.grassBlock)
+        alert = LauncherAlert(title: "Minecraft " + version,
+                              message: "Play opens Amethyst. Choose \(version) there; Amethyst downloads it. It needs JIT.",
+                              symbol: "play.circle.fill", actions: [
+            .init(title: "Play now") { [weak self] in self?.playVersion(profile) },
+            .init(title: "Later")
+        ])
+    }
+}

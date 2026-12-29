@@ -1,4 +1,4 @@
-// Java Edition with Horizon: prepare resources on a computer, import them here, play.
+// Java Edition with Horizon: sign in, download Minecraft in Versions, play.
 
 import SwiftUI
 import UIKit
@@ -13,17 +13,18 @@ struct HorizonPage: View {
         LauncherPageShell(title: "Horizon Setup",
                           subtitle: "Minecraft: Java Edition \(HorizonResources.minecraftVersion), rebuilt natively in Rust on Metal",
                           artwork: LauncherArt.javaKeyArt) {
-            Button { model.requestImport(.horizon) } label: { Label("IMPORT RESOURCES", systemImage: "square.and.arrow.down.fill") }
+            Button { model.page = .library } label: { Label("DOWNLOAD IN VERSIONS", systemImage: "arrow.down.circle.fill") }
                 .buttonStyle(.chunky(.primary, height: 64))
-                .disabled(model.working != nil)
         } content: {
             LauncherColumns {
                 engineCard
                 DroppedFiles(title: "Waiting in your Import folder", extensions: ["zip", ""]) { model.runImport(.horizon, from: $0) }
                 steps
+                advancedImport
             } aside: {
                 installed
                 settings
+                HorizonTouchPanel()
                 classic
             }
         }
@@ -36,57 +37,48 @@ struct HorizonPage: View {
                     Image(systemName: "checkmark.seal.fill").font(look.font(40)).foregroundStyle(look.mint)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Horizon engine included in this build").font(look.font(20, .heavy))
-                        LauncherNote("No JIT needed. You only bring the resources.")
+                        LauncherNote("No JIT needed. Download Minecraft in Versions and play.")
                     }
                 }
             }
         } else {
             LauncherGuidanceCard(title: "Horizon engine not in this build",
-                                 message: "This copy of Blockintouch was built without libhorizon_ios. Install a release that includes it. You can still import resources now.",
+                                 message: "This copy of Blockintouch was built without libhorizon_ios. Install a release that includes it. You can still download Minecraft now.",
                                  symbol: "shippingbox.and.arrow.backward.fill")
         }
     }
 
     private var steps: some View {
         let owns = model.accounts.selected?.ownsJava == true
-        let imported = !model.horizon.installedVersions.isEmpty
-        return LauncherPanel(title: "SET UP IN FOUR STEPS") {
+        let downloaded = !model.horizon.installedVersions.isEmpty
+        return LauncherPanel(title: "SET UP IN THREE STEPS") {
             LauncherStep(number: 1, title: "Sign in to Java Edition",
                          detail: "Use the Microsoft account that owns Minecraft: Java Edition.", done: owns)
             if !owns {
                 Button("Sign in with Microsoft") { model.signIn() }.buttonStyle(.chunky(.primary, fill: true))
             }
             LauncherDivider()
-            LauncherStep(number: 2, title: "Prepare resources on a computer",
-                         detail: "Run Horizon’s horizon-prepare tool with --complete on your own copy of Minecraft \(HorizonResources.minecraftVersion). Blockintouch ships no game files.",
-                         done: imported)
-            HStack(spacing: look.s(10)) {
-                Button("Open Horizon’s page") {
-                    if let url = URL(string: Self.project) { UIApplication.shared.open(url) }
-                }
+            LauncherStep(number: 2, title: "Download Minecraft \(HorizonResources.minecraftVersion)",
+                         detail: "In Versions, right on this device: about \(LauncherFormat.bytes(HorizonResources.estimatedDownloadBytes)). Blockintouch ships no game files.",
+                         done: downloaded)
+            Button { model.page = .library } label: { Label("Open Versions", systemImage: "books.vertical.fill") }
                 .buttonStyle(.chunky(.secondary, fill: true))
-                Button {
-                    UIPasteboard.general.string = Self.project
-                    model.inbox.post(.info, "Link copied", "Paste it on your computer.")
-                } label: { Image(systemName: "doc.on.doc") }
-                    .buttonStyle(.chunkySecondary)
-                    .accessibilityLabel("Copy link")
-            }
             LauncherDivider()
-            LauncherStep(number: 3, title: "Send the folder to this device",
-                         detail: "Zip the prepared folder, then use AirDrop, iCloud Drive or a cable. Files → Blockintouch → Import also works.",
-                         done: imported)
-            LauncherDivider()
-            LauncherStep(number: 4, title: "Import it here",
-                         detail: "Choose the zip, or the folder itself. Then press Play.", done: imported)
+            LauncherStep(number: 3, title: "Press Play", detail: "No JIT needed. Singleplayer also works without internet.")
+        }
+    }
+
+    private var advancedImport: some View {
+        LauncherPanel(title: "ADVANCED · IMPORT RESOURCES") {
+            LauncherNote("Already have a prepared Horizon resources folder or zip in Files? Import it instead of downloading.")
             Button { model.requestImport(.horizon) } label: { Label("Choose zip or folder", systemImage: "folder.fill") }
                 .buttonStyle(.chunky(.secondary, fill: true))
-                .disabled(model.working != nil)
+                .disabled(model.working != nil || model.downloading)
         }
     }
 
     private var installed: some View {
-        LauncherPanel(title: "INSTALLED RESOURCES") {
+        LauncherPanel(title: "DOWNLOADED") {
             if model.horizon.installedVersions.isEmpty {
                 LauncherNote("None yet.")
             }
@@ -125,5 +117,43 @@ struct HorizonPage: View {
             LauncherNote("For other versions and mod loaders, play in the Amethyst app. It needs JIT.")
             Button("Set up Classic Java") { model.sheet = .classicHelp }.buttonStyle(.chunky(.secondary, fill: true))
         }
+    }
+}
+
+/// Horizon's built-in touch controls, set up from a Blockintouch layout (written as touch-controls.json
+/// when the game starts). Fine-tune in the game with Horizon's own touch editor.
+struct HorizonTouchPanel: View {
+    @ObservedObject private var store = TouchStore.shared
+    @Environment(\.look) private var look
+
+    var body: some View {
+        LauncherPanel(title: "TOUCH CONTROLS") {
+            Text("Layout").font(look.font(19, .bold))
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(110)), spacing: look.s(8))], spacing: look.s(8)) {
+                ForEach(store.layouts) { layout in
+                    ChunkyChoice(title: layout.name, selected: store.settings.defaultLayout == layout.id) {
+                        store.settings.defaultLayout = layout.id
+                    }
+                }
+            }
+            LauncherNote("Horizon draws these controls. Change one in the game with Horizon’s touch settings; picking a layout here starts it over.")
+            LauncherDivider()
+            ChunkyToggle(title: "Left-handed", detail: "Mirror every control.", isOn: $store.settings.leftHanded)
+            LauncherDivider()
+            ChunkyStepper(title: "Button size", value: percent(\.buttonScale), range: 50...200, step: 10, unit: "%")
+            ChunkyStepper(title: "Look speed", value: percent(\.sensitivity), range: 10...300, step: 10, unit: "%")
+            ChunkyStepper(title: "Button opacity", value: percent(\.opacity), range: 10...100, step: 5, unit: "%")
+            LauncherDivider()
+            ChunkyToggle(title: "Blockintouch overlay (beta)",
+                         detail: "Custom button styles drawn by Blockintouch. Coming later: for now Horizon’s own controls are used.",
+                         isOn: .constant(false))
+                .disabled(true)
+                .opacity(0.5)
+        }
+    }
+
+    private func percent(_ key: WritableKeyPath<TouchSettings, Double>) -> Binding<Int> {
+        Binding(get: { Int((store.settings[keyPath: key] * 100).rounded()) },
+                set: { store.settings[keyPath: key] = Double($0) / 100 })
     }
 }

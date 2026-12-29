@@ -25,6 +25,8 @@ enum MinecraftAuth {
     ]
 
     struct Unreachable: LocalizedError {
+        /// Why the transport failed, to tell "no network" from other failures.
+        var code: URLError.Code? = nil
         var errorDescription: String? { "Microsoft sign-in could not be reached. Check your connection and try again." }
     }
 
@@ -105,7 +107,7 @@ enum MinecraftAuth {
             (data, response) = try await session.data(for: request)
         } catch {
             try Task.checkCancellation()
-            throw Unreachable()
+            throw Unreachable(code: (error as? URLError)?.code)
         }
         guard data.count <= limit, let status = (response as? HTTPURLResponse)?.statusCode else {
             throw BlockintouchError.message("Microsoft sign-in returned an unexpected response.")

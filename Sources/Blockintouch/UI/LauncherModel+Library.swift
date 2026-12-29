@@ -30,7 +30,9 @@ extension LauncherModel {
     func chooseClassic(_ version: String) {
         let profile = useVersion(.amethyst, version, name: "Classic Java " + version, icon: LauncherArt.grassBlock)
         alert = LauncherAlert(title: "Minecraft " + version,
-                              message: "Play opens Amethyst. Choose \(version) there; Amethyst downloads it. It needs JIT.",
+                              message: EmbeddedJava.active
+                                  ? "Play downloads \(version) from Mojang and runs it right here. It needs JIT."
+                                  : "Play opens Amethyst. Choose \(version) there; Amethyst downloads it. It needs JIT.",
                               symbol: "play.circle.fill", actions: [
             .init(title: "Play now") { [weak self] in self?.playVersion(profile) },
             .init(title: "Later")

@@ -217,7 +217,9 @@ struct ProfileEditorSheet: View {
                     }
                 }
                 .buttonStyle(.chunky(.secondary, fill: true, height: 64))
-                LauncherNote("Blockintouch opens Amethyst. Choose the same version there; Amethyst downloads the game.")
+                LauncherNote(EmbeddedJava.active
+                    ? "Play downloads this version from Mojang and runs it inside Blockintouch."
+                    : "Blockintouch opens Amethyst. Choose the same version there; Amethyst downloads the game.")
             }
         }
     }
@@ -387,7 +389,9 @@ struct ClassicJavaHelpSheet: View {
             LauncherPanel(title: "STATUS", badge: installed ? "FOUND" : "NOT FOUND") {
                 Text(installed ? "Amethyst is installed." : "Amethyst isn’t installed yet.")
                     .font(look.font(20, .bold))
-                LauncherNote("Blockintouch has no Java runtime of its own. Play opens Amethyst, where you pick the version.")
+                LauncherNote(EmbeddedJava.included
+                    ? "This is only needed with built-in Java turned off. Then Play opens Amethyst, where you pick the version."
+                    : "This build has no Java runtime of its own. Play opens Amethyst, where you pick the version.")
             }
             LauncherPanel(title: "HOW") {
                 LauncherStep(number: 1, title: "Install Amethyst", detail: "With SideStore, like Blockintouch.", done: installed)

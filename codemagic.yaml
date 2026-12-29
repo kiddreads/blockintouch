@@ -136,3 +136,19 @@ workflows:
     artifacts:
       - dist/Blockintouch.ipa
       - xcodebuild.log
+
+  bedrock-tweaks:
+    name: Minecraft Bedrock tweaks (dylibs)
+    instance_type: mac_mini_m2
+    max_build_duration: 20
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build tweaks
+        script: |
+          make -C tweaks/bedrock -k all
+          mkdir -p out && cp tweaks/bedrock/build/ios/*.dylib out/
+          cd out && shasum -a 256 *.dylib > SHA256SUMS && ls -l
+    artifacts:
+      - out/*.dylib
+      - out/SHA256SUMS

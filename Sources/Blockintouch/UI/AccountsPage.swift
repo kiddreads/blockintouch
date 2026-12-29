@@ -32,8 +32,9 @@ struct AccountsPage: View {
             } aside: {
                 playingAs
                 LauncherPanel(title: "GOOD TO KNOW") {
+                    LauncherNote("One account is used everywhere. A Horizon installation can use a different one in its settings.")
                     LauncherNote("Sign-in happens on Microsoft’s site with a code. Blockintouch never sees your password.")
-                    LauncherNote("Only the sign-in token is kept, in this device’s Keychain.")
+                    LauncherNote("Only the sign-in token is kept, on this device: in the Keychain, with an encrypted copy so re-signing the app doesn’t lose it.")
                     LauncherNote("An offline account is just a name, for singleplayer and LAN. It needs a Microsoft account that owns Java Edition on this device.")
                     LauncherNote("Minecraft for iOS (Bedrock) signs in inside the game itself.")
                 }
@@ -43,7 +44,7 @@ struct AccountsPage: View {
 
     private var playingAs: some View {
         let account = model.accounts.selected
-        return LauncherPanel(title: "PLAYING AS") {
+        return LauncherPanel(title: "IN USE EVERYWHERE") {
             HStack(spacing: look.s(14)) {
                 LauncherPortrait(name: account?.name ?? "?", skinURL: account?.skinURL, size: look.s(72))
                 VStack(alignment: .leading, spacing: 4) {
@@ -70,6 +71,9 @@ struct AccountsPage: View {
                 }
                 Spacer(minLength: 0)
             }
+            if selected {
+                LauncherBadge(text: "In use everywhere", symbol: "checkmark.circle.fill")
+            }
             if account.isOffline {
                 LauncherBadge(text: "Offline", symbol: "wifi.slash", tint: LauncherLook.sand)
                 if !model.accounts.hasJavaOwner { LauncherNote(AccountService.offlineNeedsOwner) }
@@ -79,13 +83,16 @@ struct AccountsPage: View {
                 LauncherBadge(text: "No Java Edition", symbol: "xmark.seal.fill", tint: LauncherLook.sand)
             }
             HStack(spacing: look.s(10)) {
-                Button {
-                    model.accounts.selectedID = account.id
-                } label: {
-                    Label(selected ? "Selected" : "Use", systemImage: selected ? "checkmark" : "person.fill.checkmark")
+                if selected {
+                    Spacer(minLength: 0)
+                } else {
+                    Button {
+                        model.accounts.use(account.id)
+                    } label: {
+                        Label("Use this account for everything", systemImage: "person.fill.checkmark")
+                    }
+                    .buttonStyle(.chunky(.primary, fill: true))
                 }
-                .buttonStyle(.chunky(selected ? .secondary : .primary, fill: true))
-                .disabled(selected)
                 Button { model.confirmRemove(account) } label: { Image(systemName: "person.fill.xmark") }
                     .buttonStyle(.chunkyDestructive)
                     .accessibilityLabel("Remove " + account.name)

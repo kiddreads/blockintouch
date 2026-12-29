@@ -13,9 +13,13 @@ struct BlockintouchApp: App {
             LauncherRootView()
                 .environmentObject(model)
                 .onOpenURL { model.open($0) }
+                .task { model.renewAccount() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.refresh() }
+            if phase == .active {
+                model.refresh()
+                model.renewAccount()
+            }
         }
     }
 }

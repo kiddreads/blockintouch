@@ -209,24 +209,7 @@ struct LauncherSidebar: View {
     }
 
     private var accountChip: some View {
-        Button { model.page = .accounts } label: {
-            HStack(spacing: look.s(10)) {
-                LauncherPortrait(name: model.accounts.selected?.name ?? "?", skinURL: model.accounts.selected?.skinURL,
-                                 size: look.s(46))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.accounts.selected?.name ?? "Sign in").font(look.font(17, .bold)).lineLimit(1)
-                    Text(model.accounts.selected?.isOffline == true ? "Offline account" : model.accounts.selected?.gamertag ?? "Microsoft account")
-                        .font(look.font(14)).foregroundStyle(look.muted).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(look.font(14, .bold)).foregroundStyle(look.muted)
-            }
-            .padding(look.s(10))
-            .frame(minHeight: look.s(68))
-            .background(look.sidebarItem, in: RoundedRectangle(cornerRadius: look.radius(18, 4)))
-        }
-        .buttonStyle(ChunkyTileStyle())
-        .accessibilityLabel("Account: " + (model.accounts.selected?.name ?? "not signed in"))
+        LauncherAccountMenu(portrait: look.s(46), background: look.sidebarItem)
     }
 
     private func item<Content: View>(selected: Bool, label: String, action: @escaping () -> Void,
@@ -246,6 +229,60 @@ struct LauncherSidebar: View {
         .buttonStyle(ChunkyTileStyle())
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// MARK: - Account
+
+/// Who is playing, everywhere. One tap lists the saved accounts to switch to.
+struct LauncherAccountMenu: View {
+    let portrait: CGFloat
+    let background: Color
+    @EnvironmentObject private var model: LauncherModel
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let account = model.accounts.selected
+        Menu {
+            ForEach(model.accounts.accounts) { item in
+                let title = item.isOffline ? item.name + " (offline)" : item.name
+                Button { model.accounts.use(item.id) } label: {
+                    if item.id == account?.id {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
+                }
+            }
+            Divider()
+            if account == nil {
+                Button { model.signIn() } label: { Label("Sign in with Microsoft", systemImage: "plus.circle") }
+            }
+            Button { model.page = .accounts } label: { Label("Manage accounts", systemImage: "person.2") }
+        } label: {
+            HStack(spacing: look.s(10)) {
+                LauncherPortrait(name: account?.name ?? "?", skinURL: account?.skinURL, size: portrait)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(account?.name ?? "Sign in").font(look.font(17, .bold)).lineLimit(1)
+                    if account?.isOffline == true {
+                        LauncherBadge(text: "Offline", symbol: "wifi.slash", tint: LauncherLook.sand)
+                    } else {
+                        Text(account?.gamertag ?? "Microsoft account")
+                            .font(look.font(14)).foregroundStyle(look.muted).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(look.font(14, .bold)).foregroundStyle(look.muted)
+            }
+            .foregroundStyle(look.text)
+            .padding(look.s(10))
+            .frame(minHeight: look.s(68))
+            .background(background, in: RoundedRectangle(cornerRadius: look.radius(18, 4)))
+        }
+        .menuStyle(.button)
+        .buttonStyle(ChunkyTileStyle())
+        .accessibilityLabel("Account: " + (account?.name ?? "not signed in") + (account?.isOffline == true ? ", offline" : ""))
+        .accessibilityHint("Switches the account used everywhere")
     }
 }
 
@@ -322,6 +359,19 @@ struct LauncherCompactHeader: View {
     @Environment(\.look) private var look
 
     var body: some View {
+        // beside the title where there's room, else on its own line
+        let inline = look.contentWidth >= 600
+        VStack(spacing: look.s(8)) {
+            row(account: inline)
+            if !inline { LauncherAccountMenu(portrait: look.s(36), background: look.sidebarItem) }
+        }
+        .padding(.horizontal, look.s(12))
+        .padding(.vertical, look.s(8))
+        .background(look.header.ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.45)).frame(height: 1) }
+    }
+
+    private func row(account: Bool) -> some View {
         HStack(spacing: look.s(10)) {
             if model.page.isGameTab {
                 LauncherEditionSwitcher()
@@ -334,12 +384,11 @@ struct LauncherCompactHeader: View {
                 Spacer(minLength: 0)
             }
             OfflineBadge(short: true)
+            if account {
+                LauncherAccountMenu(portrait: look.s(36), background: look.sidebarItem).frame(width: look.s(220))
+            }
             NotificationButton()
         }
-        .padding(.horizontal, look.s(12))
-        .padding(.vertical, look.s(8))
-        .background(look.header.ignoresSafeArea(edges: .top))
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.45)).frame(height: 1) }
     }
 }
 

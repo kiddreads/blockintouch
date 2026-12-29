@@ -13,6 +13,8 @@ struct ProfileEditorSheet: View {
     @State private var loader: String
     @State private var icon: String
     @State private var server: String
+    @State private var ownAccount: Bool
+    @State private var accountID: String
     @State private var choosingVersion = false
 
     init(original: GameProfile?, engine: EngineKind) {
@@ -24,6 +26,9 @@ struct ProfileEditorSheet: View {
         _loader = State(initialValue: original?.loader ?? "")
         _icon = State(initialValue: original?.icon ?? (engine == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock))
         _server = State(initialValue: original?.options["server"] ?? "")
+        let account = original?.options[AccountService.profileOption]
+        _ownAccount = State(initialValue: account != nil)
+        _accountID = State(initialValue: account ?? "")
     }
 
     var body: some View {
@@ -47,6 +52,7 @@ struct ProfileEditorSheet: View {
                 }
             }
             if engine == .horizon {
+                accountPanel
                 LauncherPanel(title: "JOIN A SERVER ON START (OPTIONAL)") {
                     ChunkyField(placeholder: "Server address", text: $server)
                         .disabled(!model.network.isOnline)
@@ -54,7 +60,7 @@ struct ProfileEditorSheet: View {
                     if !model.network.isOnline {
                         LauncherNote("Offline: singleplayer only. Servers come back when you’re online.")
                     }
-                    if model.accounts.selected?.isOffline == true {
+                    if playsAs?.isOffline == true {
                         LauncherNote(AccountService.serversNeedMicrosoft)
                     }
                 }
@@ -82,7 +88,11 @@ struct ProfileEditorSheet: View {
                     .disabled(engine != .bedrockIPA && version.isEmpty)
             }
         }
-        .onAppear { pickDefaultVersion() }
+        .onAppear {
+            pickDefaultVersion()
+            // a removed account no longer overrides anything
+            if !model.accounts.accounts.contains(where: { $0.id == accountID }) { ownAccount = false }
+        }
         .task(id: engine) {
             guard engine == .amethyst else { return }
             if model.catalog.versions.isEmpty { await model.catalog.refresh() }
@@ -95,6 +105,35 @@ struct ProfileEditorSheet: View {
                 .foregroundStyle(look.text)
                 .tint(look.mint)
                 .preferredColorScheme(look.classic ? nil : .dark)
+        }
+    }
+
+    /// Who this installation would play as with the choices on screen.
+    private var playsAs: MinecraftAccount? {
+        (ownAccount ? model.accounts.accounts.first { $0.id == accountID } : nil)
+            ?? model.accounts.defaultAccount(for: engine)
+    }
+
+    @ViewBuilder private var accountPanel: some View {
+        if !model.accounts.accounts.isEmpty {
+            LauncherPanel(title: "ACCOUNT") {
+                ChunkyToggle(title: "Use a different account for this profile",
+                             detail: ownAccount ? nil : "Uses " + (model.accounts.defaultAccount(for: engine)?.name ?? "the app account") + " for now.",
+                             isOn: Binding(get: { ownAccount }, set: { on in
+                                 if on && !model.accounts.accounts.contains(where: { $0.id == accountID }) {
+                                     accountID = model.accounts.selected?.id ?? ""
+                                 }
+                                 ownAccount = on
+                             }))
+                if ownAccount {
+                    ForEach(model.accounts.accounts) { account in
+                        choiceRow(selected: accountID == account.id, title: account.name,
+                                  detail: account.isOffline ? "Offline account" : account.gamertag ?? "Microsoft account") {
+                            accountID = account.id
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -190,8 +229,11 @@ struct ProfileEditorSheet: View {
     }
 
     private func versionRow(_ id: String, title: String, detail: String) -> some View {
-        let selected = version == id
-        return Button { version = id } label: {
+        choiceRow(selected: version == id, title: title, detail: detail) { version = id }
+    }
+
+    private func choiceRow(selected: Bool, title: String, detail: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: look.s(12)) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                     .font(look.font(24, .bold)).foregroundStyle(selected ? look.mint : look.muted)
@@ -234,6 +276,8 @@ struct ProfileEditorSheet: View {
         profile.icon = icon
         let address = server.trimmingCharacters(in: .whitespacesAndNewlines)
         profile.options["server"] = engine == .horizon && !address.isEmpty ? address : nil
+        profile.options[AccountService.profileOption] = engine == .horizon && ownAccount
+            && model.accounts.accounts.contains { $0.id == accountID } ? accountID : nil
         model.save(profile, isNew: original == nil)
         model.sheet = nil
     }

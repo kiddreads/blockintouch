@@ -1,7 +1,8 @@
 import Foundation
 import SwiftUI
 
-/// Microsoft / Xbox / Minecraft services sign-in (device code). Only the refresh token is kept, in the Keychain.
+/// Microsoft / Xbox / Minecraft services sign-in (device code). Only the refresh token is kept (see TokenStore).
+/// Saved accounts are removed only by the player: never because a renewal failed.
 @MainActor
 final class AccountService: ObservableObject {
     @Published var accounts: [MinecraftAccount] = []
@@ -19,6 +20,10 @@ final class AccountService: ObservableObject {
     private var signInTask: Task<MinecraftAccount, Error>?
     private var attempt = 0
     private var loaded = false
+    /// The running background renewal; its value is the account whose renewal just started failing.
+    private var silentRefresh: Task<MinecraftAccount?, Never>?
+    private var renewed: [String: Date] = [:]
+    private var failing: Set<String> = []
     private static let file = "accounts.json"
 
     private struct Stored: Codable {
@@ -28,7 +33,42 @@ final class AccountService: ObservableObject {
 
     init(settings: SettingsStore) { self.settings = settings }
 
+    /// The app account: every installation plays as it unless the installation picks another.
     var selected: MinecraftAccount? { accounts.first { $0.id == selectedID } ?? accounts.first }
+
+    /// The key in `GameProfile.options` holding an installation's own account.
+    nonisolated static let profileOption = "account"
+
+    /// The installation's own account, if it has one that is still saved.
+    func override(for profile: GameProfile) -> MinecraftAccount? {
+        profile.options[Self.profileOption].flatMap { id in accounts.first { $0.id == id } }
+    }
+
+    /// Who an installation without its own account plays as: the one its engine last used, else
+    /// the app account.
+    func defaultAccount(for engine: EngineKind) -> MinecraftAccount? {
+        let last = settings.settings.lastAccounts[engine.rawValue]
+        return accounts.first { $0.id == last && canPlayJava($0) } ?? selected
+    }
+
+    /// Who an installation plays as.
+    func account(for profile: GameProfile) -> MinecraftAccount? {
+        override(for: profile) ?? defaultAccount(for: profile.engine)
+    }
+
+    /// The player's choice of app account. It covers every engine again.
+    func use(_ id: String) {
+        selectedID = id
+        guard !settings.settings.lastAccounts.isEmpty else { return }
+        settings.settings.lastAccounts = [:]
+        settings.save()
+    }
+
+    func remember(_ account: MinecraftAccount, for engine: EngineKind) {
+        guard settings.settings.lastAccounts[engine.rawValue] != account.id else { return }
+        settings.settings.lastAccounts[engine.rawValue] = account.id
+        settings.save()
+    }
 
     func load() {
         loaded = false
@@ -36,6 +76,8 @@ final class AccountService: ObservableObject {
         accounts = stored?.accounts ?? []
         selectedID = stored?.selected
         loaded = true
+        // copies tokens saved before there was a fallback, and restores orphaned Keychain items
+        for account in accounts where !account.isOffline { _ = try? TokenStore.read(account: account.uuid) }
     }
 
     private func save() {
@@ -88,7 +130,11 @@ final class AccountService: ObservableObject {
         let profile = try await MinecraftAuth.profile(session.token)
         try Task.checkCancellation()
 
-        try Keychain.save(tokens.refresh, account: profile.id)
+        // an older renewal must not overwrite the new token
+        silentRefresh?.cancel()
+        try TokenStore.save(tokens.refresh, account: profile.id)
+        failing.remove(profile.id)
+        renewed[profile.id] = Date()
         let existing = accounts.first { $0.uuid == profile.id }
         let account = MinecraftAccount(uuid: profile.id, name: profile.name, gamertag: session.gamertag,
                                        xuid: session.xuid, ownsJava: true, skinURL: profile.skin,
@@ -98,7 +144,7 @@ final class AccountService: ObservableObject {
         } else {
             accounts.append(account)
         }
-        selectedID = account.id
+        use(account.id)
         save()
         OfflineProfiles.remember(CachedProfile(name: account.name, uuid: account.uuid,
                                                skinURL: account.skinURL, xuid: account.xuid))
@@ -114,7 +160,7 @@ final class AccountService: ObservableObject {
         let account = MinecraftAccount(uuid: MinecraftAccount.offlineUUID(for: name), name: name,
                                        ownsJava: false, offline: true)
         accounts.append(account)
-        selectedID = account.id
+        use(account.id)
         save()
         return nil
     }
@@ -126,7 +172,7 @@ final class AccountService: ObservableObject {
 
     func remove(_ account: MinecraftAccount) {
         if !account.isOffline {
-            Keychain.delete(account: account.uuid)
+            TokenStore.delete(account: account.uuid)
             OfflineProfiles.forget(account.uuid)
         }
         accounts.removeAll { $0.uuid == account.uuid }
@@ -134,9 +180,9 @@ final class AccountService: ObservableObject {
         save()
     }
 
-    /// A fresh Minecraft session for launching (renews tokens). Without a network, an offline
-    /// session from the saved profile (singleplayer only). An offline account gets an offline
-    /// session with no network calls. Throws a player-facing error.
+    /// A fresh Minecraft session for launching (renews tokens). Without a network, or when the
+    /// sign-in can't be renewed, an offline session from the saved profile (singleplayer only).
+    /// An offline account gets an offline session with no network calls. Throws a player-facing error.
     func session(for account: MinecraftAccount) async throws -> GameSession {
         lastError = nil
         if account.isOffline {
@@ -145,35 +191,71 @@ final class AccountService: ObservableObject {
         }
         do {
             if isOffline { return try offlineSession(for: account) }
-            guard let stored = try Keychain.read(account: account.uuid) else {
-                throw BlockintouchError.message("This sign-in is missing from the Keychain. Sign in again in Accounts.")
-            }
-            let tokens = try await MinecraftAuth.refresh(stored, client: client)
-            try Keychain.save(tokens.refresh, account: account.uuid)
-            let session = try await MinecraftAuth.chain(tokens.access)
-            let profile = try await MinecraftAuth.profile(session.token)
-            guard profile.id == account.uuid else {
-                throw BlockintouchError.message("This sign-in now belongs to a different Java profile. Sign in again.")
-            }
-            if let index = accounts.firstIndex(where: { $0.uuid == account.uuid }) {
-                accounts[index].name = profile.name
-                accounts[index].skinURL = profile.skin
-                accounts[index].xuid = session.xuid ?? accounts[index].xuid
-                accounts[index].gamertag = session.gamertag ?? accounts[index].gamertag
-                save()
-            }
-            OfflineProfiles.remember(CachedProfile(name: profile.name, uuid: account.uuid,
-                                                   skinURL: profile.skin, xuid: session.xuid ?? account.xuid))
-            return GameSession(name: profile.name, uuid: profile.id, access_token: session.token,
-                               xuid: session.xuid ?? account.xuid)
-        } catch let error as MinecraftAuth.Unreachable where error.isNetworkDown
-                    && OfflineProfiles.profile(for: account.uuid) != nil {
+            // one renewal at a time: both would write the Keychain
+            _ = await silentRefresh?.value
             try Task.checkCancellation()
-            return try offlineSession(for: account)
+            return try await renew(account)
         } catch {
             if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            if OfflineProfiles.profile(for: account.uuid) != nil { return try offlineSession(for: account) }
             lastError = error.localizedDescription
             throw error
         }
+    }
+
+    /// Renews the app account's sign-in in the background, without UI. Returns the account only
+    /// when its renewal starts failing, so the player is told once. It stays the app account.
+    func refreshSilently() async -> MinecraftAccount? {
+        guard silentRefresh == nil, signInTask == nil, !isOffline,
+              let account = selected, !account.isOffline else { return nil }
+        if let last = renewed[account.uuid], Date().timeIntervalSince(last) < 600 { return nil }
+        let task = Task { () -> MinecraftAccount? in
+            do {
+                _ = try await renew(account)
+                return nil
+            } catch {
+                if Task.isCancelled || error is CancellationError || isOffline { return nil }
+                if (error as? MinecraftAuth.Unreachable)?.isNetworkDown == true { return nil }
+                return failing.insert(account.uuid).inserted ? account : nil
+            }
+        }
+        silentRefresh = task
+        let failed = await task.value
+        silentRefresh = nil
+        return failed
+    }
+
+    private func renew(_ account: MinecraftAccount) async throws -> GameSession {
+        guard let stored = try TokenStore.read(account: account.uuid) else {
+            throw BlockintouchError.message("This sign-in is missing from this device. Sign in again in Accounts.")
+        }
+        let tokens = try await MinecraftAuth.refresh(stored, client: client)
+        try checkStillWanted(account)
+        try TokenStore.save(tokens.refresh, account: account.uuid)
+        let session = try await MinecraftAuth.chain(tokens.access)
+        let profile = try await MinecraftAuth.profile(session.token)
+        guard profile.id == account.uuid else {
+            throw BlockintouchError.message("This sign-in now belongs to a different Java profile. Sign in again.")
+        }
+        try checkStillWanted(account)
+        if let index = accounts.firstIndex(where: { $0.uuid == account.uuid }) {
+            accounts[index].name = profile.name
+            accounts[index].skinURL = profile.skin
+            accounts[index].xuid = session.xuid ?? accounts[index].xuid
+            accounts[index].gamertag = session.gamertag ?? accounts[index].gamertag
+            save()
+        }
+        OfflineProfiles.remember(CachedProfile(name: profile.name, uuid: account.uuid,
+                                               skinURL: profile.skin, xuid: session.xuid ?? account.xuid))
+        renewed[account.uuid] = Date()
+        failing.remove(account.uuid)
+        return GameSession(name: profile.name, uuid: profile.id, access_token: session.token,
+                           xuid: session.xuid ?? account.xuid)
+    }
+
+    /// Nothing is written for an account removed (or re-signed-in) while its renewal ran.
+    private func checkStillWanted(_ account: MinecraftAccount) throws {
+        try Task.checkCancellation()
+        guard accounts.contains(where: { $0.uuid == account.uuid }) else { throw CancellationError() }
     }
 }

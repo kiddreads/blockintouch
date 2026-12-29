@@ -21,5 +21,7 @@ struct LauncherSettings: Codable, Equatable, Sendable {
     var horizonFullscreen: Bool = true
     var keepScreenAwake: Bool = true
     var showActivityLog: Bool = false
+    /// The account each engine last played as, keyed by EngineKind.rawValue.
+    var lastAccounts: [String: String] = [:]
     var msaClientID: String = "00000000402b5328" // same Microsoft client Blockintosh's Java sign-in uses
 }

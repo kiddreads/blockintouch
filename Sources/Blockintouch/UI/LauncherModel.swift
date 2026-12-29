@@ -289,7 +289,7 @@ final class LauncherModel: ObservableObject {
 
     /// Whether Play must send the player to sign in first.
     func needsJavaAccount(_ profile: GameProfile) -> Bool {
-        profile.engine == .horizon && !(accounts.selected.map { accounts.canPlayJava($0) } ?? false)
+        profile.engine == .horizon && !(accounts.account(for: profile).map { accounts.canPlayJava($0) } ?? false)
     }
 
     /// Takes the player to whatever makes a profile playable.
@@ -305,13 +305,40 @@ final class LauncherModel: ObservableObject {
             }
         case .horizon:
             if needsJavaAccount(profile) {
-                if accounts.selected == nil { signIn() } else { page = .accounts }
+                chooseAccount(for: profile)
             } else {
                 page = .library
             }
         case .amethyst:
             sheet = .classicHelp
         }
+    }
+
+    private func chooseAccount(for profile: GameProfile) {
+        if accounts.selected == nil {
+            signIn()
+        } else if accounts.override(for: profile) != nil {
+            // the installation's own account is changed in its settings
+            sheet = .editor(profile, profile.engine)
+        } else {
+            page = .accounts
+        }
+    }
+
+    // MARK: - Account
+
+    /// Back in front: renew the app account's sign-in quietly.
+    func renewAccount() {
+        guard launch == nil, !HorizonRuntime.started else { return }
+        Task {
+            if let account = await accounts.refreshSilently() { noticeSingleplayerOnly(account) }
+        }
+    }
+
+    private func noticeSingleplayerOnly(_ account: MinecraftAccount) {
+        inbox.post(.info, "Singleplayer only for now",
+                   "Couldn’t renew the sign-in for \(account.name). Singleplayer still works; servers need it. "
+                       + "If this keeps happening, sign in again in Accounts.")
     }
 
     func play(_ profile: GameProfile) {
@@ -339,7 +366,7 @@ final class LauncherModel: ObservableObject {
                                       message: "Horizon needs a Microsoft account that owns Minecraft: Java Edition.",
                                       symbol: "person.crop.circle.badge.exclamationmark", actions: [
                     .init(title: "Sign in with Microsoft") { [weak self] in self?.signIn() },
-                    .init(title: "Choose an account") { [weak self] in self?.page = .accounts },
+                    .init(title: "Choose an account") { [weak self] in self?.chooseAccount(for: profile) },
                     .init(title: "Cancel")
                 ])
             } else if needsDownload(profile) && !Self.downloadConfirmed {
@@ -365,9 +392,13 @@ final class LauncherModel: ObservableObject {
                 }
                 var session: GameSession?
                 // only Horizon takes the session; Amethyst signs in by itself
-                if profile.engine == .horizon, let account = accounts.selected {
+                if profile.engine == .horizon, let account = accounts.account(for: profile) {
                     report(TaskProgress(title: "Signing in", detail: account.name), token: token)
                     session = try await accounts.session(for: account)
+                    accounts.remember(account, for: profile.engine)
+                    if session?.isOffline == true && !account.isOffline && network.isOnline {
+                        noticeSingleplayerOnly(account)
+                    }
                 }
                 try Task.checkCancellation()
                 beginPlaySession(profile)
@@ -591,7 +622,7 @@ final class LauncherModel: ObservableObject {
             do {
                 let account = try await accounts.signIn()
                 guard token == signInToken else { return }
-                accounts.selectedID = account.id
+                accounts.use(account.id)
                 Log.info(.accounts, "Sign-in succeeded (owns Java: \(account.ownsJava))")
                 ChunkyHaptics.success()
                 inbox.post(account.ownsJava ? .success : .warning, "Signed in as " + account.name,

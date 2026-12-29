@@ -188,12 +188,14 @@ struct PlayPage: View {
 
     private var accountChip: some View {
         let account = model.accounts.selected
+        let own = model.selectedProfile.flatMap { $0.engine == .horizon ? model.accounts.account(for: $0) : nil }
+            .flatMap { $0.id == account?.id ? nil : $0 }
         return Button { model.page = .accounts } label: {
             HStack(spacing: look.s(12)) {
                 LauncherPortrait(name: account?.name ?? "?", skinURL: account?.skinURL, size: look.s(52))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account?.name ?? "Sign in").font(look.font(18, .bold)).lineLimit(1)
-                    Text(account.map { $0.isOffline ? "Offline account" : $0.ownsJava ? "Java Edition owner" : $0.gamertag ?? "Microsoft account" }
+                    Text(own.map { "This installation uses " + $0.name } ?? account.map { $0.isOffline ? "Offline account" : $0.ownsJava ? "Java Edition owner" : $0.gamertag ?? "Microsoft account" }
                          ?? (model.edition == .java ? "Needed for Java Edition" : "Optional for Bedrock"))
                         .font(look.font(15)).foregroundStyle(look.muted).lineLimit(1)
                 }
@@ -239,7 +241,7 @@ struct PlayPage: View {
                                          symbol: "arrow.down.circle.fill",
                                          buttonTitle: "Open Versions") { model.page = .library }
                 }
-                if profile.engine == .horizon, model.accounts.selected?.isOffline == true,
+                if profile.engine == .horizon, model.accounts.account(for: profile)?.isOffline == true,
                    profile.options["server"]?.isEmpty == false {
                     LauncherGuidanceCard(title: "Offline account", message: AccountService.serversNeedMicrosoft,
                                          symbol: "wifi.slash")
@@ -262,7 +264,7 @@ struct PlayPage: View {
         case .bedrockIPA: "Fix in Bedrock Builds"
         case .horizon:
             !model.needsJavaAccount(profile) ? "Open Versions"
-                : model.accounts.selected == nil ? "Sign in with Microsoft" : "Choose an account"
+                : model.accounts.account(for: profile) == nil ? "Sign in with Microsoft" : "Choose an account"
         case .amethyst: "How to set up Classic Java"
         }
     }

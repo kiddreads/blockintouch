@@ -73,7 +73,7 @@ final class HorizonEngine: GameEngine {
         if !resources.engineIncluded {
             return .unavailable("This build of Blockintouch doesn't include Horizon.")
         }
-        guard let account = accounts.selected else {
+        guard let account = accounts.account(for: profile) else {
             return .needsSetup("Sign in with the Microsoft account that owns Java Edition.")
         }
         if !accounts.canPlayJava(account) {
@@ -110,7 +110,7 @@ final class HorizonEngine: GameEngine {
         }
         var account = session
         if account == nil {
-            guard let selected = accounts.selected else {
+            guard let selected = accounts.account(for: profile) else {
                 throw BlockintouchError.message("Sign in to Minecraft: Java Edition first.")
             }
             progress(TaskProgress(title: "Starting Horizon", detail: "Signing in"))

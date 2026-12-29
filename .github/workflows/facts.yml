@@ -3,9 +3,8 @@ name: Horizon facts
 # Makes the "facts" archive that lets the iPad prepare Horizon's resources without Java
 # (horizon-prepare's pack-facts / assemble, docs/prepare-without-java.md upstream): runs the full
 # JVM preparation once here, packs only the computed tables (no Mojang code, assets or jars),
-# and attaches them to a DRAFT release. Drafts are visible only to the repo's owner: publishing
-# the tables is the owner's call (upstream left it open, horizon-rust/horizon#1750). To publish:
-#   gh release edit horizon-facts-26.4.1-<commit7> --draft=false
+# and attaches them to a pre-release (never "Latest"), which the app downloads on first Play.
+# Publishing the computed tables was the owner's decision (upstream left it open, horizon#1750).
 on:
   workflow_dispatch:
     inputs:
@@ -73,8 +72,11 @@ jobs:
         run: cargo build --release -p horizon-prepare --bin horizon-prepare
       - name: Download ${{ env.MINECRAFT }} from Mojang
         if: steps.have.outputs.have != 'true'
-        run: python3 tools/mojang_fetch.py "$MINECRAFT" "$RUNNER_TEMP/mc" "$RUNNER_TEMP/server.jar" --os linux \
-            --version-sha1 "$(python3 -c 'import json;print(json.load(open("horizon/research-lock.json"))["minecraft"]["manifest_sha1"])')"
+        # A block scalar: in a folded plain scalar the trailing backslash escaped the joining space,
+        # so "--version-sha1" arrived as " --version-sha1" and the script saw four arguments.
+        run: |
+          SHA1=$(python3 -c 'import json;print(json.load(open("horizon/research-lock.json"))["minecraft"]["manifest_sha1"])')
+          python3 tools/mojang_fetch.py "$MINECRAFT" "$RUNNER_TEMP/mc" "$RUNNER_TEMP/server.jar" --os linux --version-sha1 "$SHA1"
       - name: Prepare (JVM)
         if: steps.have.outputs.have != 'true'
         run: |
@@ -100,7 +102,7 @@ jobs:
             gh release upload "$TAG" "horizon-facts-${MINECRAFT}.zip" "horizon-facts-${MINECRAFT}.zip.sha256" --clobber
           else
             gh release create "$TAG" "horizon-facts-${MINECRAFT}.zip" "horizon-facts-${MINECRAFT}.zip.sha256" \
-              --draft --title "Horizon facts ${MINECRAFT} (horizon@${HORIZON_COMMIT::7})" \
+              --prerelease --latest=false --title "Horizon facts ${MINECRAFT} (horizon@${HORIZON_COMMIT::7})" \
               --notes "Computed tables for preparing Horizon ${MINECRAFT} on the iPad without Java (horizon-prepare pack-facts, output version from horizon@${HORIZON_COMMIT::7}). No Mojang code, assets or jars: the app combines them with your own client jar and assets, downloaded from Mojang after you sign in." \
               --target "$GITHUB_SHA"
           fi

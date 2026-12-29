@@ -451,18 +451,31 @@ final class LauncherModel: ObservableObject {
     static var downloadConfirmed: Bool { UserDefaults.standard.bool(forKey: downloadConfirmedKey) }
 
     private func confirmFirstDownload(then proceed: @escaping @MainActor () -> Void) {
-        let size = LauncherFormat.bytes(HorizonResources.estimatedDownloadBytes)
-        alert = LauncherAlert(
-            title: "Download Minecraft \(HorizonResources.minecraftVersion)?",
-            message: "Blockintouch downloads the game straight from Mojang: about \(size), plus the files it builds from them. "
-                + "Wi-Fi recommended. It stays on this device until you delete it in Settings → Storage.",
-            symbol: "arrow.down.circle.fill", actions: [
-                .init(title: "Download") {
-                    UserDefaults.standard.set(true, forKey: Self.downloadConfirmedKey)
-                    proceed()
-                },
-                .init(title: "Not now"),
-            ])
+        // The plan reads only Mojang's small index files, and only because the player asked to play.
+        Task { [weak self] in
+            let plan = await HorizonResources.downloadPlan()
+            guard let self else { return }
+            let download = LauncherFormat.bytes(plan?.downloadBytes ?? HorizonResources.estimatedDownloadBytes)
+            var message = "Blockintouch downloads the game straight from Mojang: \(download)"
+            if let plan {
+                message += " (\(plan.files) files), then builds Horizon’s game files from them. It needs about "
+                    + LauncherFormat.bytes(plan.neededBytes) + " free"
+                if !plan.factsAvailable { message += ". Horizon’s tables for this version aren’t published yet, so preparing will stop after the download" }
+                message += "."
+            } else {
+                message += " plus the files it builds from them. (Mojang couldn’t be reached to check the exact size.)"
+            }
+            message += " Wi-Fi recommended. It stays on this device until you delete it in Settings → Storage."
+            alert = LauncherAlert(
+                title: "Download Minecraft \(HorizonResources.minecraftVersion)?", message: message,
+                symbol: "arrow.down.circle.fill", actions: [
+                    .init(title: "Download") {
+                        UserDefaults.standard.set(true, forKey: Self.downloadConfirmedKey)
+                        proceed()
+                    },
+                    .init(title: "Not now"),
+                ])
+        }
     }
 
     /// Horizon's game files are missing: Play downloads them before launching.

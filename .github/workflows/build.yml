@@ -135,10 +135,62 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
 
+  jit:
+    # JITKit (libblockintouch_jit.dylib): the built-in JIT enabler over jkcoxson/idevice.
+    # Rebuilt only when JITKit changes.
+    name: JITKit (aarch64-apple-ios)
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache the built enabler
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: out/libblockintouch_jit.dylib
+          key: jit-ios-${{ hashFiles('JITKit/Cargo.toml', 'JITKit/Cargo.lock', 'JITKit/src/**') }}-v1
+      - name: Cargo cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            JITKit/target
+          key: cargo-jit-${{ hashFiles('JITKit/Cargo.toml', 'JITKit/Cargo.lock') }}
+          restore-keys: cargo-jit-
+      - name: Build JITKit
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios
+          rustup default stable
+          cd JITKit
+          if [ -f Cargo.lock ]; then LOCKED=--locked; else LOCKED=; fi
+          cargo build $LOCKED --release --target aarch64-apple-ios 2>&1 | tee ../jit-build.log
+          cd ..
+          mkdir -p out
+          cp JITKit/target/aarch64-apple-ios/release/libblockintouch_jit.dylib out/
+          install_name_tool -id @rpath/libblockintouch_jit.dylib out/libblockintouch_jit.dylib
+          nm -gU out/libblockintouch_jit.dylib | grep -q _bit_jit_run
+          ls -la out
+      - name: Keep the lockfile
+        if: steps.cache.outputs.cache-hit != 'true' && always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: jitkit-cargo-lock
+          path: |
+            JITKit/Cargo.lock
+            jit-build.log
+          retention-days: 3
+          if-no-files-found: ignore
+
   app:
     name: Blockintouch.ipa
     runs-on: macos-26
-    needs: [horizon, prepare]
+    needs: [horizon, prepare, jit]
     # Builds without the engine if that job failed, but not when the run was superseded.
     if: '!cancelled()'
     timeout-minutes: 40
@@ -160,6 +212,12 @@ jobs:
         with:
           path: out/libblockintouch_prepare.dylib
           key: prepare-ios-${{ env.HORIZON_COMMIT }}-${{ hashFiles('PrepareKit/Cargo.toml', 'PrepareKit/src/**', 'PrepareKit/fetch-horizon-prepare.sh') }}-v1
+      - name: JIT enabler from the jit job
+        if: needs.jit.result == 'success'
+        uses: actions/cache/restore@v4
+        with:
+          path: out/libblockintouch_jit.dylib
+          key: jit-ios-${{ hashFiles('JITKit/Cargo.toml', 'JITKit/Cargo.lock', 'JITKit/src/**') }}-v1
       - name: Engine from the horizon job
         if: needs.horizon.result == 'success'
         uses: actions/cache/restore@v4
@@ -223,6 +281,13 @@ jobs:
           else
             echo "PREPARE=missing" >> "$GITHUB_ENV"
           fi
+          rm -f "$APP/Frameworks/libblockintouch_jit.dylib"
+          if [ -f out/libblockintouch_jit.dylib ]; then
+            cp out/libblockintouch_jit.dylib "$APP/Frameworks/"
+            echo "JIT=included" >> "$GITHUB_ENV"
+          else
+            echo "JIT=missing" >> "$GITHUB_ENV"
+          fi
           if [ -f out/libhorizon_ios.dylib ]; then
             cp out/libhorizon_ios.dylib "$APP/Frameworks/"
             echo "HORIZON=included" >> "$GITHUB_ENV"
@@ -259,5 +324,5 @@ jobs:
           TAG="build-${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" dist/Blockintouch.ipa \
             --title "Blockintouch build ${GITHUB_RUN_NUMBER}" \
-            --notes "Commit ${GITHUB_SHA::7}. Horizon engine: ${HORIZON} (horizon-rust/horizon@${HORIZON_COMMIT::7}). On-device preparer: ${PREPARE}. Install with SideStore." \
+            --notes "Commit ${GITHUB_SHA::7}. Horizon engine: ${HORIZON} (horizon-rust/horizon@${HORIZON_COMMIT::7}). On-device preparer: ${PREPARE}. JIT enabler: ${JIT}. Install with SideStore." \
             --target "$GITHUB_SHA"

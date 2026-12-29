@@ -65,7 +65,8 @@ struct BedrockBuild: Codable, Identifiable, Hashable, Sendable {
     var liveContainerBundleName: String? = nil
 }
 
-/// A signed-in Microsoft account (Java ownership + Xbox gamertag). Tokens live in the Keychain only.
+/// A signed-in Microsoft account (Java ownership + Xbox gamertag), or an offline one (a name only).
+/// Tokens live in the Keychain only; offline accounts have none.
 struct MinecraftAccount: Codable, Identifiable, Hashable, Sendable {
     var id: String { uuid }
     var uuid: String          // Java profile UUID, no dashes
@@ -75,6 +76,9 @@ struct MinecraftAccount: Codable, Identifiable, Hashable, Sendable {
     var ownsJava: Bool
     var skinURL: String?
     var added: Date = Date()
+    var offline: Bool?        // nil in data saved before offline accounts: Microsoft
+
+    var isOffline: Bool { offline == true }
 }
 
 /// The Minecraft session handed to a game (Horizon's session JSON).

@@ -6,6 +6,8 @@ enum LauncherPage: String, CaseIterable, Identifiable {
     case play, installations, content, builds, horizon, accounts, activity, settings
     /// Versions: what can be played, and what is downloaded.
     case library
+    /// Reached from Settings.
+    case storage
     /// iPhone only: the list of pages that don't fit its tab bar.
     case more
 
@@ -22,6 +24,7 @@ enum LauncherPage: String, CaseIterable, Identifiable {
         case .accounts: "Accounts"
         case .activity: "Activity"
         case .settings: "Settings"
+        case .storage: "Storage"
         case .more: "More"
         }
     }
@@ -45,6 +48,7 @@ enum LauncherPage: String, CaseIterable, Identifiable {
         case .accounts: "person.2.fill"
         case .activity: "terminal.fill"
         case .settings: "gearshape.fill"
+        case .storage: "internaldrive.fill"
         case .more: "ellipsis.circle.fill"
         }
     }
@@ -61,6 +65,7 @@ enum LauncherPage: String, CaseIterable, Identifiable {
 /// The one sheet the launcher shows at a time.
 enum LauncherSheet: Identifiable {
     case signIn
+    case offlineAccount
     case share(URL)
     case notifications
     /// A new installation (profile nil) or an existing one.
@@ -71,6 +76,7 @@ enum LauncherSheet: Identifiable {
     var id: String {
         switch self {
         case .signIn: "signIn"
+        case .offlineAccount: "offlineAccount"
         case .share(let url): "share:" + url.path
         case .notifications: "notifications"
         case .editor(let profile, _): "editor:" + (profile?.id.uuidString ?? "new")

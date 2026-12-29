@@ -54,6 +54,9 @@ struct ProfileEditorSheet: View {
                     if !model.network.isOnline {
                         LauncherNote("Offline: singleplayer only. Servers come back when you’re online.")
                     }
+                    if model.accounts.selected?.isOffline == true {
+                        LauncherNote(AccountService.serversNeedMicrosoft)
+                    }
                 }
             }
             LauncherPanel(title: "ICON") {

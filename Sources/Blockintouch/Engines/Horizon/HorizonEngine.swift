@@ -76,8 +76,9 @@ final class HorizonEngine: GameEngine {
         guard let account = accounts.selected else {
             return .needsSetup("Sign in with the Microsoft account that owns Java Edition.")
         }
-        if !account.ownsJava {
-            return .needsSetup("This account doesn't own Minecraft: Java Edition. Choose one that does.")
+        if !accounts.canPlayJava(account) {
+            return .needsSetup(account.isOffline ? AccountService.offlineNeedsOwner
+                : "This account doesn't own Minecraft: Java Edition. Choose one that does.")
         }
         if HorizonRuntime.started {
             return .unavailable("Horizon is already running.")
@@ -87,7 +88,7 @@ final class HorizonEngine: GameEngine {
             if !hasResources {
                 return .needsSetup("You’re offline and Minecraft \(HorizonResources.minecraftVersion) isn’t downloaded yet. Connect to the internet and download it in Versions.")
             }
-            if OfflineProfiles.profile(for: account.uuid) == nil {
+            if !account.isOffline && OfflineProfiles.profile(for: account.uuid) == nil {
                 return .needsSetup("You’re offline, and this account has no saved profile yet. Connect to the internet and play once.")
             }
         }

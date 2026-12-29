@@ -34,6 +34,11 @@ struct SettingsPage: View {
                     Button { model.page = .activity } label: { Label("Open activity log", systemImage: "terminal.fill") }
                         .buttonStyle(.chunky(.secondary, fill: true))
                 }
+                LauncherPanel(title: "STORAGE") {
+                    Button { model.page = .storage } label: { Label("Manage storage", systemImage: "internaldrive.fill") }
+                        .buttonStyle(.chunky(.secondary, fill: true))
+                    LauncherNote("See what takes up space, delete it, or export a backup.")
+                }
                 LogsSettingsPanel()
                 LauncherPanel(title: "SETUP") {
                     Button { model.showOnboarding() } label: { Label("Run setup again", systemImage: "sparkles") }

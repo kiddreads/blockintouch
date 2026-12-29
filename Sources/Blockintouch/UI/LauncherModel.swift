@@ -289,7 +289,7 @@ final class LauncherModel: ObservableObject {
 
     /// Whether Play must send the player to sign in first.
     func needsJavaAccount(_ profile: GameProfile) -> Bool {
-        profile.engine == .horizon && accounts.selected?.ownsJava != true
+        profile.engine == .horizon && !(accounts.selected.map { accounts.canPlayJava($0) } ?? false)
     }
 
     /// Takes the player to whatever makes a profile playable.
@@ -342,6 +342,8 @@ final class LauncherModel: ObservableObject {
                     .init(title: "Choose an account") { [weak self] in self?.page = .accounts },
                     .init(title: "Cancel")
                 ])
+            } else if needsDownload(profile) && !Self.downloadConfirmed {
+                confirmFirstDownload { [weak self] in self?.play(profile) }
             } else {
                 start(profile, with: engine)
             }
@@ -408,6 +410,26 @@ final class LauncherModel: ObservableObject {
 
     // MARK: - Horizon download
 
+    /// Set once the player agreed to the first download. Nothing downloads before that: game files
+    /// come only from Play on a Horizon profile, or a Download button.
+    private static let downloadConfirmedKey = "horizonDownloadConfirmed"
+    static var downloadConfirmed: Bool { UserDefaults.standard.bool(forKey: downloadConfirmedKey) }
+
+    private func confirmFirstDownload(then proceed: @escaping @MainActor () -> Void) {
+        let size = LauncherFormat.bytes(HorizonResources.estimatedDownloadBytes)
+        alert = LauncherAlert(
+            title: "Download Minecraft \(HorizonResources.minecraftVersion)?",
+            message: "Blockintouch downloads the game straight from Mojang: about \(size), plus the files it builds from them. "
+                + "Wi-Fi recommended. It stays on this device until you delete it in Settings → Storage.",
+            symbol: "arrow.down.circle.fill", actions: [
+                .init(title: "Download") {
+                    UserDefaults.standard.set(true, forKey: Self.downloadConfirmedKey)
+                    proceed()
+                },
+                .init(title: "Not now"),
+            ])
+    }
+
     /// Horizon's game files are missing: Play downloads them before launching.
     func needsDownload(_ profile: GameProfile) -> Bool {
         profile.engine == .horizon && profile.version == HorizonResources.minecraftVersion
@@ -418,6 +440,10 @@ final class LauncherModel: ObservableObject {
     func downloadHorizon() {
         guard launch == nil, working == nil, !downloading else {
             inbox.post(.info, "One moment", "Wait for the current task to finish.")
+            return
+        }
+        guard Self.downloadConfirmed else {
+            confirmFirstDownload { [weak self] in self?.downloadHorizon() }
             return
         }
         downloading = true
@@ -598,7 +624,8 @@ final class LauncherModel: ObservableObject {
 
     func confirmRemove(_ account: MinecraftAccount) {
         alert = LauncherAlert(title: "Remove " + account.name + "?",
-                              message: "Its saved sign-in is erased from this device. Worlds and installations stay.",
+                              message: (account.isOffline ? "The offline name is removed." : "Its saved sign-in is erased from this device.")
+                                  + " Worlds and installations stay.",
                               symbol: "person.crop.circle.badge.minus", actions: [
             .init(title: "Remove account", destructive: true) { [weak self] in self?.accounts.remove(account) },
             .init(title: "Cancel")

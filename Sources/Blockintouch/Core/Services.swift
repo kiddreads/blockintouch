@@ -12,6 +12,8 @@ struct DeviceCodePrompt: Equatable, Sendable {
 
 /// Launcher settings, persisted to AppPaths.state/settings.json.
 struct LauncherSettings: Codable, Equatable, Sendable {
+    static let schema = 1
+    var schemaVersion = LauncherSettings.schema
     var theme: String = "green"              // accent theme key, like Blockintosh's theme colours
     var classicLook: Bool = false            // Blockintosh "classic look" toggle
     var uiScale: Double = 1.0                // 1.0 chunky default, 1.25 extra chunky

@@ -105,23 +105,44 @@ final class AccountService: ObservableObject {
         return account
     }
 
+    /// Adds and selects an offline account: a name only, nothing in the Keychain.
+    /// Returns why it couldn't, if it couldn't.
+    func addOffline(name: String) -> String? {
+        if !loaded { load() }
+        guard hasJavaOwner else { return Self.offlineNeedsOwner }
+        if let problem = MinecraftAccount.offlineNameProblem(name, among: accounts) { return problem }
+        let account = MinecraftAccount(uuid: MinecraftAccount.offlineUUID(for: name), name: name,
+                                       ownsJava: false, offline: true)
+        accounts.append(account)
+        selectedID = account.id
+        save()
+        return nil
+    }
+
     func cancelSignIn() {
         signInTask?.cancel()
         prompt = nil
     }
 
     func remove(_ account: MinecraftAccount) {
-        Keychain.delete(account: account.uuid)
-        OfflineProfiles.forget(account.uuid)
+        if !account.isOffline {
+            Keychain.delete(account: account.uuid)
+            OfflineProfiles.forget(account.uuid)
+        }
         accounts.removeAll { $0.uuid == account.uuid }
         if selectedID == account.id { selectedID = accounts.first?.id }
         save()
     }
 
     /// A fresh Minecraft session for launching (renews tokens). Without a network, an offline
-    /// session from the saved profile (singleplayer only). Throws a player-facing error.
+    /// session from the saved profile (singleplayer only). An offline account gets an offline
+    /// session with no network calls. Throws a player-facing error.
     func session(for account: MinecraftAccount) async throws -> GameSession {
         lastError = nil
+        if account.isOffline {
+            guard hasJavaOwner else { throw BlockintouchError.message(Self.offlineNeedsOwner) }
+            return .offline(CachedProfile(name: account.name, uuid: account.uuid))
+        }
         do {
             if isOffline { return try offlineSession(for: account) }
             guard let stored = try Keychain.read(account: account.uuid) else {

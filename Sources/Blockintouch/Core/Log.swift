@@ -29,6 +29,8 @@ final class LogTail: ObservableObject {
     nonisolated static let limit = 2000
     @Published private(set) var lines: [LogLine] = []
 
+    fileprivate func clear() { lines = [] }
+
     fileprivate func append(_ new: [LogLine]) {
         var all = lines + new
         if all.count > Self.limit { all.removeFirst(all.count - Self.limit) }
@@ -143,6 +145,18 @@ enum Log {
         for n in stride(from: keptFiles - 2, through: 0, by: -1) {
             try? manager.moveItem(at: url(n), to: url(n + 1))
         }
+    }
+
+    /// Deletes the log files and the last-launch note (Settings → Storage).
+    static func clear() {
+        queue.sync {
+            try? handle?.close()
+            handle = nil
+            size = 0
+            pending = []
+            try? FileManager.default.removeItem(at: directory)
+        }
+        DispatchQueue.main.async { MainActor.assumeIsolated { LogTail.shared.clear() } }
     }
 
     // MARK: - Redaction

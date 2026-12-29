@@ -11,16 +11,20 @@ final class SettingsStore: ObservableObject {
 
     /// Stored keys are laid over the defaults, so a settings file from an older build still loads.
     func load() {
-        guard let data = try? Data(contentsOf: JSONStore.url(Self.file)),
-              let stored = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let defaultData = try? JSONEncoder().encode(LauncherSettings()),
-              var merged = (try? JSONSerialization.jsonObject(with: defaultData)) as? [String: Any]
-        else { return }
-        merged.merge(stored) { _, new in new }
-        guard let mergedData = try? JSONSerialization.data(withJSONObject: merged),
-              let value = try? JSONDecoder().decode(LauncherSettings.self, from: mergedData)
-        else { return }
+        let stored = JSONStore.read(Self.file, schema: LauncherSettings.schema, step: Self.migrate) { object in
+            let defaults = try JSONEncoder().encode(LauncherSettings())
+            var merged = try JSONSerialization.jsonObject(with: defaults) as? [String: Any] ?? [:]
+            merged.merge(object) { _, new in new }
+            return try JSONStore.decode(LauncherSettings.self, fromJSON: merged)
+        }
+        guard var value = stored else { return }
+        value.schemaVersion = LauncherSettings.schema
         settings = value
+    }
+
+    /// One step per schema version. v0 (no schemaVersion) has the same keys as v1.
+    private nonisolated static func migrate(_ version: Int, _ json: Any) -> Any? {
+        version == 0 ? json : nil
     }
 
     func save() {

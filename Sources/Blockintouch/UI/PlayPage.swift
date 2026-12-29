@@ -190,7 +190,7 @@ struct PlayPage: View {
                 LauncherPortrait(name: account?.name ?? "?", skinURL: account?.skinURL, size: look.s(52))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account?.name ?? "Sign in").font(look.font(18, .bold)).lineLimit(1)
-                    Text(account.map { $0.ownsJava ? "Java Edition owner" : $0.gamertag ?? "Microsoft account" }
+                    Text(account.map { $0.isOffline ? "Offline account" : $0.ownsJava ? "Java Edition owner" : $0.gamertag ?? "Microsoft account" }
                          ?? (model.edition == .java ? "Needed for Java Edition" : "Optional for Bedrock"))
                         .font(look.font(15)).foregroundStyle(look.muted).lineLimit(1)
                 }
@@ -235,6 +235,11 @@ struct PlayPage: View {
                                          message: "Play downloads Minecraft \(profile.version) first: about \(LauncherFormat.bytes(HorizonResources.estimatedDownloadBytes)).",
                                          symbol: "arrow.down.circle.fill",
                                          buttonTitle: "Open Versions") { model.page = .library }
+                }
+                if profile.engine == .horizon, model.accounts.selected?.isOffline == true,
+                   profile.options["server"]?.isEmpty == false {
+                    LauncherGuidanceCard(title: "Offline account", message: AccountService.serversNeedMicrosoft,
+                                         symbol: "wifi.slash")
                 }
             }
         } else if profile == nil {

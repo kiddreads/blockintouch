@@ -174,8 +174,9 @@ struct OnboardingView: View {
     @ViewBuilder private var signIn: some View {
         if let account = model.accounts.selected {
             LauncherPortrait(name: account.name, skinURL: account.skinURL, size: look.s(80))
-            Text("You’re signed in.").font(look.font(30, .heavy))
-            LauncherNote(account.name + (account.ownsJava ? " owns Java Edition." : " doesn’t own Java Edition. Bedrock is unaffected."))
+            Text(account.isOffline ? "Playing offline." : "You’re signed in.").font(look.font(30, .heavy))
+            LauncherNote(account.name + (account.isOffline ? " is an offline account: singleplayer and LAN."
+                : account.ownsJava ? " owns Java Edition." : " doesn’t own Java Edition. Bedrock is unaffected."))
         } else {
             Text("Sign in to Microsoft.").font(look.font(30, .heavy))
             LauncherNote("Needed for Java Edition. Use the account that owns Minecraft.")

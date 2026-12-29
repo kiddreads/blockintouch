@@ -6,16 +6,64 @@ enum JSONStore {
         AppPaths.ensure(AppPaths.state).appendingPathComponent(name)
     }
 
+    /// Moves (or copies) a file this build can't fully read next to itself, never over an earlier one.
+    static func setAside(_ file: URL, copy: Bool = false) {
+        let manager = FileManager.default
+        var aside = file.appendingPathExtension("damaged")
+        var n = 2
+        while manager.fileExists(atPath: aside.path) {
+            if copy && manager.contentsEqual(atPath: file.path, andPath: aside.path) { return }
+            aside = file.appendingPathExtension("damaged\(n)")
+            n += 1
+        }
+        if copy {
+            try? manager.copyItem(at: file, to: aside)
+        } else {
+            try? manager.moveItem(at: file, to: aside)
+        }
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, fromJSON object: Any) throws -> T {
+        try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    /// A file with a "schemaVersion" (none means 0). `step` takes version n's JSON to n + 1, in memory:
+    /// the file changes only at the next write. Nil when missing; a file that can't be migrated or
+    /// decoded is set aside like a damaged one.
+    static func read<T>(_ name: String, schema: Int, step: (Int, Any) -> Any?,
+                        decode: ([String: Any]) throws -> T) -> T? {
+        let file = url(name)
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        do {
+            var json = try JSONSerialization.jsonObject(with: data)
+            var version = (json as? [String: Any])?["schemaVersion"] as? Int ?? 0
+            // A newer build wrote this: keep its copy, since saving would drop what we don't know.
+            if version > schema { setAside(file, copy: true) }
+            while version < schema, let next = step(version, json) {
+                json = next
+                version += 1
+            }
+            guard version >= schema, let object = json as? [String: Any] else {
+                throw BlockintouchError.message("\(name) can't be migrated.")
+            }
+            return try decode(object)
+        } catch {
+            setAside(file)
+            return nil
+        }
+    }
+
     /// Nil when the file is missing or unreadable. A damaged file is set aside, not overwritten.
     static func read<T: Decodable>(_ type: T.Type, from name: String) -> T? {
         let file = url(name)
         guard let data = try? Data(contentsOf: file) else { return nil }
         do {
-            return try JSONDecoder().decode(type, from: data)
+            let value = try JSONDecoder().decode(type, from: data)
+            // Entries left out would be gone after the next write.
+            if let partly = value as? PartlyDecoded, partly.dropped > 0 { setAside(file, copy: true) }
+            return value
         } catch {
-            let aside = file.appendingPathExtension("damaged")
-            try? FileManager.default.removeItem(at: aside)
-            try? FileManager.default.moveItem(at: file, to: aside)
+            setAside(file)
             return nil
         }
     }
@@ -28,9 +76,14 @@ enum JSONStore {
     }
 }
 
+protocol PartlyDecoded {
+    var dropped: Int { get }
+}
+
 /// Decodes an array, dropping the entries that no longer decode instead of losing all of them.
-struct LossyArray<Element: Decodable>: Decodable {
+struct LossyArray<Element: Decodable>: Decodable, PartlyDecoded {
     var elements: [Element]
+    var dropped = 0
 
     private struct Entry: Decodable {
         var value: Element?
@@ -41,7 +94,7 @@ struct LossyArray<Element: Decodable>: Decodable {
         var container = try decoder.unkeyedContainer()
         var found: [Element] = []
         while !container.isAtEnd {
-            if let value = try container.decode(Entry.self).value { found.append(value) }
+            if let value = try container.decode(Entry.self).value { found.append(value) } else { dropped += 1 }
         }
         elements = found
     }

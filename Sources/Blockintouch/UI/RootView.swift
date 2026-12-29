@@ -106,6 +106,7 @@ private struct LauncherPresentations: ViewModifier {
     @ViewBuilder private func sheetBody(_ sheet: LauncherSheet) -> some View {
         switch sheet {
         case .signIn: SignInSheet()
+        case .offlineAccount: OfflineAccountSheet()
         case .share(let url): LauncherShareSheet(items: [url]).ignoresSafeArea()
         case .notifications: NotificationsSheet()
         case .editor(let profile, let engine): ProfileEditorSheet(original: profile, engine: engine)
@@ -130,6 +131,7 @@ struct LauncherPageContent: View {
             case .accounts: AccountsPage()
             case .activity: ActivityPage()
             case .settings: SettingsPage()
+            case .storage: StoragePage()
             case .more: MorePage()
             }
         }
@@ -186,7 +188,7 @@ struct LauncherSidebar: View {
                     .padding(.top, look.s(8))
                     Spacer(minLength: look.s(24))
                     ForEach(LauncherPage.launcherPages) { page in
-                        item(selected: model.page == page, label: page.title) { model.page = page } content: {
+                        item(selected: model.page == page || (page == .settings && model.page == .storage), label: page.title) { model.page = page } content: {
                             Image(systemName: page.symbol).font(look.font(20, .semibold))
                                 .frame(width: look.s(40), height: look.s(40))
                             Text(page.title.uppercased()).font(look.font(16, .heavy))
@@ -213,7 +215,7 @@ struct LauncherSidebar: View {
                                  size: look.s(46))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.accounts.selected?.name ?? "Sign in").font(look.font(17, .bold)).lineLimit(1)
-                    Text(model.accounts.selected == nil ? "Microsoft account" : model.accounts.selected?.gamertag ?? "Microsoft account")
+                    Text(model.accounts.selected?.isOffline == true ? "Offline account" : model.accounts.selected?.gamertag ?? "Microsoft account")
                         .font(look.font(14)).foregroundStyle(look.muted).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -324,8 +326,8 @@ struct LauncherCompactHeader: View {
             if model.page.isGameTab {
                 LauncherEditionSwitcher()
             } else {
-                if model.page == .settings || model.page == .activity {
-                    Button { model.page = .more } label: { ChunkyIcon(symbol: "chevron.left") }
+                if [.settings, .activity, .storage].contains(model.page) {
+                    Button { model.page = model.page == .storage ? .settings : .more } label: { ChunkyIcon(symbol: "chevron.left") }
                         .buttonStyle(ChunkyTileStyle()).accessibilityLabel("Back")
                 }
                 Text(model.page.title).font(look.font(24, .heavy)).lineLimit(1)
@@ -358,7 +360,7 @@ private let compactPages: [LauncherPage] = [.play, .installations, .content, .ac
 
 /// The "More" entry stays lit on the pages it leads to.
 private func isLit(_ item: LauncherPage, on page: LauncherPage) -> Bool {
-    item == page || (item == .more && [.library, .builds, .horizon, .activity, .settings].contains(page))
+    item == page || (item == .more && [.library, .builds, .horizon, .activity, .settings, .storage].contains(page))
 }
 
 private struct LauncherNavItem: View {

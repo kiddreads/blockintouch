@@ -256,7 +256,7 @@ final class HorizonPreparer: @unchecked Sendable {
                 throw BlockintouchError.message("Pick the \(factsName) file.")
             }
             let target = importedFacts
-            _ = AppPaths.ensure(target.deletingLastPathComponent())
+            Files.excludeFromBackup(AppPaths.ensure(target.deletingLastPathComponent()))
             try? FileManager.default.removeItem(at: target)
             try FileManager.default.copyItem(at: source, to: target)
         }

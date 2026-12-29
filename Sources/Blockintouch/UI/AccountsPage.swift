@@ -1,4 +1,4 @@
-// Accounts and the Microsoft device-code sign-in.
+// Accounts, the Microsoft device-code sign-in and offline accounts.
 
 import SwiftUI
 import UIKit
@@ -8,9 +8,11 @@ struct AccountsPage: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        LauncherPageShell(title: "Your accounts", subtitle: "Microsoft sign-in · your Java profile and Xbox gamertag") {
+        LauncherPageShell(title: "Your accounts", subtitle: "Microsoft sign-in · your Java profile and Xbox gamertag · offline names") {
             Button { model.signIn() } label: { Label("ADD MICROSOFT ACCOUNT", systemImage: "plus.circle.fill") }
                 .buttonStyle(.chunky(.primary, height: 64))
+            Button { model.sheet = .offlineAccount } label: { Label("ADD OFFLINE ACCOUNT", systemImage: "wifi.slash") }
+                .buttonStyle(.chunky(.secondary, height: 64))
         } content: {
             LauncherColumns {
                 if let error = model.accounts.lastError, !error.isEmpty {
@@ -32,6 +34,7 @@ struct AccountsPage: View {
                 LauncherPanel(title: "GOOD TO KNOW") {
                     LauncherNote("Sign-in happens on Microsoft’s site with a code. Blockintouch never sees your password.")
                     LauncherNote("Only the sign-in token is kept, in this device’s Keychain.")
+                    LauncherNote("An offline account is just a name, for singleplayer and LAN. It needs a Microsoft account that owns Java Edition on this device.")
                     LauncherNote("Minecraft for iOS (Bedrock) signs in inside the game itself.")
                 }
             }
@@ -45,7 +48,11 @@ struct AccountsPage: View {
                 LauncherPortrait(name: account?.name ?? "?", skinURL: account?.skinURL, size: look.s(72))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(account?.name ?? "Not signed in").font(look.font(22, .heavy)).lineLimit(1)
-                    Text(account?.gamertag ?? "No gamertag").font(look.font(15)).foregroundStyle(look.muted).lineLimit(1)
+                    if account?.isOffline == true {
+                        LauncherBadge(text: "Offline", symbol: "wifi.slash", tint: LauncherLook.sand)
+                    } else {
+                        Text(account?.gamertag ?? "No gamertag").font(look.font(15)).foregroundStyle(look.muted).lineLimit(1)
+                    }
                 }
             }
         }
@@ -58,12 +65,15 @@ struct AccountsPage: View {
                 LauncherPortrait(name: account.name, skinURL: account.skinURL, size: look.s(64))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(account.name).font(look.font(22, .heavy)).lineLimit(1)
-                    Text(account.gamertag.map { "Xbox: " + $0 } ?? "No Xbox gamertag")
+                    Text(account.isOffline ? "Singleplayer and LAN" : account.gamertag.map { "Xbox: " + $0 } ?? "No Xbox gamertag")
                         .font(look.font(15)).foregroundStyle(look.muted).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
-            if account.ownsJava {
+            if account.isOffline {
+                LauncherBadge(text: "Offline", symbol: "wifi.slash", tint: LauncherLook.sand)
+                if !model.accounts.hasJavaOwner { LauncherNote(AccountService.offlineNeedsOwner) }
+            } else if account.ownsJava {
                 LauncherBadge(text: "Owns Java Edition", symbol: "checkmark.seal.fill")
             } else {
                 LauncherBadge(text: "No Java Edition", symbol: "xmark.seal.fill", tint: LauncherLook.sand)
@@ -81,6 +91,43 @@ struct AccountsPage: View {
                     .accessibilityLabel("Remove " + account.name)
             }
         }
+    }
+}
+
+/// A username is all an offline account is.
+struct OfflineAccountSheet: View {
+    @EnvironmentObject private var model: LauncherModel
+    @Environment(\.look) private var look
+    @State private var name = ""
+    @State private var error: String?
+
+    var body: some View {
+        LauncherSheetScaffold(title: "Add offline account", subtitle: "Singleplayer and LAN",
+                              close: { model.sheet = nil }) {
+            LauncherPanel(title: "USERNAME") {
+                ChunkyField(placeholder: "3–16 letters, numbers or _", text: $name, onSubmit: add)
+                    .textInputAutocapitalization(.never)
+                if let error {
+                    Text(error).font(look.font(15, .semibold)).foregroundStyle(LauncherLook.sand)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                LauncherNote(AccountService.serversNeedMicrosoft)
+                if !model.accounts.hasJavaOwner { LauncherNote(AccountService.offlineNeedsOwner) }
+            }
+        } footer: {
+            HStack(spacing: look.s(12)) {
+                Button("CANCEL") { model.sheet = nil }.buttonStyle(.chunky(.secondary, fill: true, height: 64))
+                Button("ADD") { add() }
+                    .buttonStyle(.chunky(.primary, fill: true, height: 64))
+                    .disabled(name.isEmpty || !model.accounts.hasJavaOwner)
+            }
+        }
+        .onChange(of: name) { _, _ in error = nil }
+    }
+
+    private func add() {
+        error = model.accounts.addOffline(name: name)
+        if error == nil { model.sheet = nil }
     }
 }
 

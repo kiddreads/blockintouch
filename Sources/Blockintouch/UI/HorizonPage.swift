@@ -49,7 +49,7 @@ struct HorizonPage: View {
     }
 
     private var steps: some View {
-        let owns = model.accounts.selected?.ownsJava == true
+        let owns = model.accounts.selected.map { model.accounts.canPlayJava($0) } ?? false
         let downloaded = !model.horizon.installedVersions.isEmpty
         return LauncherPanel(title: "SET UP IN THREE STEPS") {
             LauncherStep(number: 1, title: "Sign in to Java Edition",

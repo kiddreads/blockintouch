@@ -15,13 +15,13 @@ final class AmethystEngine: GameEngine {
 
     func readiness(for profile: GameProfile) -> EngineReadiness {
         installed ? .ready : .needsSetup(
-            "Classic Java needs a Java runtime and JIT, which Blockintouch doesn't include yet. "
+            "Classic Java needs a Java runtime and JIT, which Blockintouch doesn't include. "
             + "Install Amethyst (with SideStore) to play this profile.")
     }
 
     func launch(_ profile: GameProfile, session: GameSession?, progress: @escaping (TaskProgress) -> Void) async throws {
         guard installed, let url = URL(string: "amethyst://") else {
-            throw BlockintouchError.message("Install Amethyst to play Classic Java. Blockintouch can't run Java by itself yet.")
+            throw BlockintouchError.message("Install Amethyst to play Classic Java. Blockintouch can't run it by itself.")
         }
         progress(TaskProgress(title: "Opening Amethyst", detail: "Choose \(profile.version) there and press Play"))
         #if canImport(UIKit)

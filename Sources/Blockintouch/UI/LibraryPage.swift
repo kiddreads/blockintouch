@@ -204,7 +204,8 @@ private struct BedrockVersions: View {
     private func card(_ build: BedrockBuild) -> some View {
         let profiles = model.profiles(for: .bedrock)
         return LauncherPanel(title: build.isPreview ? "PREVIEW" : "RELEASE",
-                             badge: build.liveContainerBundleName?.isEmpty == false ? "IN LIVECONTAINER" : nil) {
+                             badge: !BedrockRuntime.shared.runsInApp && build.liveContainerBundleName?.isEmpty == false
+                                 ? "IN LIVECONTAINER" : nil) {
             Text("Minecraft " + build.version).font(look.font(24, .heavy))
             Text("Build \(build.build) · \(LauncherFormat.bytes(build.bytes))" + (build.isEncrypted ? " · encrypted, won’t run" : ""))
                 .font(look.font(15)).foregroundStyle(look.muted)

@@ -144,8 +144,8 @@ struct HorizonTouchPanel: View {
             ChunkyStepper(title: "Look speed", value: percent(\.sensitivity), range: 10...300, step: 10, unit: "%")
             ChunkyStepper(title: "Button opacity", value: percent(\.opacity), range: 10...100, step: 5, unit: "%")
             LauncherDivider()
-            ChunkyToggle(title: "Blockintouch overlay (beta)",
-                         detail: "Custom button styles drawn by Blockintouch. Coming later: for now Horizon’s own controls are used.",
+            ChunkyToggle(title: "Blockintouch overlay",
+                         detail: "Custom button styles aren’t available. Horizon’s own controls are used.",
                          isOn: .constant(false))
                 .disabled(true)
                 .opacity(0.5)

@@ -14,7 +14,8 @@ struct BuildsPage: View {
     var body: some View {
         let builds = model.bedrock.builds.sorted { $0.imported > $1.imported }
         LauncherPageShell(title: "Bedrock Builds",
-                          subtitle: "\(builds.count) imported · your own Minecraft for iOS, played right here",
+                          subtitle: "\(builds.count) imported · your own Minecraft for iOS, "
+                              + (runtime.runsInApp ? "played right here" : "played through LiveContainer"),
                           artwork: LauncherArt.iosKeyArt) {
             Button { model.requestImport(.ipa) } label: { Label("IMPORT IPA", systemImage: "square.and.arrow.down.fill") }
                 .buttonStyle(.chunky(.primary, height: 64))

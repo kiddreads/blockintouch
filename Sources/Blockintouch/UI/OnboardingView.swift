@@ -167,7 +167,9 @@ struct OnboardingView: View {
         LauncherAssetImage(file: LauncherArt.grassBlock).frame(width: look.s(96), height: look.s(96))
         Text("Welcome to Blockintouch.").font(look.font(30, .heavy))
         LauncherNote("One big, friendly launcher for Minecraft on your iPad and iPhone. You bring your own copy; we handle the rest.")
-        Label("Bedrock: your Minecraft for iOS, played right in Blockintouch", systemImage: "shippingbox.fill").font(look.font(17, .semibold))
+        Label(BedrockRuntime.shared.runsInApp ? "Bedrock: your Minecraft for iOS, played right in Blockintouch"
+                                              : "Bedrock: your Minecraft for iOS, played through LiveContainer",
+              systemImage: "shippingbox.fill").font(look.font(17, .semibold))
         Label("Java: native with Horizon, or classic on the JVM", systemImage: "bolt.fill").font(look.font(17, .semibold))
     }
 
@@ -215,8 +217,13 @@ struct OnboardingView: View {
         Text("Let’s make some worlds.").font(look.font(30, .heavy))
         if model.edition == .bedrock {
             LauncherStep(number: 1, title: "Import your Minecraft IPA", detail: "A decrypted copy you own.")
-            LauncherStep(number: 2, title: "Get your certificate", detail: "From SideStore, in Bedrock Builds. It signs Minecraft for this iPad.")
-            LauncherStep(number: 3, title: "Press Play", detail: "Minecraft opens inside Blockintouch. Hold three fingers down to come back.")
+            if BedrockRuntime.shared.runsInApp {
+                LauncherStep(number: 2, title: "Get your certificate", detail: "From SideStore, in Bedrock Builds. It signs Minecraft for this iPad.")
+                LauncherStep(number: 3, title: "Press Play", detail: "Minecraft opens inside Blockintouch. Hold three fingers down to come back.")
+            } else {
+                LauncherStep(number: 2, title: "Install it in LiveContainer", detail: "Share it from Bedrock Builds, then confirm its name.")
+                LauncherStep(number: 3, title: "Press Play", detail: "Minecraft opens in LiveContainer.")
+            }
         } else {
             LauncherStep(number: 1, title: "Download in Versions",
                          detail: "Minecraft \(HorizonResources.minecraftVersion), downloaded right on this device.")

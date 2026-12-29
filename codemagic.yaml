@@ -99,6 +99,11 @@ workflows:
           mkdir -p "$APP/Frameworks"
           rm -f "$APP/Frameworks/libhorizon_ios.dylib"
           if [ -f out/libhorizon_ios.dylib ]; then cp out/libhorizon_ios.dylib "$APP/Frameworks/"; else echo "Horizon engine missing"; fi
+          # Ad-hoc sign with the entitlements (extra memory, extended addressing) so the store that
+          # installs Blockintouch asks for them; Minecraft for iOS runs in this process and needs them.
+          find "$APP/Frameworks" -name "*.dylib" -exec codesign --force --sign - --timestamp=none {} \;
+          codesign --force --sign - --timestamp=none --entitlements Sources/Blockintouch/App/Blockintouch.entitlements "$APP"
+          codesign -d --entitlements - "$APP" 2>/dev/null | grep -E "increased-memory|extended-virtual" || { echo "entitlements missing"; exit 1; }
           rm -rf dist && mkdir -p dist/Payload
           cp -R "$APP" dist/Payload/
           (cd dist && zip -qry Blockintouch.ipa Payload && rm -rf Payload)

@@ -1,0 +1,108 @@
+# Codemagic: the same unsigned Blockintouch.ipa as .github/workflows/build.yml, as a build artifact.
+# SideStore / LiveContainer sign it on the iPad. Rust runs only when the Horizon commit or the
+# horizon-patch/ folder changes: otherwise the cached dylib is used and only the app is built.
+workflows:
+  ipa:
+    name: Blockintouch.ipa
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      xcode: latest
+      vars:
+        # Keep these in step with .github/workflows/build.yml.
+        HORIZON_REPO: horizon-rust/horizon
+        HORIZON_COMMIT: ec103f73863e7c82b0de8d8499a990bf75b0d7a1
+        HORIZON_PROFILE: fast
+        HORIZON_PATCH_DIR: horizon-patch
+        XCODEGEN_VERSION: "2.49.1"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+      cancel_previous_builds: true
+    cache:
+      cache_paths:
+        - $HOME/.cargo/registry
+        - $HOME/.cargo/git
+        - $HOME/blockintouch-cache
+    scripts:
+      - name: Engine key
+        script: |
+          # Outside the clone, so they survive between builds through the cache.
+          ENGINE_CACHE="$HOME/blockintouch-cache/engine"
+          echo "ENGINE_CACHE=$ENGINE_CACHE" >> "$CM_ENV"
+          echo "HORIZON_TARGET=$HOME/blockintouch-cache/horizon-target" >> "$CM_ENV"
+          echo "DERIVED=$HOME/blockintouch-cache/build" >> "$CM_ENV"
+          suffix=""
+          if [ -d "$HORIZON_PATCH_DIR" ]; then
+            suffix="-p$(find "$HORIZON_PATCH_DIR" -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-12)"
+          fi
+          KEY="horizon-ios-${HORIZON_COMMIT}-${HORIZON_PROFILE}-v1${suffix}"
+          echo "ENGINE_KEY=$KEY" >> "$CM_ENV"
+          echo "Engine key: $KEY"
+          # Keep only this key's dylib, so the cache never grows with old engines.
+          mkdir -p "$ENGINE_CACHE"
+          find "$ENGINE_CACHE" -mindepth 1 -maxdepth 1 ! -name "$KEY" -exec rm -rf {} +
+      - name: Horizon engine (only when the key changed)
+        script: |
+          mkdir -p out
+          if [ -f "$ENGINE_CACHE/$ENGINE_KEY/libhorizon_ios.dylib" ]; then
+            echo "Cached engine matches: skipping Rust."
+            cp "$ENGINE_CACHE/$ENGINE_KEY/libhorizon_ios.dylib" out/
+            exit 0
+          fi
+          git init horizon && cd horizon
+          git remote add origin "https://github.com/${HORIZON_REPO}.git"
+          git fetch --depth 1 origin "$HORIZON_COMMIT"
+          git checkout --quiet FETCH_HEAD
+          if [ -d "../$HORIZON_PATCH_DIR" ]; then
+            for p in $(find "../$HORIZON_PATCH_DIR" -name '*.patch' | LC_ALL=C sort); do git apply "$p"; done
+          fi
+          command -v rustup >/dev/null || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; }
+          . "$HOME/.cargo/env"
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios
+          rustup default stable
+          export CARGO_TARGET_DIR="$HORIZON_TARGET"
+          cargo build --locked --profile "$HORIZON_PROFILE" -p horizon-ios --target aarch64-apple-ios \
+            || cargo build --profile "$HORIZON_PROFILE" -p horizon-ios --target aarch64-apple-ios
+          cp "$HORIZON_TARGET/aarch64-apple-ios/$HORIZON_PROFILE/libhorizon_ios.dylib" ../out/
+          install_name_tool -id @rpath/libhorizon_ios.dylib ../out/libhorizon_ios.dylib
+          mkdir -p "$ENGINE_CACHE/$ENGINE_KEY"
+          cp ../out/libhorizon_ios.dylib "$ENGINE_CACHE/$ENGINE_KEY/"
+          # The dylib is cached now; drop the multi-GB target dir so app-only builds restore a small cache.
+          # (Kept when the build fails, so a retry resumes.)
+          rm -rf "$HORIZON_TARGET"
+      - name: XcodeGen
+        script: |
+          DIST="$HOME/blockintouch-cache/xcodegen-$XCODEGEN_VERSION"
+          if [ ! -x "$DIST/xcodegen/bin/xcodegen" ]; then
+            rm -rf "$HOME"/blockintouch-cache/xcodegen-*
+            curl -fsSL --retry 3 -o /tmp/xcodegen.zip \
+              "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+            unzip -qo /tmp/xcodegen.zip -d "$DIST" && rm -f /tmp/xcodegen.zip
+          fi
+          "$DIST/xcodegen/bin/xcodegen" generate
+      - name: Build app
+        script: |
+          xcodebuild -project Blockintouch.xcodeproj -scheme Blockintouch -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$DERIVED" -clonedSourcePackagesDirPath "$DERIVED/SourcePackages" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > xcodebuild.log 2>&1 \
+            || { grep -E "error:" xcodebuild.log; tail -100 xcodebuild.log; exit 1; }
+          test -d "$DERIVED/Build/Products/Release-iphoneos/Blockintouch.app"
+      - name: Package IPA
+        script: |
+          APP="$DERIVED/Build/Products/Release-iphoneos/Blockintouch.app"
+          mkdir -p "$APP/Frameworks"
+          rm -f "$APP/Frameworks/libhorizon_ios.dylib"
+          if [ -f out/libhorizon_ios.dylib ]; then cp out/libhorizon_ios.dylib "$APP/Frameworks/"; else echo "Horizon engine missing"; fi
+          rm -rf dist && mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          (cd dist && zip -qry Blockintouch.ipa Payload && rm -rf Payload)
+          ls -la dist
+    artifacts:
+      - dist/Blockintouch.ipa
+      - xcodebuild.log

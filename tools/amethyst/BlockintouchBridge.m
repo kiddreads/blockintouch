@@ -60,12 +60,34 @@ static UIWindow *keyWindow(void) {
 static void registerBundledRuntimes(void) {
     NSString *dir = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"java_runtimes"];
     NSMutableDictionary *homes = [getPrefObject(@"java.java_homes") mutableCopy] ?: [NSMutableDictionary new];
+    NSMutableArray<NSNumber *> *bundled = [NSMutableArray new];
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
         if (![name hasPrefix:@"java-"] || ![name hasSuffix:@"-openjdk"]) continue;
         NSString *major = [[name stringByReplacingOccurrencesOfString:@"java-" withString:@""]
             stringByReplacingOccurrencesOfString:@"-openjdk" withString:@""];
-        if (major.intValue > 0 && homes[major] == nil) homes[major] = @"internal";
+        if (major.intValue > 0) [bundled addObject:@(major.intValue)];
     }
+    [bundled sortUsingSelector:@selector(compare:)];
+    // "internal" entries this build doesn't carry go; the bundled ones come in.
+    for (NSString *key in homes.allKeys) {
+        if (key.intValue > 0 && [homes[key] isEqual:@"internal"] && ![bundled containsObject:@(key.intValue)]) {
+            [homes removeObjectForKey:key];
+        }
+    }
+    for (NSNumber *major in bundled) homes[major.stringValue] = @"internal";
+    // Defaults per game era ("1_16_5_older": 8, "1_17_newer": 17...) that point at a missing
+    // runtime move to the nearest newer one this build has, else the newest.
+    NSMutableDictionary *defaults = [homes[@"0"] mutableCopy] ?: [NSMutableDictionary new];
+    for (NSString *tag in defaults.allKeys) {
+        NSString *wanted = defaults[tag];
+        if (homes[wanted] != nil || bundled.count == 0) continue;
+        NSNumber *pick = bundled.lastObject;
+        for (NSNumber *major in bundled) {
+            if (major.intValue >= wanted.intValue) { pick = major; break; }
+        }
+        defaults[tag] = pick.stringValue;
+    }
+    homes[@"0"] = defaults;
     setPrefObject(@"java.java_homes", homes);
 }
 

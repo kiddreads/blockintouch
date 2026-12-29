@@ -40,6 +40,11 @@ targets:
         GCSupportsControllerUserInteraction: true
         CADisableMinimumFrameDurationOnPhone: true
         UIStatusBarHidden: true
+        # Java (Web): the game's page is served on the iPad itself, and connects to the servers the player adds.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsInWebContent: true
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: Blockintouch connects to Minecraft servers on your network when you add one.
         UILaunchScreen: {}
         UIDeviceFamily: [1, 2]
         UISupportedInterfaceOrientations~ipad:

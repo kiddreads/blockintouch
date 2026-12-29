@@ -588,6 +588,7 @@ extension GameProfile {
         let loaderName = loader.map { " · " + $0.capitalized } ?? ""
         switch engine {
         case .bedrockIPA: return version.isEmpty ? "No build chosen" : "Build " + version
+        case .web: return WebBuild.versionText(id: version)
         case .horizon, .amethyst: return (version.isEmpty ? "No version chosen" : "Minecraft " + version) + loaderName
         }
     }

@@ -18,6 +18,8 @@ enum EngineKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case horizon
     /// The classic JVM path in the spirit of Amethyst (PojavLauncher lineage). Engine #2 for Java; needs JIT.
     case amethyst
+    /// Minecraft Java as a browser build (Eaglercraft) the player imports, run by WebKit. No JIT.
+    case web
 
     var id: String { rawValue }
     var edition: GameEdition { self == .bedrockIPA ? .bedrock : .java }
@@ -26,6 +28,7 @@ enum EngineKind: String, Codable, CaseIterable, Identifiable, Sendable {
         case .bedrockIPA: "Minecraft for iOS"
         case .horizon: "Horizon (native)"
         case .amethyst: "Classic Java (JVM)"
+        case .web: "Java (Web)"
         }
     }
 }

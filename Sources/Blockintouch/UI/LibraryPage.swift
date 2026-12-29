@@ -32,6 +32,7 @@ struct LibraryPage: View {
             if java {
                 LauncherColumns {
                     HorizonVersionPanel()
+                    WebBuildsPanel()
                     ClassicVersionsPanel()
                 } aside: {
                     advanced

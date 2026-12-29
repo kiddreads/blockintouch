@@ -89,6 +89,7 @@ struct PlayPage: View {
         case .horizon: "Horizon: rebuilt natively in Rust, on Metal."
         case .amethyst: EmbeddedJava.active ? "Classic Java, played right here. It needs JIT."
                                             : "Classic Java runs in Amethyst. It needs JIT."
+        case .web: "Your own Java browser build, inside Blockintouch. No JIT."
         }
     }
 
@@ -190,7 +191,7 @@ struct PlayPage: View {
 
     private var accountChip: some View {
         let account = model.accounts.selected
-        let own = model.selectedProfile.flatMap { $0.engine == .horizon ? model.accounts.account(for: $0) : nil }
+        let own = model.selectedProfile.flatMap { $0.engine == .horizon || $0.engine == .web ? model.accounts.account(for: $0) : nil }
             .flatMap { $0.id == account?.id ? nil : $0 }
         return Button { model.page = .accounts } label: {
             HStack(spacing: look.s(12)) {
@@ -268,6 +269,7 @@ struct PlayPage: View {
             !model.needsJavaAccount(profile) ? "Open Versions"
                 : model.accounts.account(for: profile) == nil ? "Sign in with Microsoft" : "Choose an account"
         case .amethyst: "How to set up Classic Java"
+        case .web: model.webBuilds.builds.isEmpty ? "Import a web client" : "Choose a web client"
         }
     }
 
@@ -332,6 +334,12 @@ struct PlayPage: View {
             Text(profile.engine.title).font(look.font(22, .heavy))
             EngineBadges(engine: profile.engine)
             LauncherNote(profile.engine.launcherBlurb)
+            if profile.engine == .web {
+                Button { model.sheet = .webSettings(profile) } label: {
+                    Label("Java (Web) settings", systemImage: "slider.horizontal.3")
+                }
+                .buttonStyle(.chunky(.secondary, fill: true))
+            }
         }
     }
 }
@@ -346,6 +354,7 @@ extension EngineKind {
         case .amethyst: EmbeddedJava.active
             ? "The original Java game on a JVM, run right here by Blockintouch's built-in Java. Needs JIT."
             : "The original Java game on a JVM. Play opens the Amethyst app, which needs JIT; you choose the version there."
+        case .web: "Minecraft Java as a browser game: bring your own Eaglercraft file. No JIT needed."
         }
     }
 }
@@ -372,6 +381,9 @@ struct EngineBadges: View {
                 } else {
                     LauncherBadge(text: "Opens Amethyst", symbol: "arrow.up.forward.app.fill")
                 }
+            case .web:
+                LauncherBadge(text: "Your own file", symbol: "doc.fill")
+                LauncherBadge(text: "No JIT", symbol: "globe")
             }
         }
     }

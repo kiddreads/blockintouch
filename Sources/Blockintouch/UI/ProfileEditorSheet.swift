@@ -51,6 +51,20 @@ struct ProfileEditorSheet: View {
                     }
                 }
             }
+            if engine == .web {
+                accountPanel
+                LauncherPanel(title: "SERVERS, VIDEO AND CONTROLS") {
+                    if let original, original.engine == .web {
+                        Button { save(then: .webSettings(original)) } label: {
+                            Label("Java (Web) settings", systemImage: "slider.horizontal.3")
+                        }
+                        .buttonStyle(.chunky(.secondary, fill: true))
+                        .disabled(version.isEmpty)
+                    } else {
+                        LauncherNote("Create the installation, then open its Java (Web) settings from the Play page.")
+                    }
+                }
+            }
             if engine == .horizon {
                 accountPanel
                 LauncherPanel(title: "JOIN A SERVER ON START (OPTIONAL)") {
@@ -82,7 +96,7 @@ struct ProfileEditorSheet: View {
         } footer: {
             HStack(spacing: look.s(12)) {
                 Button("CANCEL") { model.sheet = nil }.buttonStyle(.chunky(.secondary, fill: true, height: 64))
-                Button(original == nil ? "CREATE" : "SAVE") { save() }
+                Button(original == nil ? "CREATE" : "SAVE") { save(then: nil) }
                     .buttonStyle(.chunky(.primary, fill: true, height: 64))
                     // a Bedrock installation may be made before its IPA is imported
                     .disabled(engine != .bedrockIPA && version.isEmpty)
@@ -139,7 +153,7 @@ struct ProfileEditorSheet: View {
 
     /// An existing installation keeps its edition, and with it its files.
     private var engineChoices: [EngineKind] {
-        guard let original else { return [.bedrockIPA, .horizon, .amethyst] }
+        guard let original else { return [.bedrockIPA, .horizon, .web, .amethyst] }
         return EngineKind.allCases.filter { $0.edition == original.edition }
     }
 
@@ -148,6 +162,7 @@ struct ProfileEditorSheet: View {
         case .bedrockIPA: "Minecraft"
         case .horizon: "Horizon"
         case .amethyst: "Classic Java" + (version.isEmpty ? "" : " " + version)
+        case .web: "Java (Web)"
         }
     }
 
@@ -220,6 +235,21 @@ struct ProfileEditorSheet: View {
                 LauncherNote(EmbeddedJava.active
                     ? "Play downloads this version from Mojang and runs it inside Blockintouch."
                     : "Blockintouch opens Amethyst. Choose the same version there; Amethyst downloads the game.")
+            case .web:
+                if model.webBuilds.builds.isEmpty {
+                    LauncherNote("No web clients yet. Import your own Eaglercraft file first.")
+                    Button("Import in Versions") {
+                        model.sheet = nil
+                        model.edition = .java
+                        model.page = .library
+                    }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+                } else {
+                    ForEach(model.webBuilds.builds) { build in
+                        versionRow(build.id, title: build.name,
+                                   detail: build.versionText + (build.isWasm ? " · WebAssembly" : ""))
+                    }
+                }
             }
         }
     }
@@ -262,10 +292,12 @@ struct ProfileEditorSheet: View {
             version = model.horizon.installedVersions.last ?? HorizonResources.minecraftVersion
         case .amethyst:
             version = model.catalog.versions.first { $0.type == "release" }?.id ?? ""
+        case .web:
+            version = model.webBuilds.builds.last?.id ?? ""
         }
     }
 
-    private func save() {
+    private func save(then next: LauncherSheet? = nil) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback = defaultName
         // a fresh copy of the stored profile, so playtime recorded meanwhile is kept
@@ -278,10 +310,14 @@ struct ProfileEditorSheet: View {
         profile.icon = icon
         let address = server.trimmingCharacters(in: .whitespacesAndNewlines)
         profile.options["server"] = engine == .horizon && !address.isEmpty ? address : nil
-        profile.options[AccountService.profileOption] = engine == .horizon && ownAccount
+        profile.options[AccountService.profileOption] = (engine == .horizon || engine == .web) && ownAccount
             && model.accounts.accounts.contains { $0.id == accountID } ? accountID : nil
         model.save(profile, isNew: original == nil)
-        model.sheet = nil
+        if case .webSettings = next {
+            model.sheet = .webSettings(profile)
+        } else {
+            model.sheet = nil
+        }
     }
 }
 

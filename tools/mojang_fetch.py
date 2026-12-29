@@ -6,7 +6,7 @@ JVM preparation (the facts archive):
   <server>                                    (the server jar)
 
 Every file is checked against the SHA-1 Mojang publishes. Usage:
-  mojang_fetch.py VERSION DIR SERVER_JAR [--os linux|osx|windows]
+  mojang_fetch.py VERSION DIR SERVER_JAR [--os linux|osx|windows] [--version-sha1 SHA1]
 """
 import concurrent.futures, hashlib, json, os, sys, urllib.request
 
@@ -56,12 +56,21 @@ def allowed(rules, os_name):
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    os_name = sys.argv[sys.argv.index("--os") + 1] if "--os" in sys.argv else "linux"
-    if "--os" in sys.argv:
-        args.remove(os_name)
+    def option(name, default=None):
+        if name not in sys.argv:
+            return default
+        value = sys.argv[sys.argv.index(name) + 1]
+        args.remove(value)
+        return value
+    os_name = option("--os", "linux")
+    pinned = option("--version-sha1")
     version, root, server_jar = args
     manifest = json.load(urllib.request.urlopen(MANIFEST, timeout=60))
     entry = next(v for v in manifest["versions"] if v["id"] == version)
+    if pinned and pinned != entry["sha1"]:
+        # Mojang republished the version JSON; the pinned one stays at its package URL.
+        print(f"using the pinned version JSON {pinned} (manifest lists {entry['sha1']})")
+        entry = {"url": f"https://piston-meta.mojang.com/v1/packages/{pinned}/{version}.json", "sha1": pinned}
     vdir = os.path.join(root, "versions", version)
     vjson = fetch(entry["url"], os.path.join(vdir, f"{version}.json"), entry["sha1"])
     meta = json.load(open(vjson))

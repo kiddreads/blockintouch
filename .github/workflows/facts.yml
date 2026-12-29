@@ -73,7 +73,8 @@ jobs:
         run: cargo build --release -p horizon-prepare --bin horizon-prepare
       - name: Download ${{ env.MINECRAFT }} from Mojang
         if: steps.have.outputs.have != 'true'
-        run: python3 tools/mojang_fetch.py "$MINECRAFT" "$RUNNER_TEMP/mc" "$RUNNER_TEMP/server.jar" --os linux
+        run: python3 tools/mojang_fetch.py "$MINECRAFT" "$RUNNER_TEMP/mc" "$RUNNER_TEMP/server.jar" --os linux \
+            --version-sha1 "$(python3 -c 'import json;print(json.load(open("horizon/research-lock.json"))["minecraft"]["manifest_sha1"])')"
       - name: Prepare (JVM)
         if: steps.have.outputs.have != 'true'
         run: |

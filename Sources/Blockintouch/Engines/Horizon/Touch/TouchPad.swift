@@ -30,16 +30,22 @@ struct TouchPad {
     private var nudgeUntil = 0.0
 
     mutating func press(_ bit: Int) {
-        channels[bit, default: Channel()].holders += 1
-        channels[bit, default: Channel()].queued = min(channels[bit, default: Channel()].queued + 1, 3)
+        var channel = channels[bit] ?? Channel()
+        channel.holders += 1
+        channel.queued = min(channel.queued + 1, 3)
+        channels[bit] = channel
     }
 
     mutating func release(_ bit: Int) {
-        channels[bit]?.holders = max((channels[bit]?.holders ?? 1) - 1, 0)
+        guard var channel = channels[bit] else { return }
+        channel.holders = max(channel.holders - 1, 0)
+        channels[bit] = channel
     }
 
     mutating func pulse(_ bit: Int) {
-        channels[bit, default: Channel()].queued = min(channels[bit, default: Channel()].queued + 1, 4)
+        var channel = channels[bit] ?? Channel()
+        channel.queued = min(channel.queued + 1, 4)
+        channels[bit] = channel
     }
 
     /// Presses one after another (hotbar stepping).

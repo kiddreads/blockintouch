@@ -123,22 +123,26 @@ struct HorizonPage: View {
 }
 
 /// Horizon's built-in touch controls, set up from a Blockintouch layout (written as touch-controls.json
-/// when the game starts). Fine-tune in the game with Horizon's own touch editor.
+/// when the game starts). Horizon on iOS has no in-game touch editor: the layout is chosen here.
 struct HorizonTouchPanel: View {
     @ObservedObject private var store = TouchStore.shared
     @Environment(\.look) private var look
 
     var body: some View {
+        let chosen = store.layout(store.settings.defaultLayout)
         LauncherPanel(title: "TOUCH CONTROLS") {
             Text("Layout").font(look.font(19, .bold))
             LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(110)), spacing: look.s(8))], spacing: look.s(8)) {
                 ForEach(store.layouts) { layout in
-                    ChunkyChoice(title: layout.name, selected: store.settings.defaultLayout == layout.id) {
-                        store.settings.defaultLayout = layout.id
+                    ChunkyChoice(title: layout.name, selected: chosen.id == layout.id) {
+                        store.choose(layout.id)
                     }
                 }
             }
-            LauncherNote("Horizon draws these controls. Change one in the game with Horizon’s touch settings; picking a layout here starts it over.")
+            Text(chosen.name + " · " + chosen.effectiveScheme.title).font(look.font(17, .bold))
+            LauncherNote(chosen.detail)
+            LauncherNote("In every layout: tap the world to use or place, hold a finger still on it to mine, drag to look. Both act where the crosshair points.")
+            LauncherNote("Switching: the layout picked here is used the next time you press Play. To switch while playing, close Blockintouch from the app switcher, open it again, pick a layout here and press Play.")
             LauncherDivider()
             ChunkyToggle(title: "Left-handed", detail: "Mirror every control.", isOn: $store.settings.leftHanded)
             LauncherDivider()

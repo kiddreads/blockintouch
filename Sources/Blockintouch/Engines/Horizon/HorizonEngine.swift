@@ -133,6 +133,7 @@ final class HorizonEngine: GameEngine {
         let saver = HorizonPowerSaver.Choice(rawValue: settings.settings.horizonPowerSaver) ?? .auto
         try writeOptions(in: instance, saver: saver)
         HorizonTouchFile.write(for: profile)
+        HorizonClientFeatures.stampClock(in: instance)
         guard FileManager.default.changeCurrentDirectoryPath(instance.path) else {
             throw BlockintouchError.message("This profile's game folder couldn't be opened.")
         }

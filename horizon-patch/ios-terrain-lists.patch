@@ -1,0 +1,45 @@
+diff --git a/crates/horizon-client-render/src/gfx/cull.rs b/crates/horizon-client-render/src/gfx/cull.rs
+index 8252c6f..23c7571 100644
+--- a/crates/horizon-client-render/src/gfx/cull.rs
++++ b/crates/horizon-client-render/src/gfx/cull.rs
+@@ -2120,8 +2120,15 @@ fn source(depth_test: DepthTest) -> String {
+ /// Software adapters spend more time running the culling pass than drawing
+ /// the sections it removes. Keep the pass available for explicit A/B checks,
+ /// while leaving hardware adapters on the existing default.
++///
++/// Blockintouch: iOS culls on the CPU only unless `HORIZON_GPU_CULL` asks. Its phase 2 draws from
++/// a compute-written call list, the kind that tore terrain into black triangles across an iPad's
++/// sky after a world opened (see `flat::draws_direct`); an iPad's tiled GPU only culls past
++/// `TILED_MIN_SECTIONS` anyway, which turned it on in some views and not others.
+ pub(super) fn occlusion_culling_requested(info: &wgpu::AdapterInfo, env: Option<&str>) -> bool {
+-    env != Some("0") && (env.is_some() || info.device_type != wgpu::DeviceType::Cpu)
++    env != Some("0")
++        && (env.is_some()
++            || (info.device_type != wgpu::DeviceType::Cpu && !cfg!(target_os = "ios")))
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/horizon-client-render/src/gfx/flat.rs b/crates/horizon-client-render/src/gfx/flat.rs
+index 259b92b..d62b055 100644
+--- a/crates/horizon-client-render/src/gfx/flat.rs
++++ b/crates/horizon-client-render/src/gfx/flat.rs
+@@ -305,11 +305,18 @@ pub fn for_vanilla(info: &wgpu::AdapterInfo) -> bool {
+ /// a list only partly rewritten for the frame would draw. The per-section pipelines are no way
+ /// out: they lose cutout leaves on Intel Macs (#12071). `HORIZON_FLAT_DIRECT=1` or `=0`
+ /// decides instead, on any GPU.
++///
++/// Blockintouch: iOS draws directly too. On an iPad's Apple GPU (A12Z, Metal with indirect draws)
++/// the compute-written list sometimes leaves terrain quads torn into huge black triangles across
++/// the sky after a world opens, the same picture as #27150. `HORIZON_FLAT_DIRECT=0` goes back.
+ pub fn draws_direct(info: &wgpu::AdapterInfo, indirect_execution: bool) -> bool {
+     match std::env::var("HORIZON_FLAT_DIRECT").as_deref() {
+         Ok("1") => true,
+         Ok("0") => false,
+-        _ => info.backend == wgpu::Backend::Metal && !indirect_execution,
++        _ => {
++            info.backend == wgpu::Backend::Metal
++                && (!indirect_execution || cfg!(target_os = "ios"))
++        }
+     }
+ }
+ 

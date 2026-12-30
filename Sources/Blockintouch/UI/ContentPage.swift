@@ -42,7 +42,8 @@ struct ContentPage: View {
                 DroppedFiles(title: "Add to " + profile.name,
                              extensions: model.edition == .java ? ["zip", "jar", "hmod", "hshader", ""]
                                  : ["mcworld", "mcpack", "mcaddon", "mctemplate"],
-                             buttonTitle: "Add") {
+                             buttonTitle: "Add",
+                             convertAll: profile.engine == .horizon ? { model.runImport(.content(profile), from: $0) } : nil) {
                     model.runImport(.content(profile), from: $0)
                 }
                 if profile.engine == .amethyst && !EmbeddedJava.active {
@@ -143,6 +144,11 @@ struct ContentPage: View {
                     Button { model.exportWorld(item) } label: { Label("Export", systemImage: "square.and.arrow.up") }
                         .buttonStyle(.chunky(.secondary, fill: true))
                         .disabled(model.working != nil)
+                    if profile?.engine == .horizon {
+                        Button { model.repairWorld(item) } label: { Label("Repair world", systemImage: "wrench.and.screwdriver.fill") }
+                            .buttonStyle(.chunky(.secondary, fill: true))
+                            .disabled(model.working != nil)
+                    }
                 } else if item.kind == .bedrockContent && !BedrockRuntime.shared.runsInApp {
                     Button { model.sheet = .share(item.url) } label: { Label("Open in Minecraft", systemImage: "square.and.arrow.up") }
                         .buttonStyle(.chunky(.primary, fill: true))
@@ -170,7 +176,7 @@ struct ContentPage: View {
         case .resourcePack: return "Turn packs on in Minecraft under Options → Resource Packs."
         case .shaderPack: return "Shader packs depend on what the engine supports."
         case .mod:
-            return profile.engine == .horizon ? "Horizon takes .hmod mods. Java .jar mods are for Classic Java."
+            return profile.engine == .horizon ? "A .jar is converted for Horizon: its blocks, items, recipes and textures, not its code."
                 : profile.loader == nil ? "Java mods need Fabric or Quilt: edit this installation to add a loader."
                 : "Mods must match Minecraft \(profile.version) and \(profile.loader?.capitalized ?? "the loader")."
         case .bedrockContent: return ""

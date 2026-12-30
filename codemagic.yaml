@@ -151,6 +151,8 @@ workflows:
           cp -R "$CACHE/$KEY/amethyst" "$CACHE/$KEY/amethyst-assets" out/
           # Amethyst's image sets go into the asset catalog before the app is built.
           cp -R out/amethyst-assets/. Sources/Blockintouch/App/Assets.xcassets/
+      - name: Jar converter tests
+        script: tools/jar-convert-test/run.sh
       - name: XcodeGen
         script: |
           DIST="$HOME/blockintouch-cache/xcodegen-$XCODEGEN_VERSION"

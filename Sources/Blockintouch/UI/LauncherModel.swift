@@ -744,27 +744,34 @@ final class LauncherModel: ObservableObject {
         case .ipa: [UTType(filenameExtension: "ipa") ?? .zip, .zip]
         case .horizon: [.zip, .folder]
         case .webBuild: [.html, .zip, .folder]
-        case .content, .custom, .none: [.data, .folder]
+        case .content, .mods, .custom, .none: [.data, .folder]
         }
     }
 
-    func picked(_ result: Result<URL, Error>) {
+    func picked(_ result: Result<[URL], Error>) {
         guard let request = importRequest else { return }
         switch result {
-        case .success(let url): runImport(request, from: url)
+        case .success(let urls): runImport(request, from: urls)
         case .failure(let error): fail("Couldn’t open that file", error.localizedDescription)
         }
     }
 
     func runImport(_ request: LauncherImport, from url: URL) {
+        runImport(request, from: [url])
+    }
+
+    func runImport(_ request: LauncherImport, from urls: [URL]) {
+        guard let first = urls.first else { return }
         guard working == nil, launch == nil else {
             inbox.post(.info, "One moment", "Wait for the current task to finish.")
             return
         }
+        // A .jar for Horizon is converted, all of them together so they can see each other.
+        let target = request.jarTarget
+        let jars = target == nil ? [] : urls.filter { $0.pathExtension.lowercased() == "jar" }
         workToken += 1
         let token = workToken
-        working = TaskProgress(title: "Importing", detail: url.lastPathComponent)
-        log.append("Importing " + url.lastPathComponent)
+        working = TaskProgress(title: jars.isEmpty ? "Importing" : "Converting", detail: first.lastPathComponent)
         setAwake(true)
         let progress: (TaskProgress) -> Void = { [weak self] value in
             if Thread.isMainThread {
@@ -774,32 +781,43 @@ final class LauncherModel: ObservableObject {
             }
         }
         Task {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                switch request {
-                case .ipa:
-                    let build = try await bedrock.importIPA(from: url, progress: progress)
-                    imported(build)
-                case .horizon:
-                    try await horizon.importResources(from: url, progress: progress)
-                    horizon.load()
-                    importedHorizon()
-                case .webBuild:
-                    imported(try await webBuilds.importBuild(from: url, progress: progress))
-                case .custom(let take):
-                    try await take(url)
-                case .content(let profile):
-                    let kind = try await content.importContent(url, into: profile)
-                    inbox.post(.success, "Added to " + profile.name, url.lastPathComponent + " · " + kind.launcherTitle)
+            let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
+            defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
+            for url in urls where !jars.contains(url) {
+                log.append("Importing " + url.lastPathComponent)
+                do {
+                    switch request {
+                    case .ipa:
+                        let build = try await bedrock.importIPA(from: url, progress: progress)
+                        imported(build)
+                    case .horizon:
+                        try await horizon.importResources(from: url, progress: progress)
+                        horizon.load()
+                        importedHorizon()
+                    case .webBuild:
+                        imported(try await webBuilds.importBuild(from: url, progress: progress))
+                    case .custom(let take), .mods(_, _, let take):
+                        try await take(url)
+                    case .content(let profile):
+                        let kind = try await content.importContent(url, into: profile)
+                        inbox.post(.success, "Added to " + profile.name, url.lastPathComponent + " · " + kind.launcherTitle)
+                    }
+                    ChunkyHaptics.success()
+                    log.append("Imported " + url.lastPathComponent)
+                    rememberImported(url)
+                } catch is CancellationError {
+                    log.append("Import cancelled.")
+                } catch {
+                    fail("Import didn’t work", error.localizedDescription)
+                }
+            }
+            if let target, !jars.isEmpty {
+                let batch = await convertJars(jars, into: target.profile, world: target.world, progress: progress)
+                for (url, report) in zip(jars, batch.reports) where report.kind != .failed {
+                    rememberImported(url)
                 }
                 ChunkyHaptics.success()
-                log.append("Imported " + url.lastPathComponent)
-                rememberImported(url)
-            } catch is CancellationError {
-                log.append("Import cancelled.")
-            } catch {
-                fail("Import didn’t work", error.localizedDescription)
+                sheet = .jarReport(batch, target.profile)
             }
             working = nil
             setAwake(false)
@@ -869,6 +887,29 @@ final class LauncherModel: ObservableObject {
             },
             .init(title: "Cancel")
         ])
+    }
+
+    /// Horizon worlds: clears what a world keeps only for drawing and puts back a file a cut-short
+    /// save left empty (`HorizonWorldRepair`). Not while the game runs: it holds the world open.
+    func repairWorld(_ item: ContentLibrary.Item) {
+        guard working == nil else { return }
+        guard !HorizonRuntime.started else {
+            inbox.post(.warning, "Close Horizon first", "Quit Blockintouch, open it again, then repair " + item.name + ".")
+            return
+        }
+        working = TaskProgress(title: "Repairing world", detail: item.name)
+        let world = item.url
+        Task {
+            do {
+                let report = try await Task.detached { try HorizonWorldRepair.repair(world) }.value
+                Log.info(.horizon, "Repaired world \(item.name): \(report.summary)")
+                inbox.post(.success, item.name + " repaired", report.summary)
+                revision += 1
+            } catch {
+                fail("Couldn’t repair the world", error.localizedDescription)
+            }
+            working = nil
+        }
     }
 
     func exportWorld(_ item: ContentLibrary.Item) {

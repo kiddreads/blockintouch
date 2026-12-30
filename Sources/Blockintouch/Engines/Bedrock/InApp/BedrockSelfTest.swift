@@ -25,7 +25,7 @@ struct SelfTestReport: Codable, Hashable, Sendable {
 
 enum BedrockSelfTest {
     /// Runs every check, off the main thread. Takes about a second (signing twice).
-    static func run(certificateTeam: String?) async -> SelfTestReport {
+    static func run(certificateTeam: String?, installs: [(name: String, app: URL)] = []) async -> SelfTestReport {
         let identity = BedrockCertificate.storedIdentity().map(SendableIdentity.init)
         let schemes = Set(((Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]) ?? [])
             .flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }.map { $0.lowercased() })
@@ -40,7 +40,8 @@ enum BedrockSelfTest {
             // What iOS granted Blockintouch (Minecraft runs with exactly this)
             for (title, name) in [("Extra memory", "com.apple.developer.kernel.increased-memory-limit"),
                                   ("Extended addressing", "com.apple.developer.kernel.extended-virtual-addressing")] {
-                add(title, BTGuestHasEntitlement(name) ? .passed : .failed, BTGuestHasEntitlement(name) ? "Granted" : "Not granted by the signer")
+                add(title, BTGuestHasEntitlement(name) ? .passed : .failed, BTGuestHasEntitlement(name) ? "Granted"
+                    : (name.hasSuffix("memory-limit") ? BedrockRuntime.extraMemoryMissing : "Not granted by the signer"))
             }
             add("Memory available", .info, ByteCountFormatter.string(fromByteCount: Int64(os_proc_available_memory()), countStyle: .memory))
             add("Screen", maxFPS >= 120 ? .passed : .info, "\(maxFPS) Hz")
@@ -61,6 +62,20 @@ enum BedrockSelfTest {
                 let ok = BTGuestKeychainGroupAvailable(group)
                 add(title, ok ? .passed : .failed,
                     ok ? (group ?? "") : "\(group ?? "?") not granted: every version shares Blockintouch’s keychain")
+            }
+
+            // Each Minecraft set up here: still FairPlay-encrypted binaries die instantly when loaded.
+            for install in installs {
+                let info = NSDictionary(contentsOf: install.app.appendingPathComponent("Info.plist"))
+                let program = install.app.appendingPathComponent(info?["CFBundleExecutable"] as? String ?? "minecraftpe")
+                let binaries = [program] + BedrockRuntime.bundledBinaries(install.app)
+                let encrypted = binaries.filter { BTGuestMachOEncrypted($0.path) }.map(\.lastPathComponent)
+                add("Minecraft \(install.name): decrypted", encrypted.isEmpty ? .passed : .failed,
+                    encrypted.isEmpty ? "\(binaries.count) binaries, none encrypted"
+                        : "Still encrypted: " + encrypted.joined(separator: ", ") + ". Use a decrypted IPA.")
+                let unsigned = BTGuestJITEnabled() ? [] : binaries.filter { !BTGuestSignatureValid($0.path) }.map(\.lastPathComponent)
+                add("Minecraft \(install.name): signed", unsigned.isEmpty ? .passed : .failed,
+                    unsigned.isEmpty ? "iOS accepts every binary" : "Not accepted: " + unsigned.joined(separator: ", "))
             }
 
             let missing = BedrockRuntime.minecraftSchemes.subtracting(schemes).sorted()

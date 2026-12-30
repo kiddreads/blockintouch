@@ -45,6 +45,16 @@ BOOL BTGuestKeychainGroupAvailable(NSString *_Nullable group);
 /// (42 means it ran with its initializer and arguments), or -1 with `error` set.
 int BTGuestSelfTestRun(NSString *path, NSString *_Nullable *_Nullable error);
 
+/// Boot steps, one line each with fsync, so a hard kill still leaves the last one (relative to home).
+extern NSString *const BTGuestStepsPath;
+/// Starts a new steps file (setting up, or a launch) with its first line.
+void BTGuestStepsBegin(NSString *title);
+void BTGuestStep(const char *step);
+/// Crash capture for the game's process (BTCrash.m): signal and exception reports in Documents/Logs.
+void BTGuestCrashInstall(NSString *home);
+void BTGuestCrashFact(NSString *key, NSString *_Nullable value);
+void BTGuestCrashWriteException(NSException *exception);
+
 /// Security's private identity constructor (used by LiveContainer's PKCS#12 reader).
 SecIdentityRef _Nullable SecIdentityCreate(CFAllocatorRef _Nullable allocator, SecCertificateRef certificate,
                                            SecKeyRef privateKey) CF_RETURNS_RETAINED;

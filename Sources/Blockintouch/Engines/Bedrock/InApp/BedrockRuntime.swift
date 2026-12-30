@@ -84,6 +84,8 @@ final class BedrockRuntime: ObservableObject {
         var lastPlayed: String?
         /// The last on-device self-test.
         var selfTest: SelfTestReport?
+        /// The last time Minecraft crashed or was stopped while starting.
+        var lastCrash: CrashReport?
 
         init() {}
         init(from decoder: Decoder) throws {
@@ -97,6 +99,7 @@ final class BedrockRuntime: ObservableObject {
             keychainSlots = try c.decodeIfPresent([String: Int].self, forKey: .keychainSlots) ?? [:]
             lastPlayed = try c.decodeIfPresent(String.self, forKey: .lastPlayed)
             selfTest = try c.decodeIfPresent(SelfTestReport.self, forKey: .selfTest)
+            lastCrash = try c.decodeIfPresent(CrashReport.self, forKey: .lastCrash)
         }
     }
 
@@ -145,7 +148,7 @@ final class BedrockRuntime: ObservableObject {
     @Published private(set) var certificate: BedrockCertificate.Info?
     /// Builds being set up in the background, by build id.
     @Published private(set) var preparing: [String: TaskProgress] = [:]
-    /// The next Play starts with every tweak off (safe mode).
+    /// The next Play is a safe launch: no tweaks, only the essential redirections.
     var safeModeOnce = false
     private var prepareTasks: [String: Task<Void, Never>] = [:]
 
@@ -351,6 +354,22 @@ final class BedrockRuntime: ObservableObject {
         try applyDataMode(forBuildID: build.id)
     }
 
+    /// Every framework and dylib inside Minecraft's .app must be accepted by the kernel, or the game
+    /// dies loading it with no message. Names the first one that isn't.
+    nonisolated static func verifyEverythingSigned(_ app: URL) throws {
+        let frameworks = app.appendingPathComponent("Frameworks", isDirectory: true)
+        for item in (try? FileManager.default.contentsOfDirectory(at: frameworks, includingPropertiesForKeys: nil)) ?? [] {
+            let ext = item.pathExtension.lowercased()
+            guard ext == "framework" || ext == "dylib" else { continue }
+            let binary = ext == "framework" ? frameworkProgram(item) : item
+            guard FileManager.default.fileExists(atPath: binary.path) else { continue }
+            if !BTGuestSignatureValid(binary.path) {
+                throw BlockintouchError.message("Minecraft’s \(item.lastPathComponent) isn’t accepted by iOS after signing. "
+                                                + "Try Blockintouch’s signer (Builds → Advanced), then set Minecraft up again.")
+            }
+        }
+    }
+
     nonisolated private static func unpackPatchAndSign(
         ipa: URL, folderName: String, identity: SecIdentity?, hostID: String,
         progress: @Sendable (TaskProgress) -> Void,
@@ -363,6 +382,8 @@ final class BedrockRuntime: ObservableObject {
         defer { try? manager.removeItem(at: staging) }
         let title = "Setting up Minecraft"
 
+        BTGuestStepsBegin("set up \(folderName)")
+        BTGuestStep("unpack")
         progress(TaskProgress(title: title, detail: "Unpacking", fraction: 0))
         let archive = try Zip.open(ipa)
         let members = Zip.files(archive)
@@ -399,6 +420,7 @@ final class BedrockRuntime: ObservableObject {
         }
         let program = app.appendingPathComponent(executable)
 
+        BTGuestStep("patch")
         progress(TaskProgress(title: title, detail: "Preparing the program", fraction: 0.65))
         var mismatch: ObjCBool = false
         if let error = BTGuestPatchExecutable(program.path, &mismatch) {
@@ -407,15 +429,21 @@ final class BedrockRuntime: ObservableObject {
         BTGuestFixupARM64e(app)
 
         if let identity {
+            BTGuestStep("sign")
             progress(TaskProgress(title: title, detail: "Signing for this iPad", fraction: 0.75))
-            try BedrockSigning.signBundle(app, program: program, identity: identity, identifier: hostID)
+            let signer = try BedrockSigning.signBundle(app, program: program, identity: identity, identifier: hostID)
+            BTGuestStep("verify")
+            try verifyEverythingSigned(app)
+            try? signer.title.write(to: staging.appendingPathComponent("signer.txt"), atomically: true, encoding: .utf8)
         }
+        BTGuestStep("set up done")
 
         progress(TaskProgress(title: title, detail: "Finishing", fraction: 0.97))
         let destination = apps.appendingPathComponent(folderName, isDirectory: true)
         try? manager.removeItem(at: destination)
         try manager.createDirectory(at: destination, withIntermediateDirectories: true)
         try manager.moveItem(at: app, to: destination.appendingPathComponent(appName, isDirectory: true))
+        try? manager.moveItem(at: staging.appendingPathComponent("signer.txt"), to: destination.appendingPathComponent("signer.txt"))
         return finish(appName, executable, mismatch.boolValue, schemes)
     }
 
@@ -613,6 +641,10 @@ final class BedrockRuntime: ObservableObject {
             "environment": environment,
             "backGesture": settings.backGesture,
             "keychainSlot": keychainSlot(for: build.id),
+            "version": build.version,
+            "safe": safeMode,
+            "signer": (try? String(contentsOf: Self.home.appendingPathComponent(install.appPath).deletingLastPathComponent()
+                .appendingPathComponent("signer.txt"), encoding: .utf8)) ?? (signed ? "Apple’s" : "none (JIT)"),
             "tweaks": tweakPaths,
             "verbose": Log.verbose,
             "tapped": tapped,
@@ -644,7 +676,10 @@ final class BedrockRuntime: ObservableObject {
         let hostID = Bundle.main.bundleIdentifier ?? "com.blockintouch.app"
         let boxed = SendableIdentity(identity: identity)
         try await Task.detached(priority: .userInitiated) {
-            try BedrockSigning.signBundle(app, program: program, identity: boxed.identity, identifier: hostID)
+            BTGuestStepsBegin("sign again")
+            let signer = try BedrockSigning.signBundle(app, program: program, identity: boxed.identity, identifier: hostID)
+            try Self.verifyEverythingSigned(app)
+            try? signer.title.write(to: app.deletingLastPathComponent().appendingPathComponent("signer.txt"), atomically: true, encoding: .utf8)
         }.value
         var updated = install
         updated.signedKey = state.certificateKey
@@ -713,10 +748,106 @@ final class BedrockRuntime: ObservableObject {
 
     /// Why the last game stopped or didn't start, once.
     func takeLastError() -> String? {
+        let crash = collectCrash()
         let url = Self.home.appendingPathComponent(BTGuestErrorPath)
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let text = (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
         try? FileManager.default.removeItem(at: url)
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [text, crash].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
+    // MARK: Crashes
+
+    /// The last crash report (Documents/Logs/bedrock-crash-…txt) and its one-line summary.
+    struct CrashReport: Codable, Hashable, Sendable {
+        var file: String
+        var summary: String
+        var date: Date
+    }
+
+    var lastCrash: CrashReport? { state.lastCrash }
+
+    func dismissCrash() {
+        state.lastCrash = nil
+        save()
+    }
+
+    static let extraMemoryMissing = "Your sideloader dropped the extra memory permission (increased-memory-limit), "
+        + "so iOS stops Minecraft when it needs more memory. Install Blockintouch with SideStore or siboot from a build that asks for it."
+
+    /// After a game: a crash report the game's process wrote, or, when it was killed outright
+    /// (memory, code signing) and couldn't write one, a report made here from its boot steps.
+    private func collectCrash() -> String? {
+        let manager = FileManager.default
+        let stepsURL = Self.home.appendingPathComponent(BTGuestStepsPath)
+        let steps = (try? String(contentsOf: stepsURL, encoding: .utf8)) ?? ""
+        let lines = steps.split(separator: "\n").map { line in
+            line.split(separator: " ", maxSplits: 1).last.map(String.init) ?? String(line)
+        }
+        let launched = lines.first?.hasPrefix("launch") == true
+        guard launched else { return nil }
+        try? manager.removeItem(at: stepsURL) // read once
+        let last = lines.last ?? "?"
+        let started = lines.contains("first frame")
+        let memory = BTGuestHasEntitlement("com.apple.developer.kernel.increased-memory-limit")
+
+        let logs = AppPaths.documents.appendingPathComponent("Logs", isDirectory: true)
+        let stepsModified = (try? stepsURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
+        let reports = ((try? manager.contentsOfDirectory(at: logs, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("bedrock-crash-") }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        var file = lines.contains("crashed") ? reports.first : nil
+        var summary: String
+        if let report = file {
+            let text = (try? String(contentsOf: report, encoding: .utf8)) ?? ""
+            let reason = text.split(separator: "\n").first { $0.hasPrefix("Signal:") || $0.hasPrefix("Uncaught exception:") }
+            summary = "Minecraft crashed (\(reason.map(String.init) ?? "see the report"), after “\(lines.dropLast().last ?? "?")”)."
+        } else if started {
+            // ran, then ended without a crash: closed by the user, or stopped by iOS for memory
+            guard !memory else { return nil }
+            summary = "Minecraft stopped while playing."
+            file = nil
+        } else {
+            summary = "Minecraft was stopped by iOS while starting (last step: “\(last)”). That happens when iOS refuses a signature or runs out of memory."
+            file = nil
+        }
+        if !memory { summary += " " + Self.extraMemoryMissing }
+        if file == nil {
+            // write a report so it can be viewed and shared like the others
+            let name = "bedrock-crash-" + Self.reportStamp(stepsModified) + ".txt"
+            let url = logs.appendingPathComponent(name)
+            let body = """
+            Blockintouch: Minecraft stopped without a crash report
+            \(summary)
+            Extra memory: \(memory ? "yes" : "NO")
+            Extended addressing: \(BTGuestHasEntitlement("com.apple.developer.kernel.extended-virtual-addressing") ? "yes" : "NO")
+            Team: \(BTGuestTeamIdentifier() ?? "?")
+            System: \(ProcessInfo.processInfo.operatingSystemVersionString)
+
+            Boot steps:
+            \(steps)
+            """
+            try? manager.createDirectory(at: logs, withIntermediateDirectories: true)
+            try? body.write(to: url, atomically: true, encoding: .utf8)
+            file = url
+        }
+        if let file {
+            state.lastCrash = CrashReport(file: file.lastPathComponent, summary: summary, date: stepsModified)
+            save()
+        }
+        Log.error(.engines, summary)
+        return summary + " The report is in Builds → Minecraft diagnostics."
+    }
+
+    static func reportURL(_ report: CrashReport) -> URL {
+        AppPaths.documents.appendingPathComponent("Logs", isDirectory: true).appendingPathComponent(report.file)
+    }
+
+    private static func reportStamp(_ date: Date) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd-HHmmss"
+        return format.string(from: date)
     }
 
     /// Reads the timing the guest boot wrote (BTGuestTimingPath) into `state.timings`.

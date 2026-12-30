@@ -251,6 +251,7 @@ static void reportError(NSString *message) {
 }
 
 static void uncaughtException(NSException *exception) {
+    BTGuestCrashWriteException(exception);
     NSArray *stack = exception.callStackSymbols;
     if (stack.count > 12) stack = [stack subarrayWithRange:NSMakeRange(0, 12)];
     reportError([NSString stringWithFormat:@"Minecraft stopped: %@\n%@", exception.reason ?: exception.name,
@@ -268,6 +269,7 @@ static NSString *launchBuildID;
 static NSArray<NSString *> *activeHooks;
 static NSArray<NSString *> *tweakNotes;
 static BOOL backGestureEnabled = YES;
+static BOOL safeLaunch;
 /// A minecraft:// (or Xbox sign-in) link Blockintouch received while it was the launcher.
 static NSURL *pendingURL;
 
@@ -323,6 +325,8 @@ static void BTDeliverURL(NSURL *url);
     if (![window isKindOfClass:UIWindow.class]) return;
     [NSNotificationCenter.defaultCenter removeObserver:self.becameKey];
     self.becameKey = nil;
+    BTGuestStep("first window");
+    if (safeLaunch) return;
 
     UIViewController *root = window.rootViewController;
     if (root) {
@@ -375,6 +379,7 @@ static void BTDeliverURL(NSURL *url);
 }
 
 - (void)becameActiveOnce {
+    BTGuestStep("active");
     [NSNotificationCenter.defaultCenter removeObserver:self.becameActive];
     self.becameActive = nil;
     self.firstFrame = [CADisplayLink displayLinkWithTarget:self selector:@selector(frame:)];
@@ -412,6 +417,7 @@ static void BTDeliverURL(NSURL *url) {
 
 - (void)frame:(CADisplayLink *)link {
     [link invalidate];
+    BTGuestStep("first frame");
     self.firstFrame = nil;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     UIScreen *screen = UIScreen.mainScreen;
@@ -552,6 +558,36 @@ static NSArray *stringsIn(id value) {
 }
 
 /// Everything up to "Go!". Returns an error; `committed` says whether the process was already changed.
+extern uint32_t dyld_get_sdk_version(const struct mach_header *mh);
+extern uint32_t dyld_get_program_sdk_version(void);
+
+/// Every binary Minecraft brings (its program, its frameworks and dylibs) must be accepted by the
+/// kernel before anything loads: a refused one would end the process with no message.
+static NSString *checkSignatures(NSString *bundlePath, NSString *executable) {
+    NSString *program = [bundlePath stringByAppendingPathComponent:executable];
+    if (!BTGuestSignatureValid(program)) {
+        return [NSString stringWithFormat:@"iOS doesn’t accept Minecraft’s signature for this copy of Blockintouch (team %@). "
+                "Import the certificate again from the store that installed Blockintouch, then set Minecraft up again in Builds.",
+                BTGuestTeamIdentifier() ?: @"?"];
+    }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *frameworks = [bundlePath stringByAppendingPathComponent:@"Frameworks"];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:frameworks error:nil]) {
+        NSString *path = [frameworks stringByAppendingPathComponent:name];
+        if ([name.pathExtension isEqualToString:@"framework"]) {
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
+            path = [path stringByAppendingPathComponent:info[@"CFBundleExecutable"] ?: name.stringByDeletingPathExtension];
+        } else if (![name.pathExtension isEqualToString:@"dylib"]) {
+            continue;
+        }
+        if ([fm fileExistsAtPath:path] && !BTGuestSignatureValid(path)) {
+            return [NSString stringWithFormat:@"Minecraft’s %@ isn’t signed for this iPad, so it can’t load. Set Minecraft up again in Builds "
+                    "(Advanced: try Blockintouch’s signer).", name];
+        }
+    }
+    return nil;
+}
+
 static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *committed) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *bundlePath = [hostHome stringByAppendingPathComponent:request[@"bundle"] ?: @""];
@@ -563,13 +599,18 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
     NSArray<NSString *> *extraArguments = stringsIn(request[@"arguments"]);
     NSArray<NSString *> *tweaks = stringsIn(request[@"tweaks"]);
     NSDictionary *environment = [request[@"environment"] isKindOfClass:NSDictionary.class] ? request[@"environment"] : @{};
+    // Safe launch: no tweaks and only the essential redirections, loaded the way LiveContainer does.
+    BOOL safe = [request[@"safe"] boolValue];
+    if (safe) { hide = NO; tweaks = @[]; }
+    safeLaunch = safe;
     keychainSlot = [request[@"keychainSlot"] integerValue];
     pendingURL = [request[@"openURL"] isKindOfClass:NSString.class] ? [NSURL URLWithString:request[@"openURL"]] : nil;
-    backGestureEnabled = request[@"backGesture"] ? [request[@"backGesture"] boolValue] : YES;
+    backGestureEnabled = !safe && (request[@"backGesture"] ? [request[@"backGesture"] boolValue] : YES);
     launchBuildID = request[@"buildID"];
     NSDate *tapped = request[@"tapped"];
     tappedAt = [tapped isKindOfClass:NSDate.class] ? tapped.timeIntervalSinceReferenceDate : CFAbsoluteTimeGetCurrent();
 
+    BTGuestStep("check bundle");
     NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:[bundlePath stringByAppendingPathComponent:@"Info.plist"]];
     if (!plist) {
         return @"Minecraft isn’t set up in Blockintouch any more. Set the build up again in Builds.";
@@ -589,6 +630,10 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
             return @"JIT is off. Enable JIT for Blockintouch, or choose Certificate in Minecraft settings.";
         }
         init_bypassDyldLibValidation();
+    } else {
+        BTGuestStep("verify signatures");
+        NSString *problem = checkSignatures(bundlePath, plist[@"CFBundleExecutable"] ?: @"");
+        if (problem) return problem;
     }
 
     NSBundle *appBundle = [[NSBundle alloc] initWithPathForMainBundle:bundlePath];
@@ -601,8 +646,10 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
     // Xbox sign-in: a keychain group of Minecraft's own (per version, or one shared), when the
     // signer granted them. Otherwise Minecraft uses Blockintouch's keychain unchanged (no hooks):
     // sign-in still works and is shared by every version.
-    keychainGroup = BTGuestMinecraftKeychainGroup(keychainSlot);
-    if (!BTGuestKeychainGroupAvailable(keychainGroup)) {
+    keychainGroup = safe ? nil : BTGuestMinecraftKeychainGroup(keychainSlot);
+    if (safe) {
+        keychainNote = @"keychain: Blockintouch’s (safe launch)";
+    } else if (!BTGuestKeychainGroupAvailable(keychainGroup)) {
         keychainNote = [NSString stringWithFormat:@"keychain: Blockintouch’s (group %@ not granted)", keychainGroup ?: @"?"];
         keychainGroup = nil;
     } else {
@@ -615,7 +662,22 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
     }
     containerInfo = @{};
 
+    BTGuestCrashFact(@"Keychain", keychainNote);
+    // UIKit decides behaviour (the scene lifecycle iPadOS 27 requires of new apps, among others)
+    // from the program's SDK. Blockintouch is built with a newer SDK than Minecraft, so UIKit is told
+    // Minecraft's, as when it runs on its own.
+    __block uint32_t guestSDK = 0;
+    LCParseMachO(appBundle.executablePath.fileSystemRepresentation, true,
+                 ^(const char *path, struct mach_header_64 *header, int fd, void *map, uint64_t size) {
+        if (header->cputype == CPU_TYPE_ARM64 && !guestSDK) guestSDK = dyld_get_sdk_version((const struct mach_header *)header);
+    });
+    uint32_t hostSDK = dyld_get_program_sdk_version();
+    uint32_t spoofSDK = (guestSDK && guestSDK < hostSDK) ? guestSDK : 0;
+    BTGuestCrashFact(@"SDK", [NSString stringWithFormat:@"Minecraft %u.%u, Blockintouch %u.%u%@", guestSDK >> 16, (guestSDK >> 8) & 0xff,
+                              hostSDK >> 16, (hostSDK >> 8) & 0xff, spoofSDK ? @" (UIKit told Minecraft's)" : @""]);
+
     // From here on the process belongs to Minecraft.
+    BTGuestStep("set home");
     *committed = YES;
     NSString *tmpLink = [containerPath stringByAppendingPathComponent:@"tmp"];
     remove(tmpLink.fileSystemRepresentation);
@@ -635,8 +697,19 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
         }
     }
 
+    BTGuestStep("swap bundle");
     overwriteMainNSBundle(appBundle);
     overwriteMainCFBundle();
+    // Minecraft reads its own Info.plist and resources through these; a failed swap would hand it
+    // Blockintouch's and crash it later in a confusing place.
+    NSString *swapped = (__bridge NSString *)CFBundleGetIdentifier(CFBundleGetMainBundle());
+    if (![NSBundle.mainBundle.bundlePath isEqualToString:appBundle.bundlePath] ||
+        ![NSBundle.mainBundle.bundleIdentifier isEqualToString:identifier] || ![swapped isEqualToString:identifier] ||
+        ![NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleExecutable"]) {
+        return [NSString stringWithFormat:@"Blockintouch couldn’t hand its app bundle to Minecraft on this iOS version "
+                "(main bundle %@, CF bundle %@). Please send the crash report from Diagnostics.",
+                NSBundle.mainBundle.bundleIdentifier ?: @"?", swapped ?: @"?"];
+    }
 
     NSMutableArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments.mutableCopy;
     arguments[0] = appBundle.executablePath;
@@ -657,6 +730,7 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
     // One-time redirections, all before Minecraft's own initializers run. None of them is on a
     // file, render, input or audio path: preferences sources are made once per domain, the keychain
     // and app-group lookups happen at sign-in and start-up, dlsym at library lookups.
+    BTGuestStep("hooks");
     NSMutableArray *hooks = [NSMutableArray arrayWithObjects:@"NSBundle.mainBundle (set once)", @"executable path (set once)", nil];
     NUDGuestHooksInit();
     [hooks addObject:@"preferences: CFPrefsPlistSource init"];
@@ -670,9 +744,11 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
     // the guest's own crash handler would hide ours
     NSSetUncaughtExceptionHandler(&uncaughtException);
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, NSSetUncaughtExceptionHandler, hook_do_nothing, nil);
-    DyldHooksInit(hide, false, 0);
+    DyldHooksInit(hide, false, spoofSDK);
     [hooks addObject:hide ? @"dyld: dlsym, image list (hidden)" : @"dyld: dlsym"];
+    if (spoofSDK) [hooks addObject:@"dyld: program SDK version (Minecraft's)"];
 
+    BTGuestStep("dlopen Minecraft");
     appMainImageIndex = _dyld_image_count();
     __block void *handle = NULL;
     void (^load)(void) = ^{ handle = dlopen_nolock(appExecPath, RTLD_LAZY | RTLD_GLOBAL | RTLD_FIRST); };
@@ -683,8 +759,16 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
     appExecutableHandle = handle;
     if (!handle || (uint64_t)handle > 0xf00000000000) {
         const char *error = dlerror();
-        return [NSString stringWithFormat:@"Minecraft couldn’t be loaded: %s", error ?: "unknown error"];
+        NSString *text = error ? @(error) : @"unknown error";
+        if ([text containsString:@"signature"] || [text containsString:@"not valid for use in process"] ||
+            [text containsString:@"Team ID"]) {
+            return [NSString stringWithFormat:@"Minecraft is signed for a different team than this copy of Blockintouch (%@). "
+                    "Import the certificate from the store that installed Blockintouch, then set Minecraft up again. (%@)",
+                    BTGuestTeamIdentifier() ?: @"?", text];
+        }
+        return [@"Minecraft couldn’t be loaded: " stringByAppendingString:text];
     }
+    BTGuestStep("loaded Minecraft");
 
     BTMinecraftHooksInit();
     [hooks addObject:@"Game Center sign-in sheet, purchases (off)"];
@@ -704,11 +788,14 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
                                : [NSString stringWithFormat:@"failed %@: %s", relative.lastPathComponent, error ?: "?"]];
     }
     tweakNotes = notes;
+    BTGuestCrashFact(@"Hooks", [hooks componentsJoinedByString:@"; "]);
+    BTGuestCrashFact(@"Tweaks", notes.count ? [notes componentsJoinedByString:@"; "] : @"none");
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wundeclared-selector"
     [NSUserDefaults performSelector:@selector(initialize)];
 #pragma clang diagnostic pop
+    BTGuestStep("load bundle");
     NSError *bundleError;
     if (![appBundle loadAndReturnError:&bundleError]) {
         return [NSString stringWithFormat:@"Minecraft’s bundle didn’t load: %@", bundleError.localizedDescription];
@@ -727,6 +814,7 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
     for (NSUInteger i = 0; i < extraArguments.count; i++) guestArgv[argc + i] = strdup(extraArguments[i].UTF8String);
 
     BTLog(@"[Blockintouch] jumping to Minecraft's main %p", appMain);
+    BTGuestStep("main start");
     mainAt = CFAbsoluteTimeGetCurrent();
     int code = appMain(count, guestArgv, environ);
     return [NSString stringWithFormat:@"Minecraft ended (code %d).", code];
@@ -748,6 +836,13 @@ void BTGuestRunPendingIfNeeded(int argc, char **argv) {
         hostBundleID = hostBundle.bundleIdentifier;
         hostDefaults = NSUserDefaults.standardUserDefaults;
         verbose = [request[@"verbose"] boolValue];
+        NSString *version = [request[@"version"] isKindOfClass:NSString.class] ? request[@"version"] : @"?";
+        BTGuestStepsBegin([NSString stringWithFormat:@"launch %@ (%@)", version, request[@"buildID"] ?: @"?"]);
+        BTGuestCrashInstall(home);
+        BTGuestCrashFact(@"Minecraft", [NSString stringWithFormat:@"%@ (%@)", version, request[@"buildID"] ?: @"?"]);
+        BTGuestCrashFact(@"Signing", [request[@"signed"] boolValue] ? @"certificate (JIT-less)" : @"JIT");
+        BTGuestCrashFact(@"Signer", [request[@"signer"] isKindOfClass:NSString.class] ? request[@"signer"] : @"?");
+        BTGuestCrashFact(@"Safe launch", [request[@"safe"] boolValue] ? @"yes" : @"no");
         [NSFileManager.defaultManager removeItemAtPath:[home stringByAppendingPathComponent:BTGuestErrorPath] error:nil];
 
         BOOL committed = NO;

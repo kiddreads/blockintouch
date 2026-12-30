@@ -105,6 +105,19 @@ for layout in TouchLayout.presets {
     }
 }
 
+// A pack that places its own F1 button: it lands in the top bar, over nothing.
+let skin = TouchPackSkin(pictures: ["up": ["w": 1, "h": 1, "rects": ""]], f1: TouchPackF1(x: 48.5, size: 18))
+for layout in TouchLayout.presets {
+    for (screenName, size, scale) in screens {
+        let json = HorizonTouchFile.json(for: layout, settings: TouchSettings(), pack: skin, aspect: size.width / size.height)
+        if !JSONSerialization.isValidJSONObject(json) { failures.append("\(layout.name) with a pack: not JSON") }
+        let (shown, tray) = boxes(json, screen: size, pixelScale: scale)
+        let label = "\(layout.name) with a pack on \(screenName)"
+        overlaps(shown, nil, label, dpad: json["mode"] as? String == "dpad")
+        overlaps(tray, shown, label + " (tray open)")
+    }
+}
+
 // Settings gone bad (NaN or infinity, which JSONSerialization raises on) still give a file it can write.
 var broken = TouchSettings()
 broken.buttonScale = .nan

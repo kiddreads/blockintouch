@@ -2,6 +2,7 @@
 
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct HorizonPage: View {
     @EnvironmentObject private var model: LauncherModel
@@ -127,7 +128,10 @@ struct HorizonPage: View {
 
 /// How the pixel buttons look and where the player aims: shared by both Java engines' settings.
 struct TouchAimingOptions: View {
+    /// Offer imported packs' styles too (Horizon draws them; Java (Web) keeps the built-in art).
+    var packs = false
     @ObservedObject private var store = TouchStore.shared
+    @ObservedObject private var library = TouchPackStore.shared
     @Environment(\.look) private var look
 
     var body: some View {
@@ -137,16 +141,98 @@ struct TouchAimingOptions: View {
         Text("Button style").font(look.font(17, .bold))
         LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(140)), spacing: look.s(8))], spacing: look.s(8)) {
             ForEach(TouchPixelStyle.allCases) { style in
-                ChunkyChoice(title: style.title, selected: store.settings.buttonStyle == style) {
+                ChunkyChoice(title: style.title,
+                             selected: store.settings.buttonStyle == style && !(packs && chosenPack)) {
                     store.settings.buttonStyle = style
+                    if packs { store.settings.packStyle = nil }
+                }
+            }
+            if packs {
+                ForEach(library.packs) { pack in
+                    ForEach(pack.styles, id: \.folder) { style in
+                        let choice = TouchPackChoice(pack: pack.id, style: style.folder)
+                        ChunkyChoice(title: pack.title(style), selected: store.settings.packStyle == choice) {
+                            store.settings.packStyle = choice
+                        }
+                    }
                 }
             }
         }
+        if packs { TouchPackOptions() }
         ChunkyToggle(title: "Top buttons",
                      detail: "Camera and quick actions in the top bar of the Crosshair and Bedrock layouts. Off: behind More.",
                      isOn: $store.settings.topButtons)
-        ChunkyToggle(title: "F1 button", detail: "Hide HUD, in the top bar of the Crosshair and Bedrock layouts.",
+        ChunkyToggle(title: "F1 button",
+                     detail: packs && chosenPack
+                         ? "Hide HUD, in the top bar. Drawn with the pack’s own F1 button."
+                         : "Hide HUD, in the top bar of the Crosshair and Bedrock layouts.",
                      isOn: $store.settings.f1Button)
+    }
+
+    private var chosenPack: Bool { library.style(store.settings.packStyle) != nil }
+}
+
+/// Import, rename and remove the player's own Bedrock touch packs.
+struct TouchPackOptions: View {
+    @ObservedObject private var store = TouchStore.shared
+    @ObservedObject private var library = TouchPackStore.shared
+    @Environment(\.look) private var look
+    @State private var picking = false
+    @State private var renaming: TouchPack?
+    @State private var newName = ""
+    @State private var removing: TouchPack?
+
+    private static let types: [UTType] = ["mcaddon", "mcpack"].compactMap { UTType(filenameExtension: $0) } + [.zip]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: look.s(16)) {
+            Button { picking = true } label: {
+                Label(library.importing ? "Importing…" : "Import touch pack (.mcaddon/.mcpack)",
+                      systemImage: "square.and.arrow.down.fill")
+            }
+            .buttonStyle(.chunky(.secondary, fill: true))
+            .disabled(library.importing)
+            .fileImporter(isPresented: $picking, allowedContentTypes: Self.types) { result in
+                switch result {
+                case .success(let url): library.importPack(from: url)
+                case .failure(let error): library.message = error.localizedDescription
+                }
+            }
+            LauncherNote("Your own Bedrock touch controls pack: its button textures are copied to this device and used as they are. Buttons it has no texture for keep Blockintouch’s art.")
+            if let message = library.message { LauncherNote(message) }
+            ForEach(library.packs) { pack in
+                HStack(spacing: look.s(12)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(pack.name).font(look.font(17, .bold)).lineLimit(2)
+                        LauncherNote("\(pack.styles.count) \(pack.styles.count == 1 ? "style" : "styles")"
+                                     + (pack.version.isEmpty ? "" : " · v" + pack.version))
+                    }
+                    Spacer(minLength: 0)
+                    Button { newName = pack.name; renaming = pack } label: { Image(systemName: "pencil") }
+                        .buttonStyle(.chunkySecondary)
+                        .accessibilityLabel("Rename " + pack.name)
+                    Button { removing = pack } label: { Image(systemName: "trash.fill") }
+                        .buttonStyle(.chunkyDestructive)
+                        .accessibilityLabel("Remove " + pack.name)
+                }
+            }
+            if store.settings.packStyle != nil {
+                Button("Reset to built-in") { store.settings.packStyle = nil }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+            }
+        }
+        .alert("Rename pack", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
+               presenting: renaming) { pack in
+            TextField("Name", text: $newName)
+            Button("Rename") { library.rename(pack, to: newName) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Remove this touch pack?",
+                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible, presenting: removing) { pack in
+            Button("Remove \(pack.name)", role: .destructive) { library.remove(pack) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Its textures are deleted from Blockintouch. Your original file stays where it is.") }
     }
 }
 
@@ -177,7 +263,7 @@ struct HorizonTouchPanel: View {
                          + " Hold a hotbar slot to drop its item (keep holding to drop the stack); slide along the hotbar to change slot. Controls a layout has no room for are behind its More button.")
             LauncherNote("Switching: the layout picked here is used the next time you press Play. To switch while playing, close Blockintouch from the app switcher, open it again, pick a layout here and press Play.")
             LauncherDivider()
-            TouchAimingOptions()
+            TouchAimingOptions(packs: true)
             LauncherDivider()
             ChunkyToggle(title: "Left-handed", detail: "Mirror every control.", isOn: $store.settings.leftHanded)
             ChunkyToggle(title: "Sprint lock",

@@ -13,7 +13,7 @@ python3 - "$SRC/HorizonTouchFile.swift" "$WORK/HorizonTouchFile.swift" <<'PY'
 import sys
 s = open(sys.argv[1]).read()
 s = s[:s.index("    /// Writes the file for this profile")] + "}\n"
-s = s.replace("import CryptoKit\n", "")
+s = s.replace("import CryptoKit\n", "").replace("import UIKit\n", "")
 s = "\n".join(l for l in s.split("\n") if "AppPaths." not in l)
 open(sys.argv[2], "w").write(s)
 PY
@@ -23,6 +23,8 @@ struct LossyArray<Element: Decodable>: Decodable {
     var elements: [Element]
     init(from decoder: Decoder) throws { elements = try [Element](from: decoder) }
 }
+// The icons are drawn with UIKit; the geometry doesn't need them.
+enum TouchPixelArt { static let engineIcons: [String: [String]] = [:] }
 S
 swiftc -O -o "$WORK/check" "$WORK/Stubs.swift" "$SRC/TouchModel.swift" "$WORK/HorizonTouchFile.swift" \
     "$(dirname "$0")/main.swift"

@@ -418,13 +418,26 @@ extension TouchLayout {
         }
     }
 
-    /// Puts an F1 button at the right end of the top bar (and takes it out of the More tray).
-    mutating func addHideHUDButton() {
+    /// Puts an F1 button at the right end of the top bar (and takes it out of the More tray). A
+    /// pack that places its own F1 button gives its size and how far right of the middle it sits.
+    mutating func addHideHUDButton(pack: TouchPackF1? = nil, aspect: Double = 4.0 / 3) {
         guard !controls.contains(where: { $0.action == .hideHUD && !$0.hidden && !$0.tray }),
               let last = controls.filter({ $0.kind == .button && !$0.tray && !$0.hidden && $0.action != .more
-                  && $0.y < Self.topBar }).max(by: { $0.x < $1.x }) else { return }
+                  && $0.y < Self.topBar && $0.x < 0.75 }).max(by: { $0.x < $1.x }) else { return }
         controls.removeAll { $0.action == .hideHUD }
-        controls.append(TouchControl(action: .hideHUD, x: last.x + 0.046, y: last.y, size: last.size))
+        var x = last.x + 0.046
+        var size = last.size
+        if let pack {
+            size = pack.size / TouchPackF1.screenHeight
+            // Never over its neighbour, which is placed by the screen's width.
+            x = max(0.5 + pack.x / TouchPackF1.screenHeight / aspect, last.x + (last.size + size) / 2 / aspect + 0.002)
+        }
+        controls.append(TouchControl(action: .hideHUD, x: x, y: last.y, size: size))
+        // More moves along when F1 lands on it.
+        if let more = controls.firstIndex(where: { $0.action == .more && !$0.hidden && $0.y < Self.topBar }) {
+            let apart = (controls[more].size + size) / 2 / aspect
+            if abs(controls[more].x - x) < apart { controls[more].x = x + apart + 0.002 }
+        }
     }
 
     /// Buttons centred above this are the top bar.
@@ -568,6 +581,30 @@ enum TouchPixelStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// The style picked from an imported Bedrock touch pack (TouchPack).
+struct TouchPackChoice: Codable, Hashable, Sendable {
+    var pack: String
+    var style: String
+}
+
+/// Where a pack puts its F1 button, in Bedrock's GUI units: the centre's offset right of the top
+/// middle, and its side.
+struct TouchPackF1: Hashable, Sendable {
+    var x: Double
+    var size: Double
+    /// Bedrock's screen is about this many units tall on an iPad.
+    static let screenHeight = 320.0
+}
+
+/// A pack style's pictures, ready for Horizon's touch file (TouchPackLibrary.skin).
+struct TouchPackSkin {
+    /// By what Horizon asks for ("key.jump", "key.jump:pressed", "stick.frame"): w, h and rects.
+    var pictures: [String: [String: Any]]
+    var f1: TouchPackF1?
+
+    var hasDpad: Bool { pictures["up"] != nil }
+}
+
 struct TouchSettings: Codable, Equatable, Sendable {
     /// "Blockintouch overlay (beta)". Off (for now, always): no overlay, and Horizon's own touch
     /// controls run from Documents/touch-controls.json (HorizonTouchFile), so input never doubles.
@@ -597,6 +634,8 @@ struct TouchSettings: Codable, Equatable, Sendable {
     /// The Bedrock layouts toggle Sneak and Sprint whatever the two choices say.
     var bedrockToggles = true
     var buttonStyle = TouchPixelStyle.automatic
+    /// An imported pack's style, which Horizon draws in place of `buttonStyle`'s art.
+    var packStyle: TouchPackChoice? = nil
     /// Camera and quick actions in the pixel layouts' top bar; off, they are behind More.
     var topButtons = true
     /// An F1 (hide HUD) button in the pixel layouts' top bar.
@@ -633,6 +672,7 @@ struct TouchSettings: Codable, Equatable, Sendable {
         get(.sprintToggles, &sprintToggles)
         get(.bedrockToggles, &bedrockToggles)
         get(.buttonStyle, &buttonStyle)
+        packStyle = try? c.decode(TouchPackChoice.self, forKey: .packStyle)
         get(.topButtons, &topButtons)
         get(.f1Button, &f1Button)
         get(.sneakToggles, &sneakToggles)
@@ -658,15 +698,20 @@ extension TouchSettings {
         buttonStyle == .automatic ? (layout.pixelLook ? .dark : nil) : buttonStyle
     }
 
-    func prepared(_ chosen: TouchLayout) -> TouchLayout {
+    /// `pack` is the pack style being drawn, and `aspect` the screen's width over its height.
+    func prepared(_ chosen: TouchLayout, pack: TouchPackSkin? = nil, aspect: Double = 4.0 / 3) -> TouchLayout {
         var layout = aims(chosen) ? chosen.aimingWithCrosshair() : chosen
-        guard layout.pixelLook else { return layout }
+        let f1 = pack?.f1
+        guard layout.pixelLook else {
+            if pack != nil && f1Button { layout.addHideHUDButton(pack: f1, aspect: aspect) }
+            return layout
+        }
         if !topButtons {
             layout.tuck(.perspective)
             layout.tuck(.quickActions)
         }
         if f1Button {
-            layout.addHideHUDButton()
+            layout.addHideHUDButton(pack: f1, aspect: aspect)
         } else {
             layout.tuck(.hideHUD)
         }

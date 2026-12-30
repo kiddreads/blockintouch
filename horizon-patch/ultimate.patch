@@ -31,12 +31,28 @@ index 0000000..e7172f1
 +
 +[lints]
 +workspace = true
+diff --git a/extras/mods/ultimate/NOTICE b/extras/mods/ultimate/NOTICE
+new file mode 100644
+index 0000000..f8a5c3c
+--- /dev/null
++++ b/extras/mods/ultimate/NOTICE
+@@ -0,0 +1,10 @@
++Ultimate Client for Horizon (Blockintouch)
++
++A port of Ultimate Client (the owner's Fabric client, AGPL-3.0) into Horizon as a built-in client
++mod.
++
++Some modules are ported from Aoba Hacked Client by coltonk9043 and contributors,
++https://github.com/coltonk9043/Aoba-Client, licensed under the GNU General Public License,
++version 3 or later (GPL-3.0-or-later). Files derived from Aoba carry its notice and an SPDX
++GPL-3.0-or-later line at the top. Horizon is LGPL-3.0-or-later; combined with GPL-3.0 code the
++whole is distributed under the GPL-3.0-or-later (AGPL-3.0 for the owner's distribution).
 diff --git a/extras/mods/ultimate/assets/lang/en_us.json b/extras/mods/ultimate/assets/lang/en_us.json
 new file mode 100644
-index 0000000..867077a
+index 0000000..fec387f
 --- /dev/null
 +++ b/extras/mods/ultimate/assets/lang/en_us.json
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,75 @@
 +{
 +  "ultimate.title": "Ultimate Client",
 +  "key.ultimate_client.zoom": "Zoom (Ultimate Client)",
@@ -109,9 +125,26 @@ index 0000000..867077a
 +  "ultimate.open_editor": "HUD editor",
 +  "ultimate.header.anarchy": "Anarchy",
 +  "ultimate.anarchy.mode": "Anarchy mode",
-+  "ultimate.anarchy.mode.tooltip": "Shows the hack modules (movement, combat, render, world) for anarchy servers and single player. Hacks get you banned on most servers: on a server, they stay off until you confirm it in the click GUI's Anarchy tab."
++  "ultimate.anarchy.mode.tooltip": "Shows the hack modules (movement, combat, render, world) for anarchy servers and single player. Hacks get you banned on most servers: on a server, they stay off until you confirm it in the click GUI's Anarchy tab.",
++  "key.ultimate_client.freelook": "Freelook (Ultimate Client)"
 +}
 \ No newline at end of file
+diff --git a/extras/mods/ultimate/horizon-mod-move.toml b/extras/mods/ultimate/horizon-mod-move.toml
+new file mode 100644
+index 0000000..2316d4c
+--- /dev/null
++++ b/extras/mods/ultimate/horizon-mod-move.toml
+@@ -0,0 +1,10 @@
++id = "ultimate_client_move"
++name = "Ultimate Client (movement input)"
++version = "0.1.0"
++description = "Ultimate Client's movement-input modules. Switched on by Ultimate Client only while one of them is on, so the game's own sprint (double tap, toggle) is untouched otherwise."
++authors = ["Blockintouch"]
++api = "0.2"
++side = "client"
++builtin = true
++default_enabled = true
++capabilities = ["registries"]
 diff --git a/extras/mods/ultimate/horizon-mod.toml b/extras/mods/ultimate/horizon-mod.toml
 new file mode 100644
 index 0000000..751d461
@@ -1597,10 +1630,10 @@ index 0000000..01b61aa
 +
 diff --git a/extras/mods/ultimate/src/hud.rs b/extras/mods/ultimate/src/hud.rs
 new file mode 100644
-index 0000000..33e0fd1
+index 0000000..aca1bdc
 --- /dev/null
 +++ b/extras/mods/ultimate/src/hud.rs
-@@ -0,0 +1,434 @@
+@@ -0,0 +1,433 @@
 +//! The HUDs, drawn after the game's HUD each frame. Each sits in a corner and stacks with the
 +//! game's and other mods' boxes (`Corners`), giving way to F3 where it takes a corner. A frame
 +//! formats its lines into one reused buffer and draws a few quads per box: no allocation.
@@ -1614,7 +1647,6 @@ index 0000000..33e0fd1
 +/// An item icon's side in a box.
 +const ICON: f32 = 16.0;
 +
-+#[derive(Clone, Copy)]
 +#[derive(Clone, Copy)]
 +pub struct Style {
 +    pub ink: u32,
@@ -2492,10 +2524,10 @@ index 0000000..4ec9778
 +}
 diff --git a/extras/mods/ultimate/src/lib.rs b/extras/mods/ultimate/src/lib.rs
 new file mode 100644
-index 0000000..bb5736d
+index 0000000..0ccb326
 --- /dev/null
 +++ b/extras/mods/ultimate/src/lib.rs
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,514 @@
 +//! Ultimate Client in Horizon (Blockintouch): the client's HUDs, custom crosshair and zoom, compiled
 +//! into the game as a built-in client mod (`ultimate_client`), since the iPad game can load no
 +//! native or WebAssembly mod at run time. Its menu is the pause menu's "Ultimate Client" page;
@@ -2546,6 +2578,64 @@ index 0000000..bb5736d
 +/// The mod's entry, for `horizon_mod_host::BuiltinMod`.
 +pub fn entry() -> ModEntry {
 +    ModEntry::new(ID, Box::new(Ultimate::default()))
++}
++
++/// The movement-input mod: `movement_input` alone. The game hands sprint to any enabled mod that
++/// listens to that hook (vanilla's double tap and toggle stop), so it is a mod of its own that
++/// [`module::refresh`] switches on only while a live module wants the hook.
++pub const MOVE_ID: &str = "ultimate_client_move";
++pub const MOVE_MANIFEST_TOML: &str = include_str!("../horizon-mod-move.toml");
++pub const MOVE_BUILT: mod_api::__private::native::BuiltMod = mod_api::__private::native::BuiltMod {
++    id: MOVE_ID,
++    version: "0.1.0",
++    side: Side::Client,
++};
++
++pub fn move_entry() -> ModEntry {
++    ModEntry::new(MOVE_ID, Box::new(MoveInput::default()))
++}
++
++/// Vanilla's double tap to sprint, kept while this mod owns sprint.
++#[derive(Default)]
++struct Latch {
++    tick: u32,
++    last_press: Option<u32>,
++    forward: bool,
++    latched: bool,
++}
++
++#[derive(Default)]
++struct MoveInput {
++    latch: Mutex<Latch>,
++}
++
++#[mod_api::__subscriptions]
++impl Hooks for MoveInput {
++    fn movement_input(&self, host: &dyn ClientHost, event: &mut MovementInputEvent) {
++        {
++            let mut l = self.latch.lock().unwrap_or_else(|e| e.into_inner());
++            l.tick = l.tick.wrapping_add(1);
++            if event.forward_key && !l.forward {
++                if l.last_press.is_some_and(|t| l.tick.wrapping_sub(t) <= 7) {
++                    l.latched = true;
++                }
++                l.last_press = Some(l.tick);
++            }
++            if !event.forward_key {
++                l.latched = false;
++            }
++            l.forward = event.forward_key;
++            let sprinting = host
++                .local_player()
++                .and_then(|p| p.entity().is_sprinting(host))
++                .unwrap_or(false);
++            if l.latched || (sprinting && event.forward_key) {
++                // True asks for vanilla's own rules (hunger, sneaking, blindness), not more.
++                event.sprint = true;
++            }
++        }
++        module::each(|m| m.movement_input(host, event));
++    }
 +}
 +
 +/// No setting came from an older build of the game.
@@ -2623,6 +2713,11 @@ index 0000000..bb5736d
 +                .context(KeyConflictContext::InGame),
 +        );
 +        let _ = r.register_touch_button(TouchButtonSpec::new("menu", gui::KEY, "Mods"));
++        r.register_key_mapping(
++            KeyRegistration::new("freelook", "key.keyboard.left.alt")
++                .label("key.ultimate_client.freelook")
++                .context(KeyConflictContext::InGame),
++        );
 +        // The touch layout's button exists from the start only when zoom was on then.
 +        let s = config::get();
 +        if s.zoom.enabled && s.zoom.button {
@@ -2794,10 +2889,6 @@ index 0000000..bb5736d
 +        module::each(|m| m.render_level_stage(host, event));
 +    }
 +
-+    fn movement_input(&self, host: &dyn ClientHost, event: &mut MovementInputEvent) {
-+        module::each(|m| m.movement_input(host, event));
-+    }
-+
 +    fn local_player_moved(&self, host: &mut dyn ClientHost, event: &mut LocalPlayerMovedEvent) {
 +        module::each(|m| m.local_player_moved(host, event));
 +    }
@@ -2880,6 +2971,62 @@ index 0000000..bb5736d
 +        event: &mut ClientAttackTargetEvent,
 +    ) -> Flow {
 +        module::each_flow(|m| m.client_attack_target(host, event))
++    }
++
++    fn minimap(&self, host: &dyn ClientHost, event: &mut MinimapEvent) -> Option<mod_api::Minimap> {
++        let mut answer = None;
++        module::each(|m| {
++            if answer.is_none() {
++                answer = m.minimap(host, event);
++            }
++        });
++        answer
++    }
++
++    fn interaction_key_mapping_triggered(
++        &self,
++        host: &mut dyn ClientHost,
++        event: &mut InteractionKeyMappingTriggeredEvent,
++    ) -> Flow {
++        module::each_flow(|m| m.interaction_key_mapping_triggered(host, event))
++    }
++
++    fn tick_target_millis(&self, host: &dyn ClientHost, event: &mut TickTargetMillisEvent) {
++        module::each(|m| m.tick_target_millis(host, event));
++    }
++
++    fn camera_distance(&self, host: &dyn ClientHost, event: &mut CameraDistanceEvent) {
++        module::each(|m| m.camera_distance(host, event));
++    }
++
++    fn client_break_progress(&self, host: &mut dyn ClientHost, event: &mut ClientBreakProgressEvent) {
++        module::each(|m| m.client_break_progress(host, event));
++    }
++
++    fn render_hand(&self, host: &dyn ClientHost, event: &mut RenderHandEvent) -> Flow {
++        module::each_flow(|m| m.render_hand(host, event))
++    }
++
++    fn render_living_pre(&self, host: &dyn ClientHost, event: &mut RenderLivingPreEvent) -> Flow {
++        module::each_flow(|m| m.render_living_pre(host, event))
++    }
++
++    fn render_non_living_pre(&self, host: &dyn ClientHost, event: &mut RenderNonLivingPreEvent) -> Flow {
++        module::each_flow(|m| m.render_non_living_pre(host, event))
++    }
++
++    fn client_click_input(
++        &self,
++        host: &mut dyn ClientHost,
++        event: &mut ClientClickInputEvent,
++    ) -> Option<mod_api::ClickInput> {
++        let mut answer = None;
++        module::each(|m| {
++            if answer.is_none() {
++                answer = m.client_click_input(host, event);
++            }
++        });
++        answer
 +    }
 +}
 +
@@ -3245,10 +3392,10 @@ index 0000000..8afa8e3
 +}
 diff --git a/extras/mods/ultimate/src/module.rs b/extras/mods/ultimate/src/module.rs
 new file mode 100644
-index 0000000..075729e
+index 0000000..6ba4cf7
 --- /dev/null
 +++ b/extras/mods/ultimate/src/module.rs
-@@ -0,0 +1,538 @@
+@@ -0,0 +1,585 @@
 +//! The modules: every feature past Stage 1's HUDs, crosshair and zoom is one [`Module`], a static
 +//! with its [`Def`] (id, name, category, settings) and the hooks it needs. A module's switch and
 +//! settings live in atomics inside its `Def` and `Setting`s, so a hook reads them with one load
@@ -3269,7 +3416,9 @@ index 0000000..075729e
 +    CameraOverlayPreEvent, CameraPoseEvent, ClientAttackTargetEvent, ClientChatReceivedEvent,
 +    ClientLivingHurtEvent, ClientPacketEvent, ClientPacketSendEvent, ComputeFovEvent,
 +    EntityOutlineEvent, FramerateLimitEvent, HurtCameraEvent, ItemTooltipEvent,
-+    KeyMappingPreEvent, LocalPlayerMovedEvent, MovementInputEvent, NauseaDistortionPreEvent,
++    InteractionKeyMappingTriggeredEvent, KeyMappingPreEvent, LocalPlayerMovedEvent, MinimapEvent,
++    MovementInputEvent, NauseaDistortionPreEvent, TickTargetMillisEvent, CameraDistanceEvent,
++    ClientBreakProgressEvent, ClientClickInputEvent, RenderHandEvent, RenderLivingPreEvent, RenderNonLivingPreEvent,
 +    PlayerTurnEvent, RenderFogEvent, RenderLevelStageEvent, RenderNameTagEvent,
 +};
 +
@@ -3559,7 +3708,12 @@ index 0000000..075729e
 +    /// in `corners` and follow the HUD editor.
 +    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {}
 +    fn render_level_stage(&self, host: &dyn ClientHost, event: &mut RenderLevelStageEvent) {}
++    /// Runs in the separate movement-input mod (see `crate::MOVE_ID`): a module that implements
++    /// it must also return true from [`Module::wants_movement_input`].
 +    fn movement_input(&self, host: &dyn ClientHost, event: &mut MovementInputEvent) {}
++    fn wants_movement_input(&self) -> bool {
++        false
++    }
 +    fn local_player_moved(&self, host: &mut dyn ClientHost, event: &mut LocalPlayerMovedEvent) {}
 +    fn client_packet_send(&self, host: &dyn ClientHost, event: &mut ClientPacketSendEvent) -> Flow {
 +        Flow::Continue
@@ -3594,6 +3748,37 @@ index 0000000..075729e
 +    fn client_attack_target(&self, host: &mut dyn ClientHost, event: &mut ClientAttackTargetEvent) -> Flow {
 +        Flow::Continue
 +    }
++    /// The minimap to show (the first live module's answer wins).
++    fn minimap(&self, host: &dyn ClientHost, event: &mut MinimapEvent) -> Option<mod_api::Minimap> {
++        None
++    }
++    fn interaction_key_mapping_triggered(
++        &self,
++        host: &mut dyn ClientHost,
++        event: &mut InteractionKeyMappingTriggeredEvent,
++    ) -> Flow {
++        Flow::Continue
++    }
++    fn tick_target_millis(&self, host: &dyn ClientHost, event: &mut TickTargetMillisEvent) {}
++    /// Replaces the click the game is about to act on (the first live module's answer wins).
++    fn client_click_input(
++        &self,
++        host: &mut dyn ClientHost,
++        event: &mut ClientClickInputEvent,
++    ) -> Option<mod_api::ClickInput> {
++        None
++    }
++    fn camera_distance(&self, host: &dyn ClientHost, event: &mut CameraDistanceEvent) {}
++    fn client_break_progress(&self, host: &mut dyn ClientHost, event: &mut ClientBreakProgressEvent) {}
++    fn render_hand(&self, host: &dyn ClientHost, event: &mut RenderHandEvent) -> Flow {
++        Flow::Continue
++    }
++    fn render_living_pre(&self, host: &dyn ClientHost, event: &mut RenderLivingPreEvent) -> Flow {
++        Flow::Continue
++    }
++    fn render_non_living_pre(&self, host: &dyn ClientHost, event: &mut RenderNonLivingPreEvent) -> Flow {
++        Flow::Continue
++    }
 +}
 +
 +// ---- The live list ----
@@ -3605,6 +3790,9 @@ index 0000000..075729e
 +static DIRTY: AtomicBool = AtomicBool::new(true);
 +/// Which modules were live at the last rebuild, to call `enable`/`disable` on the change.
 +static WAS_LIVE: Mutex<Vec<bool>> = Mutex::new(Vec::new());
++/// The movement-input mod is on (and whether it was set once since start).
++static MOVE_ON: AtomicBool = AtomicBool::new(true);
++static MOVE_SET: AtomicBool = AtomicBool::new(false);
 +
 +/// Marks the live list stale.
 +pub fn changed() {
@@ -3671,6 +3859,12 @@ index 0000000..075729e
 +        }
 +    }
 +    drop(was);
++    let wants = live.iter().any(|m| m.wants_movement_input());
++    let first = !MOVE_SET.swap(true, Ordering::AcqRel);
++    if first || MOVE_ON.swap(wants, Ordering::AcqRel) != wants {
++        MOVE_ON.store(wants, Ordering::Release);
++        mod_api::__private::set_mod_enabled(crate::MOVE_ID, wants);
++    }
 +    {
 +        let mut list = LIVE.write().unwrap_or_else(|e| e.into_inner());
 +        LIVE_COUNT.store(live.len(), Ordering::Release);
@@ -3789,10 +3983,10 @@ index 0000000..075729e
 +}
 diff --git a/extras/mods/ultimate/src/modules/legit/basics.rs b/extras/mods/ultimate/src/modules/legit/basics.rs
 new file mode 100644
-index 0000000..f3c6e72
+index 0000000..e18390a
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/legit/basics.rs
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,110 @@
 +//! Small legit modules: toggle sprint, no hurt cam, field of view, unfocused FPS.
 +use crate::module::*;
 +use mod_api::{ClientHost, Flow};
@@ -3814,6 +4008,10 @@ index 0000000..f3c6e72
 +impl Module for ToggleSprint {
 +    fn def(&self) -> &'static Def {
 +        &TOGGLE_SPRINT_DEF
++    }
++
++    fn wants_movement_input(&self) -> bool {
++        true
 +    }
 +
 +    fn movement_input(&self, _host: &dyn ClientHost, event: &mut MovementInputEvent) {
@@ -3899,24 +4097,2437 @@ index 0000000..f3c6e72
 +        }
 +    }
 +}
+diff --git a/extras/mods/ultimate/src/modules/legit/combat_huds.rs b/extras/mods/ultimate/src/modules/legit/combat_huds.rs
+new file mode 100644
+index 0000000..66858f3
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/legit/combat_huds.rs
+@@ -0,0 +1,781 @@
++//! PvP helpers: Entity Inspector, Team Health, Warnings and Hit Indicator. Everything shown is
++//! data the client already has; nothing is asked of the server.
++use super::common::{dist, durability, item_name, lock, look};
++use crate::hud::{module_box, module_panel};
++use crate::module::*;
++use mod_api::{
++    ClientHost, ClipBlock, ClipFluid, Corner, Corners, CrosshairTarget, DrawContext, EntityRef,
++    EquipmentSlot, Flow, Identifier, ItemKey, ItemStack, SoundPlay,
++};
++use std::fmt::Write as _;
++use std::sync::Mutex;
++use std::time::Instant;
++
++/// Whether the server marked the entity invisible.
++fn invisible(host: &dyn ClientHost, entity: EntityRef) -> bool {
++    host.client_entity_flags(entity).is_some_and(|f| f.invisible)
++}
++
++// ---- Entity Inspector ----
++
++static LOOK_DIST: Setting = Setting::num("max_distance", "Max distance", 32.0, 4.0, 128.0, 4.0);
++static LOOK_LINGER: Setting =
++    Setting::num("linger", "Keep showing last target (seconds)", 2.0, 0.0, 10.0, 0.5);
++static LOOK_HEALTH: Setting = Setting::bool("sec_health", "Section: health", true);
++static LOOK_HELD: Setting = Setting::bool("sec_held", "Section: held items", true);
++static LOOK_ARMOR: Setting = Setting::bool("sec_armor", "Section: equipment", true);
++static LOOK_STATUS: Setting = Setting::bool("sec_status", "Section: status", true);
++static LOOK_DEF: Def = Def::new(
++    "entity_inspector",
++    "Entity Inspector",
++    "A card with the stats of the creature or player you look at.",
++    Cat::Hud,
++    &[&LOOK_DIST, &LOOK_LINGER, &LOOK_HEALTH, &LOOK_HELD, &LOOK_ARMOR, &LOOK_STATUS],
++);
++
++struct Looking {
++    target: Option<EntityRef>,
++    ticks_left: u32,
++    text: String,
++}
++
++pub struct EntityInspector {
++    state: Mutex<Looking>,
++}
++pub static ENTITY_INSPECTOR: EntityInspector = EntityInspector {
++    state: Mutex::new(Looking { target: None, ticks_left: 0, text: String::new() }),
++};
++
++/// Where a ray from `from` along `dir` enters the box, if it does.
++fn ray_box(from: [f64; 3], dir: [f64; 3], bounds: [[f64; 3]; 2]) -> Option<f64> {
++    let [lo, hi] = bounds;
++    let (mut near, mut far) = (0.0f64, f64::MAX);
++    for ((&o, &d), (&low, &high)) in from.iter().zip(&dir).zip(lo.iter().zip(&hi)) {
++        if d.abs() < 1e-9 {
++            if o < low || o > high {
++                return None;
++            }
++            continue;
++        }
++        let a = (low - o) / d;
++        let b = (high - o) / d;
++        near = near.max(a.min(b));
++        far = far.min(a.max(b));
++        if near > far {
++            return None;
++        }
++    }
++    Some(near)
++}
++
++/// The nearest visible living entity on the view ray, no further than the first block.
++fn looked_at(host: &dyn ClientHost, me: EntityRef, max: f64) -> Option<EntityRef> {
++    let eye = me.eye_position(host)?;
++    let [yaw, pitch] = host.local_rotation()?;
++    let dir = look(yaw, pitch);
++    let level = host.client_session().client_level()?;
++    let at = |d: f64| [eye[0] + dir[0] * d, eye[1] + dir[1] * d, eye[2] + dir[2] * d];
++    let mut reach = max;
++    if let Some(hit) = level.clip(host, eye, at(max), ClipBlock::Visual, ClipFluid::None)
++        && !hit.miss
++    {
++        reach = dist(eye, hit.location);
++    }
++    let end = at(reach);
++    let lo = [eye[0].min(end[0]) - 1.0, eye[1].min(end[1]) - 1.0, eye[2].min(end[2]) - 1.0];
++    let hi = [eye[0].max(end[0]) + 1.0, eye[1].max(end[1]) + 1.0, eye[2].max(end[2]) + 1.0];
++    let mut best: Option<(f64, EntityRef)> = None;
++    for e in level.entities_in(host, lo, hi)?.into_iter().take(512) {
++        if e == me {
++            continue;
++        }
++        let Some(t) = e.bounding_box(host).and_then(|b| ray_box(eye, dir, b)) else {
++            continue;
++        };
++        if t > reach || best.is_some_and(|(b, _)| b <= t) {
++            continue;
++        }
++        if host.client_living_snapshot(e).is_none() || invisible(host, e) {
++            continue;
++        }
++        best = Some((t, e));
++    }
++    if let Some((_, e)) = best {
++        return Some(e);
++    }
++    // The game's own crosshair pick, should the box query have left the entity out.
++    match host.crosshair_target() {
++        Some(CrosshairTarget::Entity { entity, .. })
++            if host.client_living_snapshot(entity).is_some() && !invisible(host, entity) =>
++        {
++            Some(entity)
++        }
++        _ => None,
++    }
++}
++
++/// Appends one equipped item's line.
++fn equipped(host: &dyn ClientHost, out: &mut String, slot: &str, stack: &Option<ItemStack>) {
++    let Some(stack) = stack else { return };
++    let _ = write!(out, "\n{slot}: {}", item_name(host, stack));
++    if stack.count() > 1 {
++        let _ = write!(out, " x{}", stack.count());
++    } else if let Some((left, max)) = durability(host, stack) {
++        let _ = write!(out, " ({left}/{max})");
++    }
++}
++
++/// The card's text; false when the target is gone.
++fn describe(host: &dyn ClientHost, me: EntityRef, target: EntityRef, out: &mut String) -> bool {
++    let Some(info) = host.client_living_snapshot(target) else {
++        return false;
++    };
++    out.push_str(&target.name(host).unwrap_or_default());
++    if LOOK_HEALTH.on()
++        && let Some(health) = info.health
++    {
++        let _ = write!(out, "\nHealth: {health:.1}");
++        if let Some(max) = info.max_health {
++            let _ = write!(out, "/{max:.0}");
++        }
++    }
++    if let (Some(a), Some(b)) = (me.position(host), target.position(host)) {
++        let _ = write!(out, "\nDistance: {:.1} m", dist(a, b));
++    }
++    if let Some(worn) = &info.equipment {
++        // `EquipmentSlot` order: main hand, off hand, feet, legs, chest, head.
++        if LOOK_HELD.on() {
++            equipped(host, out, "Main", &worn[0]);
++            equipped(host, out, "Off", &worn[1]);
++        }
++        if LOOK_ARMOR.on() {
++            equipped(host, out, "Head", &worn[5]);
++            equipped(host, out, "Chest", &worn[4]);
++            equipped(host, out, "Legs", &worn[3]);
++            equipped(host, out, "Feet", &worn[2]);
++        }
++    }
++    if LOOK_STATUS.on() {
++        if info.baby == Some(true) {
++            out.push_str("\nBaby");
++        }
++        if info.tamed == Some(true) {
++            out.push_str("\nTamed");
++        }
++        if info.sitting == Some(true) {
++            out.push_str("\nSitting");
++        }
++    }
++    true
++}
++
++fn inspect(host: &dyn ClientHost, st: &mut Looking) {
++    st.text.clear();
++    let Some(player) = host.local_player() else {
++        st.target = None;
++        return;
++    };
++    let me = player.entity();
++    match looked_at(host, me, f64::from(LOOK_DIST.get())) {
++        Some(found) => {
++            st.target = Some(found);
++            st.ticks_left = (LOOK_LINGER.get() * 20.0) as u32;
++        }
++        None if st.ticks_left > 0 => st.ticks_left -= 1,
++        None => st.target = None,
++    }
++    if let Some(target) = st.target
++        && !describe(host, me, target, &mut st.text)
++    {
++        st.target = None;
++    }
++}
++
++impl Module for EntityInspector {
++    fn def(&self) -> &'static Def {
++        &LOOK_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        let mut st = lock(&self.state);
++        st.target = None;
++        st.ticks_left = 0;
++        st.text.clear();
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        inspect(&*host, &mut lock(&self.state));
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {
++        let st = lock(&self.state);
++        module_box(host, draw, corners, Corner::TopLeft, "entity_inspector", &st.text);
++    }
++}
++
++// ---- Team Health ----
++
++static TEAM_MAX: Setting = Setting::num("max_players", "Max players", 6.0, 1.0, 6.0, 1.0);
++static TEAM_RANGE: Setting = Setting::num("range", "Range (blocks)", 48.0, 8.0, 128.0, 4.0);
++static TEAM_DEF: Def = Def::new(
++    "team_health",
++    "Team Health",
++    "Health and armour of nearby players, closest first.",
++    Cat::Hud,
++    &[&TEAM_MAX, &TEAM_RANGE],
++);
++
++struct Mate {
++    name: String,
++    stats: String,
++    /// Health as a share of the maximum.
++    frac: f32,
++}
++
++struct Team {
++    rows: Vec<Mate>,
++    ticks: u32,
++}
++
++pub struct TeamHealth {
++    state: Mutex<Team>,
++}
++pub static TEAM_HEALTH: TeamHealth =
++    TeamHealth { state: Mutex::new(Team { rows: Vec::new(), ticks: 0 }) };
++
++/// Vanilla's armour points of a worn item.
++fn armor_points(id: &str) -> u32 {
++    let name = id.strip_prefix("minecraft:").unwrap_or(id);
++    let Some((material, piece)) = name.rsplit_once('_') else {
++        return 0;
++    };
++    // Helmet, chestplate, leggings, boots.
++    let points: [u32; 4] = match material {
++        "leather" => [1, 3, 2, 1],
++        "copper" => [2, 4, 3, 1],
++        "golden" => [2, 5, 3, 1],
++        "chainmail" => [2, 5, 4, 1],
++        "iron" => [2, 6, 5, 2],
++        "diamond" | "netherite" => [3, 8, 6, 3],
++        "turtle" => [2, 0, 0, 0],
++        _ => return 0,
++    };
++    match piece {
++        "helmet" => points[0],
++        "chestplate" => points[1],
++        "leggings" => points[2],
++        "boots" => points[3],
++        _ => 0,
++    }
++}
++
++fn team_rows(host: &dyn ClientHost, rows: &mut Vec<Mate>) {
++    let Some(player) = host.local_player() else {
++        return;
++    };
++    let me = player.entity();
++    let (Some(at), Some(kind), Some(level)) =
++        (me.position(host), me.kind(host), host.client_session().client_level())
++    else {
++        return;
++    };
++    let range = f64::from(TEAM_RANGE.get());
++    let lo = [at[0] - range, at[1] - range, at[2] - range];
++    let hi = [at[0] + range, at[1] + range, at[2] + range];
++    let Some(found) = level.entities_in(host, lo, hi) else {
++        return;
++    };
++    let mut near = Vec::new();
++    for e in found {
++        // Spectators are already left out of the box query.
++        if e == me || e.kind(host) != Some(kind) || invisible(host, e) {
++            continue;
++        }
++        if let Some(d) = e.position(host).map(|p| dist(at, p))
++            && d <= range
++        {
++            near.push((d, e));
++        }
++    }
++    near.sort_by(|a, b| a.0.total_cmp(&b.0));
++    for (_, e) in near.into_iter().take(TEAM_MAX.get() as usize) {
++        let Some(info) = host.client_living_snapshot(e) else {
++            continue;
++        };
++        let (Some(name), Some(health)) = (e.name(host), info.health) else {
++            continue;
++        };
++        let max = info.max_health.unwrap_or(20.0).max(1.0);
++        let mut armor = 0;
++        if let Some(worn) = &info.equipment {
++            for stack in worn[2..6].iter().flatten() {
++                armor += armor_points(&stack.item().id(host));
++            }
++        }
++        rows.push(Mate {
++            name,
++            stats: format!("{health:.0} HP  {armor} Armor"),
++            frac: (health / max).clamp(0.0, 1.0),
++        });
++    }
++}
++
++impl Module for TeamHealth {
++    fn def(&self) -> &'static Def {
++        &TEAM_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        lock(&self.state).rows.clear();
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        let mut st = lock(&self.state);
++        st.ticks = st.ticks.wrapping_add(1);
++        if st.ticks % 4 == 0 {
++            st.rows.clear();
++            team_rows(&*host, &mut st.rows);
++        }
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {
++        let st = lock(&self.state);
++        if st.rows.is_empty() || !host.native_corner_shown(Corner::TopRight) {
++            return;
++        }
++        let (mut name_w, mut stats_w) = (0.0f32, 0.0f32);
++        for r in &st.rows {
++            name_w = name_w.max(draw.text_width(&r.name));
++            stats_w = stats_w.max(draw.text_width(&r.stats));
++        }
++        let bar = 44.0;
++        let w = name_w + bar + stats_w + 18.0;
++        let h = st.rows.len() as f32 * 13.0 + 5.0;
++        let (x, y) = module_panel(draw, corners, Corner::TopRight, "team_health", w, h, true);
++        for (i, r) in st.rows.iter().enumerate() {
++            let ry = y + 4.0 + 13.0 * i as f32;
++            draw.text(&r.name, [x + 4.0, ry], 0xFFFF_FFFF, true);
++            let bx = x + name_w + 10.0;
++            let color = if r.frac > 0.6 {
++                0xFF55_FF55
++            } else if r.frac > 0.3 {
++                0xFFFF_C107
++            } else {
++                0xFFFF_5555
++            };
++            draw.fill([bx - 1.0, ry, bar + 2.0, 8.0], 0x8000_0000);
++            draw.fill([bx, ry + 1.0, bar * r.frac, 6.0], color);
++            draw.text(&r.stats, [bx + bar + 4.0, ry], 0xFFFF_FFFF, true);
++        }
++    }
++}
++
++// ---- Warnings ----
++
++static WARN_ARMOR: Setting = Setting::bool("armour", "Armour durability", true);
++static WARN_ARMOR_PCT: Setting =
++    Setting::num("armour_pct", "Armour threshold %", 15.0, 1.0, 90.0, 1.0);
++static WARN_HEALTH: Setting = Setting::bool("health", "Low health", true);
++static WARN_HEALTH_AT: Setting =
++    Setting::num("health_at", "Health threshold (HP)", 6.0, 1.0, 19.0, 1.0);
++static WARN_EFFECT: Setting = Setting::bool("potion", "Effect expiring", true);
++static WARN_EFFECT_SECS: Setting =
++    Setting::num("potion_secs", "Effect warn at (s)", 10.0, 3.0, 60.0, 1.0);
++static WARN_FOOD: Setting = Setting::bool("food", "Low food", true);
++static WARN_FOOD_AT: Setting = Setting::num("food_at", "Food threshold", 6.0, 1.0, 19.0, 1.0);
++static WARN_TOTEMS: Setting = Setting::bool("totems", "Low totems", true);
++static WARN_TOTEMS_AT: Setting =
++    Setting::num("totems_at", "Totems threshold", 1.0, 0.0, 8.0, 1.0);
++static WARN_ARROWS: Setting = Setting::bool("arrows", "Low arrows (bow in hand)", true);
++static WARN_ARROWS_AT: Setting =
++    Setting::num("arrows_at", "Arrows threshold", 8.0, 0.0, 64.0, 1.0);
++static WARN_SOUND: Setting = Setting::bool("sound", "Warning sound", true);
++static WARN_HEIGHT: Setting =
++    Setting::num("offset_y", "Height on screen (%)", 28.0, 5.0, 70.0, 1.0);
++static WARN_DEF: Def = Def::new(
++    "warnings",
++    "Warnings",
++    "Flashing warnings: armour, health, expiring effects, food, totems, arrows.",
++    Cat::Hud,
++    &[
++        &WARN_ARMOR,
++        &WARN_ARMOR_PCT,
++        &WARN_HEALTH,
++        &WARN_HEALTH_AT,
++        &WARN_EFFECT,
++        &WARN_EFFECT_SECS,
++        &WARN_FOOD,
++        &WARN_FOOD_AT,
++        &WARN_TOTEMS,
++        &WARN_TOTEMS_AT,
++        &WARN_ARROWS,
++        &WARN_ARROWS_AT,
++        &WARN_SOUND,
++        &WARN_HEIGHT,
++    ],
++);
++
++/// Kinds of warning, for the sound's cooldown: four armour slots, then these.
++const HEALTH: usize = 4;
++const FOOD: usize = 5;
++const EFFECT: usize = 6;
++const TOTEMS: usize = 7;
++const ARROWS: usize = 8;
++
++struct Warn {
++    active: Vec<(String, u32)>,
++    sounded: [Option<Instant>; 9],
++    /// Most totems carried: nothing is said to someone who never had more than the threshold.
++    max_totems: u32,
++    ticks: u32,
++    since: Option<Instant>,
++}
++
++pub struct Warnings {
++    state: Mutex<Warn>,
++}
++pub static WARNINGS: Warnings = Warnings {
++    state: Mutex::new(Warn {
++        active: Vec::new(),
++        sounded: [None; 9],
++        max_totems: 0,
++        ticks: 0,
++        since: None,
++    }),
++};
++
++fn item(host: &dyn ClientHost, id: &str) -> Option<ItemKey> {
++    Identifier::parse(id).ok().and_then(|id| host.item_key(&id))
++}
++
++/// How many of any of `keys` the inventory and off hand hold.
++fn count(inventory: &[Option<ItemStack>], off: Option<&ItemStack>, keys: &[Option<ItemKey>]) -> u32 {
++    inventory
++        .iter()
++        .flatten()
++        .chain(off)
++        .filter(|s| keys.contains(&Some(s.item())))
++        .map(|s| s.count())
++        .sum()
++}
++
++/// The warnings that hold now, as `(kind, text, colour)`.
++fn warnings(host: &dyn ClientHost, max_totems: &mut u32) -> Vec<(usize, String, u32)> {
++    let mut out = Vec::new();
++    let Some(player) = host.local_player() else {
++        *max_totems = 0;
++        return out;
++    };
++    if WARN_ARMOR.on() {
++        let slots = [EquipmentSlot::Head, EquipmentSlot::Chest, EquipmentSlot::Legs, EquipmentSlot::Feet];
++        for (kind, slot) in slots.into_iter().enumerate() {
++            let Some(stack) = host.local_equipment(slot) else {
++                continue;
++            };
++            let Some((left, max)) = durability(host, &stack) else {
++                continue;
++            };
++            let pct = (100.0 * left as f32 / max as f32).round();
++            if pct <= WARN_ARMOR_PCT.get() {
++                out.push((kind, format!("[!] {} at {pct:.0}%", item_name(host, &stack)), 0xFFAA00));
++            }
++        }
++    }
++    let info = host.client_living_snapshot(player.entity());
++    if WARN_HEALTH.on()
++        && let Some(health) = info.as_ref().and_then(|i| i.health)
++        && health > 0.0
++        && health <= WARN_HEALTH_AT.get()
++    {
++        out.push((HEALTH, format!("[!] Low health: {health:.1} HP"), 0xFF5555));
++    }
++    if WARN_EFFECT.on()
++        && let Some(effects) = info.and_then(|i| i.effects)
++    {
++        let limit = (WARN_EFFECT_SECS.get() * 20.0) as i32;
++        for e in effects {
++            if e.ambient || e.duration < 0 || e.duration > limit {
++                continue;
++            }
++            if !matches!(e.id.category(host), Some(mod_api::EffectCategory::Beneficial)) {
++                continue;
++            }
++            let name = super::common::pretty(&e.id.id(host));
++            let secs = (e.duration + 19) / 20;
++            out.push((EFFECT, format!("[!] {name} ends in {secs}s"), 0x55FFFF));
++        }
++    }
++    if WARN_FOOD.on()
++        && let Some(food) = player.food(host)
++        && food.level <= WARN_FOOD_AT.get() as i32
++    {
++        out.push((FOOD, format!("[!] Low food: {}/20", food.level), 0xFFFF55));
++    }
++    if !WARN_TOTEMS.on() && !WARN_ARROWS.on() {
++        return out;
++    }
++    let Some(inventory) = host.local_inventory() else {
++        return out;
++    };
++    let off = host.local_equipment(EquipmentSlot::OffHand);
++    if WARN_TOTEMS.on() {
++        let n = count(&inventory, off.as_ref(), &[item(host, "minecraft:totem_of_undying")]);
++        let at = WARN_TOTEMS_AT.get() as u32;
++        *max_totems = (*max_totems).max(n);
++        if *max_totems > at && n <= at {
++            let text = if n == 0 { "[!] Out of totems".to_owned() } else { format!("[!] Low totems: {n}") };
++            out.push((TOTEMS, text, 0xFFAA00));
++        }
++    }
++    if WARN_ARROWS.on() {
++        let bows = [item(host, "minecraft:bow"), item(host, "minecraft:crossbow")];
++        let main = host.local_equipment(EquipmentSlot::MainHand);
++        let holds_bow = [main.as_ref(), off.as_ref()]
++            .into_iter()
++            .flatten()
++            .any(|s| bows.contains(&Some(s.item())));
++        if holds_bow {
++            let arrows = [
++                item(host, "minecraft:arrow"),
++                item(host, "minecraft:spectral_arrow"),
++                item(host, "minecraft:tipped_arrow"),
++            ];
++            let n = count(&inventory, off.as_ref(), &arrows);
++            if n <= WARN_ARROWS_AT.get() as u32 {
++                let text = if n == 0 { "[!] Out of arrows".to_owned() } else { format!("[!] Low arrows: {n}") };
++                out.push((ARROWS, text, 0xFFAA00));
++            }
++        }
++    }
++    out
++}
++
++impl Module for Warnings {
++    fn def(&self) -> &'static Def {
++        &WARN_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        let mut st = lock(&self.state);
++        st.active.clear();
++        st.sounded = [None; 9];
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        let mut max_totems = {
++            let mut st = lock(&self.state);
++            st.ticks = st.ticks.wrapping_add(1);
++            if st.ticks % 5 != 0 {
++                return;
++            }
++            st.max_totems
++        };
++        let found = warnings(&*host, &mut max_totems);
++        // The pitch of the sound to play, if a warning is new or due again (every 10 s).
++        let mut pitch = None;
++        {
++            let mut st = lock(&self.state);
++            st.max_totems = max_totems;
++            st.since.get_or_insert_with(Instant::now);
++            st.active.clear();
++            for (kind, text, color) in found {
++                if st.sounded[kind].is_none_or(|t| t.elapsed().as_secs() >= 10) {
++                    st.sounded[kind] = Some(Instant::now());
++                    pitch = Some(if kind == HEALTH { 0.6 } else { 1.2 });
++                }
++                st.active.push((text, color));
++            }
++        }
++        if let Some(pitch) = pitch
++            && WARN_SOUND.on()
++        {
++            let sound = SoundPlay::ui("minecraft:block.note_block.pling").with_pitch(pitch);
++            let _ = host.play_local_sound(&sound, 0);
++        }
++    }
++
++    fn render_gui_post(&self, _host: &dyn ClientHost, draw: &mut dyn DrawContext, _corners: &mut Corners) {
++        let st = lock(&self.state);
++        if st.active.is_empty() {
++            return;
++        }
++        let secs = st.since.map_or(0.0, |s| s.elapsed().as_secs_f32());
++        let flash = 0.78 + 0.22 * (secs * std::f32::consts::PI * 3.0).sin();
++        let alpha = ((flash.clamp(0.0, 1.0) * 255.0) as u32) << 24;
++        let mut w = 0.0f32;
++        for (text, _) in &st.active {
++            w = w.max(draw.text_width(text));
++        }
++        let (bw, bh) = (w + 8.0, st.active.len() as f32 * 14.0);
++        let size = draw.size();
++        let centre = ((size[0] - bw) / 2.0, size[1] * WARN_HEIGHT.get() / 100.0);
++        // Centred until the HUD editor moves it.
++        let (x, y) = crate::hudpos::place("warnings", size, bw, bh, centre);
++        for (i, (text, color)) in st.active.iter().enumerate() {
++            let tw = draw.text_width(text);
++            let (tx, ty) = (x + (bw - tw) / 2.0, y + 14.0 * i as f32);
++            draw.fill([tx - 4.0, ty, tw + 8.0, 12.0], 0xB000_0000);
++            draw.text(text, [tx, ty + 2.0], alpha | *color, true);
++        }
++    }
++}
++
++// ---- Hit Indicator ----
++
++static HIT_MARKER: Setting = Setting::bool("marker", "Crosshair marker", true);
++static HIT_NUMBERS: Setting = Setting::bool("numbers", "Damage numbers", true);
++static HIT_MARKER_TICKS: Setting =
++    Setting::num("marker_ticks", "Marker time (ticks)", 8.0, 3.0, 30.0, 1.0);
++static HIT_NUMBER_TICKS: Setting =
++    Setting::num("number_ticks", "Number time (ticks)", 24.0, 8.0, 60.0, 1.0);
++static HIT_SCALE: Setting = Setting::num("number_scale", "Number size", 1.0, 0.5, 3.0, 0.1);
++static HIT_DEF: Def = Def::new(
++    "hit_indicator",
++    "Hit Indicator",
++    "Crosshair marker and damage numbers when you land a hit.",
++    Cat::Hud,
++    &[&HIT_MARKER, &HIT_NUMBERS, &HIT_MARKER_TICKS, &HIT_NUMBER_TICKS, &HIT_SCALE],
++);
++
++/// Ticks a hit entity is watched for its health to drop.
++const TRACK_TICKS: u32 = 12;
++
++struct Floater {
++    at: [f64; 3],
++    text: String,
++    born: Instant,
++}
++
++struct Hits {
++    /// Entities hit lately: health plus absorption last seen, and ticks left.
++    tracks: Vec<(EntityRef, f32, u32)>,
++    floaters: Vec<Floater>,
++    /// When the marker last showed, and whether for a kill.
++    marker: Option<(Instant, bool)>,
++}
++
++pub struct HitIndicator {
++    state: Mutex<Hits>,
++}
++pub static HIT_INDICATOR: HitIndicator = HitIndicator {
++    state: Mutex::new(Hits { tracks: Vec::new(), floaters: Vec::new(), marker: None }),
++};
++
++/// Health plus absorption, and whether it is dying.
++fn health_of(host: &dyn ClientHost, entity: EntityRef) -> Option<(f32, bool)> {
++    let info = host.client_living_snapshot(entity)?;
++    let dead = info.alive == Some(false);
++    let health = info.health? + info.absorption.unwrap_or(0.0);
++    Some((if dead { 0.0 } else { health }, dead))
++}
++
++fn hits_tick(host: &dyn ClientHost, st: &mut Hits) {
++    let life = HIT_NUMBER_TICKS.get() / 20.0;
++    st.floaters.retain(|f| f.born.elapsed().as_secs_f32() <= life);
++    let Hits { tracks, floaters, marker } = st;
++    tracks.retain_mut(|(entity, last, ttl)| {
++        *ttl = ttl.saturating_sub(1);
++        let Some((now, dead)) = health_of(host, *entity) else {
++            return false;
++        };
++        let lost = *last - now;
++        if lost > 0.04 {
++            *marker = Some((Instant::now(), dead));
++            if HIT_NUMBERS.on()
++                && floaters.len() < 32
++                && let (Some(p), Some([_, height])) = (entity.position(host), entity.bounding_box(host))
++            {
++                let text = if (lost - lost.round()).abs() < 0.05 {
++                    format!("{lost:.0}")
++                } else {
++                    format!("{lost:.1}")
++                };
++                let at = [p[0], height[1] + 0.25, p[2]];
++                floaters.push(Floater { at, text, born: Instant::now() });
++            }
++        }
++        *last = now;
++        !dead && *ttl > 0
++    });
++}
++
++impl Module for HitIndicator {
++    fn def(&self) -> &'static Def {
++        &HIT_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        let mut st = lock(&self.state);
++        st.tracks.clear();
++        st.floaters.clear();
++        st.marker = None;
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        hits_tick(&*host, &mut lock(&self.state));
++    }
++
++    fn client_attack_target(&self, host: &mut dyn ClientHost, event: &mut ClientAttackTargetEvent) -> Flow {
++        for &target in event.targets.iter().take(8) {
++            let Some((health, false)) = health_of(&*host, target) else {
++                continue;
++            };
++            let mut st = lock(&self.state);
++            if let Some(known) = st.tracks.iter_mut().find(|t| t.0 == target) {
++                known.2 = TRACK_TICKS;
++            } else if st.tracks.len() < 32 {
++                st.tracks.push((target, health, TRACK_TICKS));
++            }
++        }
++        Flow::Continue
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, _corners: &mut Corners) {
++        let st = lock(&self.state);
++        let [w, h] = draw.size();
++        if HIT_MARKER.on()
++            && let Some((since, kill)) = st.marker
++        {
++            let age = since.elapsed().as_secs_f32() * 20.0;
++            let life = HIT_MARKER_TICKS.get();
++            if age < life {
++                let alpha = (((1.0 - age / life) * 255.0) as u32) << 24;
++                let color = alpha | if kill { 0xFF5555 } else { 0xFFFFFF };
++                let (cx, cy) = ((w / 2.0).floor(), (h / 2.0).floor());
++                // Four diagonal strokes around the crosshair.
++                for i in 3..=8 {
++                    let i = i as f32;
++                    draw.fill([cx + i, cy + i, 1.0, 1.0], color);
++                    draw.fill([cx - i - 1.0, cy + i, 1.0, 1.0], color);
++                    draw.fill([cx + i, cy - i - 1.0, 1.0, 1.0], color);
++                    draw.fill([cx - i - 1.0, cy - i - 1.0, 1.0, 1.0], color);
++                }
++            }
++        }
++        if !HIT_NUMBERS.on() {
++            return;
++        }
++        let life = HIT_NUMBER_TICKS.get();
++        let scale = HIT_SCALE.get();
++        for f in &st.floaters {
++            let age = f.born.elapsed().as_secs_f32() * 20.0;
++            if age > life {
++                continue;
++            }
++            let at = [f.at[0], f.at[1] + f64::from(age) * 0.04, f.at[2]];
++            let Some([nx, ny, _]) = host.project(at) else {
++                continue;
++            };
++            if nx.abs() > 1.5 || ny.abs() > 1.5 {
++                continue;
++            }
++            // Solid for the first 60% of its life, then fading.
++            let alpha = ((life - age) / (life * 0.4)).clamp(0.05, 1.0);
++            let color = (((alpha * 255.0) as u32) << 24) | 0xFFFF55;
++            let tw = draw.text_width(&f.text) * scale;
++            let px = (nx + 1.0) / 2.0 * w - tw / 2.0;
++            let py = (1.0 - ny) / 2.0 * h - 4.0 * scale;
++            draw.text_scaled(&f.text, [px, py], color, true, scale);
++        }
++    }
++}
+diff --git a/extras/mods/ultimate/src/modules/legit/common.rs b/extras/mods/ultimate/src/modules/legit/common.rs
+new file mode 100644
+index 0000000..4c2b89b
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/legit/common.rs
+@@ -0,0 +1,58 @@
++//! Small helpers shared by the legit modules: locking, compass letters, view geometry, readable
++//! ids and item names. No modules of its own.
++use mod_api::{ClientHost, ItemStack};
++use std::sync::{Mutex, MutexGuard};
++
++/// Locks, taking a poisoned lock as it is.
++pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
++    m.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// The compass letters of a yaw (Minecraft: 0 south, 90 west).
++pub fn compass(yaw: f32) -> &'static str {
++    const POINTS: [&str; 8] = ["S", "SW", "W", "NW", "N", "NE", "E", "SE"];
++    POINTS[((yaw.rem_euclid(360.0) + 22.5) / 45.0) as usize % 8]
++}
++
++/// The unit vector a yaw and pitch look along.
++pub fn look(yaw: f32, pitch: f32) -> [f64; 3] {
++    let (ys, yc) = f64::from(yaw).to_radians().sin_cos();
++    let (ps, pc) = f64::from(pitch).to_radians().sin_cos();
++    [-ys * pc, -ps, yc * pc]
++}
++
++/// The distance between two points.
++pub fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
++    let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
++    (dx * dx + dy * dy + dz * dz).sqrt()
++}
++
++/// `minecraft:deep_dark` as `Deep dark`.
++pub fn pretty(id: &str) -> String {
++    let path = id.split_once(':').map_or(id, |(_, p)| p);
++    let mut out = String::with_capacity(path.len());
++    for (i, c) in path.chars().enumerate() {
++        if i == 0 {
++            out.extend(c.to_uppercase());
++        } else if c == '_' {
++            out.push(' ');
++        } else {
++            out.push(c);
++        }
++    }
++    out
++}
++
++/// A stack's drawn name, or its item id made readable.
++pub fn item_name(host: &dyn ClientHost, stack: &ItemStack) -> String {
++    match stack.display_name_plain(host) {
++        Some(name) => name,
++        None => pretty(&stack.item().id(host)),
++    }
++}
++
++/// A damageable stack's uses left and its durability.
++pub fn durability(host: &dyn ClientHost, stack: &ItemStack) -> Option<(u32, u32)> {
++    let max = host.max_damage(stack.item()).filter(|m| *m > 0)?;
++    Some((max.saturating_sub(stack.damage()), max))
++}
+diff --git a/extras/mods/ultimate/src/modules/legit/huds.rs b/extras/mods/ultimate/src/modules/legit/huds.rs
+new file mode 100644
+index 0000000..7d603dc
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/legit/huds.rs
+@@ -0,0 +1,599 @@
++//! Text and key HUDs: Info, Potion Effects, Session Stats, Keystrokes and Reach Display.
++use super::common::{compass, dist, lock, pretty};
++use crate::hud::{Style, module_box, module_panel};
++use crate::module::*;
++use crate::state::Clicks;
++use mod_api::{
++    ClientHost, Corner, Corners, CrosshairTarget, DrawContext, EntityRef, Flow,
++};
++use std::fmt::Write as _;
++use std::sync::Mutex;
++use std::time::Instant;
++
++// ---- Info ----
++
++static INFO_FPS: Setting = Setting::bool("fps", "FPS", true);
++static INFO_PING: Setting = Setting::bool("ping", "Ping", true);
++static INFO_COORDS: Setting = Setting::bool("coords", "Coordinates", true);
++static INFO_FACING: Setting = Setting::bool("facing", "Facing", true);
++static INFO_BIOME: Setting = Setting::bool("biome", "Biome", false);
++static INFO_LAYOUT: Setting = Setting::choice("layout", "Layout", 0, &["One line", "Two lines"]);
++static INFO_DEF: Def = Def::new(
++    "info",
++    "Info",
++    "FPS, ping, coordinates and facing in one compact box.",
++    Cat::Hud,
++    &[&INFO_FPS, &INFO_PING, &INFO_COORDS, &INFO_FACING, &INFO_BIOME, &INFO_LAYOUT],
++);
++
++pub struct Info {
++    text: Mutex<String>,
++}
++pub static INFO: Info = Info { text: Mutex::new(String::new()) };
++
++/// A separator, unless the line is empty so far.
++fn sep(out: &mut String) {
++    if !out.is_empty() && !out.ends_with('\n') {
++        out.push_str("  |  ");
++    }
++}
++
++fn info_text(host: &dyn ClientHost, out: &mut String) {
++    let Some(player) = host.local_player() else {
++        return;
++    };
++    let entity = player.entity();
++    let session = host.client_session();
++    if INFO_FPS.on()
++        && let Some(stats) = session.client_frame_stats()
++    {
++        let _ = write!(out, "{} FPS", stats.fps.round() as i32);
++    }
++    if INFO_PING.on()
++        && let Some(ms) = session.client_latency()
++    {
++        sep(out);
++        let _ = write!(out, "{ms} ms");
++    }
++    let first = out.len();
++    if INFO_LAYOUT.index() == 1 && first > 0 {
++        out.push('\n');
++    }
++    let second = out.len();
++    let Some(p) = entity.position(host) else {
++        return;
++    };
++    let block = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
++    if INFO_COORDS.on() {
++        sep(out);
++        let _ = write!(out, "{} {} {}", block[0], block[1], block[2]);
++    }
++    if INFO_FACING.on()
++        && let Some([yaw, _]) = host.local_rotation()
++    {
++        sep(out);
++        out.push_str(compass(yaw));
++    }
++    if INFO_BIOME.on()
++        && let Some(level) = session.client_level()
++        && let Some(biome) = level.client_biome(host, block)
++    {
++        sep(out);
++        out.push_str(&pretty(&biome));
++    }
++    // Nothing on the second line: drop its break.
++    if out.len() == second {
++        out.truncate(first);
++    }
++}
++
++impl Module for Info {
++    fn def(&self) -> &'static Def {
++        &INFO_DEF
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        let mut text = std::mem::take(&mut *lock(&self.text));
++        text.clear();
++        info_text(&*host, &mut text);
++        *lock(&self.text) = text;
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {
++        let text = lock(&self.text);
++        module_box(host, draw, corners, Corner::TopLeft, "info", &text);
++    }
++}
++
++// ---- Potion Effects ----
++
++static POTION_DEF: Def = Def::new(
++    "potion_effects",
++    "Potion Effects",
++    "Active effects with time left.",
++    Cat::Hud,
++    &[],
++);
++
++struct Potions {
++    /// Each effect's line and whether it is about to run out.
++    rows: Vec<(String, bool)>,
++    ticks: u32,
++}
++
++pub struct PotionEffects {
++    state: Mutex<Potions>,
++}
++pub static POTION_EFFECTS: PotionEffects =
++    PotionEffects { state: Mutex::new(Potions { rows: Vec::new(), ticks: 0 }) };
++
++fn roman(n: i32, out: &mut String) {
++    match n {
++        1 => out.push('I'),
++        2 => out.push_str("II"),
++        3 => out.push_str("III"),
++        4 => out.push_str("IV"),
++        5 => out.push_str("V"),
++        _ => {
++            let _ = write!(out, "{n}");
++        }
++    }
++}
++
++fn potion_rows(host: &dyn ClientHost, rows: &mut Vec<(String, bool)>) {
++    let Some(player) = host.local_player() else {
++        return;
++    };
++    let Some(effects) = host.client_living_snapshot(player.entity()).and_then(|s| s.effects) else {
++        return;
++    };
++    for e in effects {
++        let mut line = pretty(&e.id.id(host));
++        line.push(' ');
++        roman(e.amplifier + 1, &mut line);
++        if e.duration < 0 {
++            line.push_str("  ∞");
++        } else {
++            let s = e.duration / 20;
++            let _ = write!(line, "  {}:{:02}", s / 60, s % 60);
++        }
++        rows.push((line, (0..100).contains(&e.duration)));
++    }
++}
++
++impl Module for PotionEffects {
++    fn def(&self) -> &'static Def {
++        &POTION_DEF
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        let mut rows = std::mem::take(&mut lock(&self.state).rows);
++        rows.clear();
++        potion_rows(&*host, &mut rows);
++        let mut st = lock(&self.state);
++        st.rows = rows;
++        st.ticks = st.ticks.wrapping_add(1);
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {
++        let st = lock(&self.state);
++        if st.rows.is_empty() || !host.native_corner_shown(Corner::TopRight) {
++            return;
++        }
++        let mut w = 0.0f32;
++        for (line, _) in &st.rows {
++            w = w.max(draw.text_width(line));
++        }
++        let h = st.rows.len() as f32 * 10.0 + 2.0;
++        let (x, y) = module_panel(draw, corners, Corner::TopRight, "potion_effects", w + 4.0, h, true);
++        let ink = Style::of(&crate::config::get()).ink;
++        let blink = (st.ticks / 5) % 2 == 0;
++        for (i, (line, urgent)) in st.rows.iter().enumerate() {
++            let color = match (*urgent, blink) {
++                (true, true) => 0xFFFF_5555,
++                (true, false) => 0x66FF_5555,
++                _ => ink,
++            };
++            draw.text(line, [x + 2.0, y + 2.0 + 10.0 * i as f32], color, true);
++        }
++    }
++}
++
++// ---- Session Stats ----
++
++static STATS_RESET: Setting = Setting::bool("reset_now", "Reset stats now", false);
++static STATS_ORES: Setting = Setting::bool("ores", "Show ores mined", true);
++static STATS_DEF: Def = Def::new(
++    "session_stats",
++    "Session Stats",
++    "Play time, ores mined, mobs killed and distance walked.",
++    Cat::Hud,
++    &[&STATS_RESET, &STATS_ORES],
++);
++
++const ORES: [&str; 5] = ["Diamond", "Ancient debris", "Gold", "Iron", "Coal"];
++
++struct Stats {
++    start: Option<Instant>,
++    walked: f64,
++    last: Option<[f64; 3]>,
++    kills: u32,
++    ores: [u32; 5],
++    /// Mobs hit lately, with the ticks they are still watched.
++    attacked: Vec<(EntityRef, u32)>,
++    /// The ore being mined.
++    aim: Option<([i32; 3], usize)>,
++    text: String,
++}
++
++impl Stats {
++    const fn new() -> Self {
++        Stats {
++            start: None,
++            walked: 0.0,
++            last: None,
++            kills: 0,
++            ores: [0; 5],
++            attacked: Vec::new(),
++            aim: None,
++            text: String::new(),
++        }
++    }
++}
++
++pub struct SessionStats {
++    state: Mutex<Stats>,
++}
++pub static SESSION_STATS: SessionStats = SessionStats { state: Mutex::new(Stats::new()) };
++
++/// Which of [`ORES`] a block state is.
++fn ore(state: &str) -> Option<usize> {
++    match state.strip_prefix("minecraft:").unwrap_or(state) {
++        "diamond_ore" | "deepslate_diamond_ore" => Some(0),
++        "ancient_debris" => Some(1),
++        "gold_ore" | "deepslate_gold_ore" | "nether_gold_ore" => Some(2),
++        "iron_ore" | "deepslate_iron_ore" => Some(3),
++        "coal_ore" | "deepslate_coal_ore" => Some(4),
++        _ => None,
++    }
++}
++
++fn stats_tick(host: &dyn ClientHost, st: &mut Stats) {
++    let Some(player) = host.local_player() else {
++        st.last = None;
++        st.aim = None;
++        st.attacked.clear();
++        return;
++    };
++    let start = *st.start.get_or_insert_with(Instant::now);
++    let entity = player.entity();
++
++    // Distance on foot; a jump of 8 blocks or more is a teleport.
++    let pos = entity.position(host);
++    if let (Some(p), Some(last)) = (pos, st.last)
++        && entity.is_passenger(host) != Some(true)
++        && !host.local_is_fall_flying()
++    {
++        let (dx, dz) = (p[0] - last[0], p[2] - last[2]);
++        let d = (dx * dx + dz * dz).sqrt();
++        if d < 8.0 {
++            st.walked += d;
++        }
++    }
++    st.last = pos;
++
++    // Ores: the block attacked under the crosshair counts once it turns into air.
++    let level = host.client_session().client_level();
++    if let (Some((at, which)), Some(level)) = (st.aim, level)
++        && level
++            .block_state(host, at)
++            .and_then(|s| host.block_state_string(s))
++            .is_some_and(|name| matches!(name.as_str(), "minecraft:air" | "minecraft:cave_air"))
++    {
++        st.ores[which] += 1;
++        st.aim = None;
++    }
++    if host.mapping("key.attack").ok().flatten().is_some_and(|m| m.down) {
++        if let Some(CrosshairTarget::Block { pos, state, .. }) = host.crosshair_target()
++            && let Some(which) = host.block_state_string(state).as_deref().and_then(ore)
++        {
++            st.aim = Some(([pos.x, pos.y, pos.z], which));
++        }
++    } else {
++        st.aim = None;
++    }
++
++    // Kills: a mob hit in the last 3 seconds that is now dying.
++    let mut kills = 0;
++    st.attacked.retain_mut(|(mob, ttl)| {
++        *ttl = ttl.saturating_sub(1);
++        match host.client_living_snapshot(*mob) {
++            Some(l) if l.alive == Some(false) => {
++                kills += 1;
++                false
++            }
++            Some(_) => *ttl > 0,
++            None => false,
++        }
++    });
++    st.kills += kills;
++
++    let t = start.elapsed().as_secs();
++    st.text.clear();
++    let _ = write!(
++        st.text,
++        "Time: {}:{:02}:{:02}\nWalked: {} blocks\nMobs killed: {}",
++        t / 3600,
++        t / 60 % 60,
++        t % 60,
++        st.walked as u64,
++        st.kills
++    );
++    if STATS_ORES.on() {
++        for (name, n) in ORES.iter().zip(st.ores) {
++            if n > 0 {
++                let _ = write!(st.text, "\n{name}: {n}");
++            }
++        }
++    }
++}
++
++impl Module for SessionStats {
++    fn def(&self) -> &'static Def {
++        &STATS_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        let mut st = lock(&self.state);
++        st.attacked.clear();
++        st.aim = None;
++        st.last = None;
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        if STATS_RESET.on() {
++            STATS_RESET.set(0.0);
++            *lock(&self.state) = Stats::new();
++        }
++        stats_tick(&*host, &mut lock(&self.state));
++    }
++
++    fn client_attack_target(&self, host: &mut dyn ClientHost, event: &mut ClientAttackTargetEvent) -> Flow {
++        let host: &dyn ClientHost = &*host;
++        let player_kind = host.local_player().and_then(|p| p.entity().kind(host));
++        for &target in event.targets.iter().take(8) {
++            if host.client_living_snapshot(target).is_none() || target.kind(host) == player_kind {
++                continue;
++            }
++            let mut st = lock(&self.state);
++            if let Some(known) = st.attacked.iter_mut().find(|(e, _)| *e == target) {
++                known.1 = 60;
++            } else if st.attacked.len() < 32 {
++                st.attacked.push((target, 60));
++            }
++        }
++        Flow::Continue
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {
++        let st = lock(&self.state);
++        module_box(host, draw, corners, Corner::TopLeft, "session_stats", &st.text);
++    }
++}
++
++// ---- Keystrokes ----
++
++static KEYS_SIZE: Setting = Setting::choice("style", "Size", 0, &["Compact", "Classic"]);
++static KEYS_MOUSE: Setting = Setting::bool("mouse", "Show mouse buttons", true);
++static KEYS_CPS: Setting = Setting::bool("cps", "Show CPS on mouse buttons", true);
++static KEYS_SPACE: Setting = Setting::bool("space", "Show space bar", true);
++static KEYS_DEF: Def = Def::new(
++    "keystrokes",
++    "Keystrokes",
++    "WASD, mouse buttons with CPS and the space bar.",
++    Cat::Hud,
++    &[&KEYS_SIZE, &KEYS_MOUSE, &KEYS_CPS, &KEYS_SPACE],
++);
++
++/// Forward, left, back, right, attack, use, jump.
++const MAPPINGS: [&str; 7] = [
++    "key.forward",
++    "key.left",
++    "key.back",
++    "key.right",
++    "key.attack",
++    "key.use",
++    "key.jump",
++];
++
++struct Keys {
++    down: [bool; 7],
++    clicks: Option<[Clicks; 2]>,
++    /// A mouse or keyboard press was heard: it counts clicks, not the tick's mapping reads.
++    heard: bool,
++    started: Option<Instant>,
++    cps: [String; 2],
++}
++
++impl Keys {
++    fn click(&mut self, button: usize) {
++        let now = self.started.get_or_insert_with(Instant::now).elapsed().as_secs_f64() + 1.0;
++        self.clicks.get_or_insert_with(Default::default)[button].click(now);
++    }
++}
++
++pub struct Keystrokes {
++    state: Mutex<Keys>,
++}
++pub static KEYSTROKES: Keystrokes = Keystrokes {
++    state: Mutex::new(Keys {
++        down: [false; 7],
++        clicks: None,
++        heard: false,
++        started: None,
++        cps: [String::new(), String::new()],
++    }),
++};
++
++/// One key: its box, its label and an optional second line.
++fn key(draw: &mut dyn DrawContext, rect: [f32; 4], label: &str, down: bool, sub: Option<&str>) {
++    let [x, y, w, h] = rect;
++    draw.fill(rect, if down { 0xC0FF_FFFF } else { 0x9000_0000 });
++    let color = if down { 0xFF00_0000 } else { 0xFFFF_FFFF };
++    let lw = draw.text_width(label);
++    match sub {
++        None => draw.text(label, [x + (w - lw) / 2.0, y + (h - 8.0) / 2.0], color, !down),
++        Some(sub) => {
++            draw.text(label, [x + (w - lw) / 2.0, y + 2.0], color, false);
++            let sw = draw.text_width(sub);
++            draw.text(sub, [x + (w - sw) / 2.0, y + 11.0], color, false);
++        }
++    }
++}
++
++impl Module for Keystrokes {
++    fn def(&self) -> &'static Def {
++        &KEYS_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        let mut st = lock(&self.state);
++        st.down = [false; 7];
++        st.clicks = None;
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        let mut down = [false; 7];
++        for (d, name) in down.iter_mut().zip(MAPPINGS) {
++            *d = host.mapping(name).ok().flatten().is_some_and(|m| m.down);
++        }
++        let playing = host.playing();
++        let mut st = lock(&self.state);
++        if !st.heard && playing {
++            // Touch taps and controller presses set the mappings without a key event.
++            for button in 0..2 {
++                if down[4 + button] && !st.down[4 + button] {
++                    st.click(button);
++                }
++            }
++        }
++        st.down = down;
++        let now = st.started.map_or(0.0, |s| s.elapsed().as_secs_f64() + 1.0);
++        let n = match &st.clicks {
++            Some(c) => [c[0].per_second(now), c[1].per_second(now)],
++            None => [0, 0],
++        };
++        for (text, n) in st.cps.iter_mut().zip(n) {
++            text.clear();
++            let _ = write!(text, "{n} CPS");
++        }
++    }
++
++    fn key_mapping_pre(&self, _host: &mut dyn ClientHost, event: &mut KeyMappingPreEvent) -> Flow {
++        if event.pressed {
++            let button = match &*event.mapping {
++                "key.attack" => 0,
++                "key.use" => 1,
++                _ => return Flow::Continue,
++            };
++            let mut st = lock(&self.state);
++            st.heard = true;
++            st.click(button);
++        }
++        Flow::Continue
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {
++        if !host.native_corner_shown(Corner::BottomLeft) {
++            return;
++        }
++        let small = KEYS_SIZE.index() == 0;
++        let (k, gap) = if small { (14.0f32, 1.0f32) } else { (20.0, 2.0) };
++        let w = 3.0 * k + 2.0 * gap;
++        let mouse_h = if KEYS_CPS.on() { 20.0 } else { k };
++        let space_h = if small { 6.0 } else { 10.0 };
++        let mut h = 2.0 * k + gap;
++        if KEYS_MOUSE.on() {
++            h += gap + mouse_h;
++        }
++        if KEYS_SPACE.on() {
++            h += gap + space_h;
++        }
++        let (x, y) = module_panel(draw, corners, Corner::BottomLeft, "keystrokes", w, h, false);
++        let st = lock(&self.state);
++        key(draw, [x + k + gap, y, k, k], "W", st.down[0], None);
++        let mut row = y + k + gap;
++        key(draw, [x, row, k, k], "A", st.down[1], None);
++        key(draw, [x + k + gap, row, k, k], "S", st.down[2], None);
++        key(draw, [x + 2.0 * (k + gap), row, k, k], "D", st.down[3], None);
++        row += k + gap;
++        if KEYS_MOUSE.on() {
++            let mw = (w - gap) / 2.0;
++            let cps = KEYS_CPS.on();
++            let left = cps.then_some(st.cps[0].as_str());
++            let right = cps.then_some(st.cps[1].as_str());
++            key(draw, [x, row, mw, mouse_h], "LMB", st.down[4], left);
++            key(draw, [x + mw + gap, row, w - mw - gap, mouse_h], "RMB", st.down[5], right);
++            row += mouse_h + gap;
++        }
++        if KEYS_SPACE.on() {
++            key(draw, [x, row, w, space_h], "", st.down[6], None);
++            let line = if st.down[6] { 0xFF00_0000 } else { 0xFFAA_AAAA };
++            draw.fill([x + (w - 14.0) / 2.0, row + space_h / 2.0, 14.0, 1.0], line);
++        }
++    }
++}
++
++// ---- Reach Display ----
++
++static REACH_DEF: Def = Def::new(
++    "reach",
++    "Reach Display",
++    "Distance of your last melee hit.",
++    Cat::Hud,
++    &[],
++);
++
++pub struct Reach {
++    /// When the last hit was, and its line.
++    state: Mutex<(Option<Instant>, String)>,
++}
++pub static REACH: Reach = Reach { state: Mutex::new((None, String::new())) };
++
++/// From the player's eyes to the nearest point of the target's box.
++fn reach_to(host: &dyn ClientHost, target: EntityRef) -> Option<f64> {
++    host.client_living_snapshot(target)?;
++    let eye = host.local_player()?.entity().eye_position(host)?;
++    let [lo, hi] = target.bounding_box(host)?;
++    let near = [
++        eye[0].max(lo[0]).min(hi[0]),
++        eye[1].max(lo[1]).min(hi[1]),
++        eye[2].max(lo[2]).min(hi[2]),
++    ];
++    Some(dist(eye, near))
++}
++
++impl Module for Reach {
++    fn def(&self) -> &'static Def {
++        &REACH_DEF
++    }
++
++    fn client_attack_target(&self, host: &mut dyn ClientHost, event: &mut ClientAttackTargetEvent) -> Flow {
++        if let Some(&target) = event.targets.first()
++            && let Some(d) = reach_to(&*host, target)
++        {
++            let mut st = lock(&self.state);
++            st.0 = Some(Instant::now());
++            st.1.clear();
++            let _ = write!(st.1, "{d:.2} blocks");
++        }
++        Flow::Continue
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {
++        let st = lock(&self.state);
++        if st.0.is_some_and(|t| t.elapsed().as_secs_f32() < 2.0) {
++            module_box(host, draw, corners, Corner::TopLeft, "reach", &st.1);
++        }
++    }
++}
 diff --git a/extras/mods/ultimate/src/modules/legit/mod.rs b/extras/mods/ultimate/src/modules/legit/mod.rs
 new file mode 100644
-index 0000000..e1dcd77
+index 0000000..23b8534
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/legit/mod.rs
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,40 @@
 +//! Legit modules (PvP, Visual, Utility, Performance and module HUDs): fine on any server.
 +use crate::module::Module;
 +
 +mod basics;
++mod combat_huds;
++mod common;
++mod huds;
++mod utility;
++mod visual;
++mod world;
 +
 +/// This area's modules, in GUI order.
 +pub static LIST: &[&dyn Module] = &[
-+    &basics::TOGGLE_SPRINT,
-+    &basics::NO_HURT_CAM,
++    &huds::INFO,
++    &huds::KEYSTROKES,
++    &huds::POTION_EFFECTS,
++    &huds::REACH,
++    &huds::SESSION_STATS,
++    &combat_huds::ENTITY_INSPECTOR,
++    &combat_huds::HIT_INDICATOR,
++    &combat_huds::WARNINGS,
++    &combat_huds::TEAM_HEALTH,
++    &world::MINIMAP,
++    &world::CHUNK_BORDERS,
++    &world::DEATH_MARKER,
++    &visual::FREELOOK,
 +    &basics::FOV,
++    &basics::NO_HURT_CAM,
++    &visual::NO_OVERLAYS,
++    &visual::OWN_NAMETAG,
++    &visual::TOOLTIPS,
++    &basics::TOGGLE_SPRINT,
++    &utility::TOGGLE_SNEAK,
++    &utility::AUTO_GG,
++    &utility::CHAT_PLUS,
++    &utility::TOOL_SAFETY,
++    &utility::ALWAYS_LAN,
 +    &basics::UNFOCUSED_FPS,
++    &utility::PERFORMANCE_BOOST,
 +];
+diff --git a/extras/mods/ultimate/src/modules/legit/utility.rs b/extras/mods/ultimate/src/modules/legit/utility.rs
+new file mode 100644
+index 0000000..3078278
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/legit/utility.rs
+@@ -0,0 +1,449 @@
++//! Utility and performance modules: Toggle Sneak, Always LAN, Auto GG, ChatPlus, Tool Safety and
++//! Performance Boost.
++use super::common::{durability, item_name, lock};
++use crate::module::*;
++use mod_api::{
++    ClientHost, ClientOption, ClientOptionValue, EquipmentSlot, Flow, Identifier,
++    InteractionKey, InteractionKeyMappingTriggeredEvent, ItemKey, ItemStack, SoundPlay, Text,
++};
++use std::sync::Mutex;
++use std::time::Instant;
++
++// ---- Toggle Sneak ----
++
++static SNEAK_DEF: Def = Def::new(
++    "toggle_sneak",
++    "Toggle Sneak",
++    "Tap the sneak key once to keep sneaking.",
++    Cat::Utility,
++    &[],
++);
++
++pub struct ToggleSneak {
++    /// The key last tick, and whether sneaking is latched on.
++    state: Mutex<(bool, bool)>,
++}
++pub static TOGGLE_SNEAK: ToggleSneak = ToggleSneak { state: Mutex::new((false, false)) };
++
++impl Module for ToggleSneak {
++    fn def(&self) -> &'static Def {
++        &SNEAK_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        *lock(&self.state) = (false, false);
++    }
++
++    fn wants_movement_input(&self) -> bool {
++        true
++    }
++
++    fn movement_input(&self, _host: &dyn ClientHost, event: &mut MovementInputEvent) {
++        let mut st = lock(&self.state);
++        let held = event.sneak;
++        if held && !st.0 {
++            st.1 = !st.1;
++        }
++        st.0 = held;
++        event.sneak = st.1;
++    }
++}
++
++// ---- Always LAN ----
++
++static LAN_DEF: Def = Def::new(
++    "always_lan",
++    "Always LAN",
++    "Opens your worlds to LAN (needs cheats allowed). Anyone on your network can join.",
++    Cat::Utility,
++    &[],
++);
++
++struct Lan {
++    ticks: u32,
++    /// Ticks seen in an own world, then whether this join was dealt with.
++    seen: u32,
++    done: bool,
++}
++
++pub struct AlwaysLan {
++    state: Mutex<Lan>,
++}
++pub static ALWAYS_LAN: AlwaysLan =
++    AlwaysLan { state: Mutex::new(Lan { ticks: 0, seen: 0, done: false }) };
++
++impl Module for AlwaysLan {
++    fn def(&self) -> &'static Def {
++        &LAN_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        let mut st = lock(&self.state);
++        st.seen = 0;
++        st.done = false;
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        {
++            let mut st = lock(&self.state);
++            st.ticks = st.ticks.wrapping_add(1);
++            if st.ticks % 10 != 0 {
++                return;
++            }
++        }
++        let server = host.client_session().client_server();
++        let loaded = host.local_player().is_some();
++        let publish = {
++            let mut st = lock(&self.state);
++            match server {
++                // Left the world: publish again after the next join.
++                None => {
++                    st.seen = 0;
++                    st.done = false;
++                    false
++                }
++                Some(s) if s.integrated_local && loaded && !st.done => {
++                    // Wait a second so the join has settled and the chat line is seen.
++                    st.seen += 1;
++                    st.done = st.seen >= 2;
++                    st.done
++                }
++                Some(_) => false,
++            }
++        };
++        if publish {
++            let _ = host.send_chat("/publish");
++        }
++    }
++}
++
++// ---- Auto GG ----
++
++static GG_TEXT: Setting = Setting::choice("text", "Message", 0, &["gg", "gg wp", "good game"]);
++static GG_DELAY: Setting = Setting::num("delay", "Delay (seconds)", 1.0, 0.5, 5.0, 0.5);
++static GG_COOLDOWN: Setting = Setting::num("cooldown", "Cooldown (seconds)", 30.0, 10.0, 120.0, 5.0);
++static GG_DEF: Def = Def::new(
++    "auto_gg",
++    "Auto GG",
++    "Says gg once when a game ends.",
++    Cat::Utility,
++    &[&GG_TEXT, &GG_DELAY, &GG_COOLDOWN],
++);
++
++const GG_PATTERNS: [&str; 10] = [
++    "winner!",
++    "you won!",
++    "victory!",
++    "game over",
++    "has won the game",
++    "wins the game",
++    "1st killer",
++    "1st place",
++    "won the game",
++    "the game has ended",
++];
++
++struct Gg {
++    /// Ticks until the message is sent.
++    pending: Option<u32>,
++    sent: Option<Instant>,
++}
++
++pub struct AutoGg {
++    state: Mutex<Gg>,
++}
++pub static AUTO_GG: AutoGg = AutoGg { state: Mutex::new(Gg { pending: None, sent: None }) };
++
++impl Module for AutoGg {
++    fn def(&self) -> &'static Def {
++        &GG_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        lock(&self.state).pending = None;
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        {
++            let mut st = lock(&self.state);
++            match st.pending {
++                None => return,
++                Some(0) => {
++                    st.pending = None;
++                    st.sent = Some(Instant::now());
++                }
++                Some(n) => {
++                    st.pending = Some(n - 1);
++                    return;
++                }
++            }
++        }
++        let _ = host.send_chat(GG_TEXT.choice_name());
++    }
++
++    fn client_chat_received(&self, host: &mut dyn ClientHost, event: &mut ClientChatReceivedEvent) -> Flow {
++        // System messages only, so players can't set it off by typing a keyword.
++        if !event.system || event.overlay {
++            return Flow::Continue;
++        }
++        let Ok(line) = host.text_string(&event.message) else {
++            return Flow::Continue;
++        };
++        let line = line.to_lowercase();
++        let mut st = lock(&self.state);
++        let cooling = st
++            .sent
++            .is_some_and(|t| t.elapsed().as_secs_f32() < GG_COOLDOWN.get());
++        if st.pending.is_none() && !cooling && GG_PATTERNS.iter().any(|p| line.contains(p)) {
++            st.pending = Some((GG_DELAY.get() * 20.0) as u32);
++        }
++        Flow::Continue
++    }
++}
++
++// ---- ChatPlus ----
++
++static CHAT_HIGHLIGHT: Setting = Setting::bool("highlight", "Highlight mentions of my name", true);
++static CHAT_SOUND: Setting = Setting::bool("sound", "Ping on mention", true);
++static CHAT_DEF: Def = Def::new(
++    "chat_plus",
++    "ChatPlus",
++    "Highlights your name in chat.",
++    Cat::Utility,
++    &[&CHAT_HIGHLIGHT, &CHAT_SOUND],
++);
++
++pub struct ChatPlus {
++    /// The player's name in lower case.
++    name: Mutex<String>,
++}
++pub static CHAT_PLUS: ChatPlus = ChatPlus { name: Mutex::new(String::new()) };
++
++impl Module for ChatPlus {
++    fn def(&self) -> &'static Def {
++        &CHAT_DEF
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        if !lock(&self.name).is_empty() {
++            return;
++        }
++        let host: &dyn ClientHost = &*host;
++        if let Some(name) = host.local_player().and_then(|p| p.entity().name(host)) {
++            *lock(&self.name) = name.to_lowercase();
++        }
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        lock(&self.name).clear();
++    }
++
++    fn client_chat_received(&self, host: &mut dyn ClientHost, event: &mut ClientChatReceivedEvent) -> Flow {
++        if event.overlay || host.local_player().is_some_and(|p| p.uuid() == event.sender) {
++            return Flow::Continue;
++        }
++        let Ok(line) = host.text_string(&event.message) else {
++            return Flow::Continue;
++        };
++        let line = line.to_lowercase();
++        let mentioned = {
++            let name = lock(&self.name);
++            // Not your own line echoed back.
++            !name.is_empty()
++                && line.contains(name.as_str())
++                && !line.starts_with(&format!("<{}>", name.as_str()))
++                && !line.starts_with(&format!("{}:", name.as_str()))
++        };
++        if !mentioned {
++            return Flow::Continue;
++        }
++        if CHAT_HIGHLIGHT.on() {
++            let original = event.message.clone();
++            *event.message = Text::literal("§6§l@ §r").append(original);
++        }
++        if CHAT_SOUND.on() {
++            let sound = SoundPlay::ui("minecraft:block.note_block.pling").with_pitch(1.6);
++            let _ = host.play_local_sound(&sound, 0);
++        }
++        Flow::Continue
++    }
++}
++
++// ---- Tool Safety ----
++
++static TOOL_PERCENT: Setting =
++    Setting::num("percent", "Warn below (% durability)", 10.0, 1.0, 50.0, 1.0);
++static TOOL_LEFT: Setting =
++    Setting::num("minleft", "Or when uses left are below", 15.0, 1.0, 100.0, 1.0);
++static TOOL_REFUSE: Setting = Setting::bool("refuse", "Refuse to swing with a low tool", false);
++static TOOL_ELYTRA: Setting = Setting::bool("elytra", "Elytra warning while gliding", true);
++static TOOL_DEF: Def = Def::new(
++    "tool_safety",
++    "ToolSafety",
++    "Warns (and can stop you) before a tool or elytra breaks.",
++    Cat::Utility,
++    &[&TOOL_PERCENT, &TOOL_LEFT, &TOOL_REFUSE, &TOOL_ELYTRA],
++);
++
++struct Tool {
++    /// Ticks until the next repeat of the warning.
++    wait: u32,
++    /// The low item in hand last warned about.
++    last: Option<ItemKey>,
++}
++
++pub struct ToolSafety {
++    state: Mutex<Tool>,
++}
++pub static TOOL_SAFETY: ToolSafety = ToolSafety { state: Mutex::new(Tool { wait: 0, last: None }) };
++
++/// The uses left, when the stack is nearly broken.
++fn low(host: &dyn ClientHost, stack: &ItemStack) -> Option<u32> {
++    let (left, max) = durability(host, stack)?;
++    let low = left <= TOOL_LEFT.get() as u32 || left as f32 * 100.0 / max as f32 <= TOOL_PERCENT.get();
++    low.then_some(left)
++}
++
++fn tool_warn(host: &mut dyn ClientHost, stack: &ItemStack, left: u32) {
++    let line = format!("§cLow durability: {} ({left} left)", item_name(&*host, stack));
++    let _ = host.show_action_bar(Text::literal(line));
++}
++
++impl Module for ToolSafety {
++    fn def(&self) -> &'static Def {
++        &TOOL_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        let mut st = lock(&self.state);
++        st.wait = 0;
++        st.last = None;
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        let elytra = Identifier::parse("minecraft:elytra")
++            .ok()
++            .and_then(|id| host.item_key(&id));
++        let hand = host
++            .local_equipment(EquipmentSlot::MainHand)
++            .filter(|s| Some(s.item()) != elytra)
++            .and_then(|s| low(&*host, &s).map(|left| (s, left)));
++        let wings = if TOOL_ELYTRA.on() && host.local_is_fall_flying() {
++            host.local_equipment(EquipmentSlot::Chest)
++                .filter(|s| Some(s.item()) == elytra)
++                .and_then(|s| low(&*host, &s).map(|left| (s, left)))
++        } else {
++            None
++        };
++        let mut warn = None;
++        {
++            let mut st = lock(&self.state);
++            st.wait = st.wait.saturating_sub(1);
++            // A newly held low tool warns at once.
++            if let Some((stack, _)) = &hand
++                && st.last != Some(stack.item())
++            {
++                st.wait = 0;
++            }
++            st.last = hand.as_ref().map(|(s, _)| s.item());
++            if st.wait == 0
++                && let Some(found) = wings.or(hand)
++            {
++                st.wait = 100;
++                warn = Some(found);
++            }
++        }
++        if let Some((stack, left)) = warn {
++            tool_warn(host, &stack, left);
++        }
++    }
++
++    fn interaction_key_mapping_triggered(
++        &self,
++        host: &mut dyn ClientHost,
++        event: &mut InteractionKeyMappingTriggeredEvent,
++    ) -> Flow {
++        if !TOOL_REFUSE.on() || event.key != InteractionKey::Attack {
++            return Flow::Continue;
++        }
++        let Some(stack) = host.local_equipment(EquipmentSlot::MainHand) else {
++            return Flow::Continue;
++        };
++        let Some(left) = low(&*host, &stack) else {
++            return Flow::Continue;
++        };
++        tool_warn(host, &stack, left);
++        event.swing_hand = false;
++        Flow::Cancel
++    }
++}
++
++// ---- Performance Boost ----
++
++static BOOST_ENTITIES: Setting =
++    Setting::num("entities", "Entity distance (%)", 75.0, 50.0, 100.0, 5.0);
++static BOOST_PARTICLES: Setting = Setting::bool("particles", "Fewer particles", true);
++static BOOST_BLEND: Setting = Setting::bool("blend", "Cheaper biome blending", true);
++static BOOST_SIMULATION: Setting = Setting::bool("simulation", "Simulation distance 8", true);
++static BOOST_DEF: Def = Def::new(
++    "performance_boost",
++    "Performance Boost",
++    "Applies fast video settings and restores yours when switched off.",
++    Cat::Performance,
++    &[&BOOST_ENTITIES, &BOOST_PARTICLES, &BOOST_BLEND, &BOOST_SIMULATION],
++);
++
++/// The options as they were.
++#[derive(Clone, Copy)]
++struct Saved {
++    entities: f32,
++    particles: u8,
++    blend: i32,
++    simulation: i32,
++}
++
++pub struct PerformanceBoost {
++    saved: Mutex<Option<Saved>>,
++}
++pub static PERFORMANCE_BOOST: PerformanceBoost = PerformanceBoost { saved: Mutex::new(None) };
++
++impl Module for PerformanceBoost {
++    fn def(&self) -> &'static Def {
++        &BOOST_DEF
++    }
++
++    fn enable(&self, host: &mut dyn ClientHost) {
++        let now = host.graphics_options();
++        let saved = Saved {
++            entities: now.entity_distance,
++            particles: now.particles,
++            blend: now.biome_blend,
++            simulation: now.simulation_distance,
++        };
++        *lock(&self.saved) = Some(saved);
++        let entities = f64::from(BOOST_ENTITIES.get()) / 100.0;
++        let _ = host.set_client_option(ClientOption::EntityDistance, ClientOptionValue::Float(entities));
++        if BOOST_PARTICLES.on() && saved.particles == 0 {
++            let _ = host.set_client_option(ClientOption::Particles, ClientOptionValue::Int(1));
++        }
++        if BOOST_BLEND.on() && saved.blend > 1 {
++            let _ = host.set_client_option(ClientOption::BiomeBlend, ClientOptionValue::Int(1));
++        }
++        if BOOST_SIMULATION.on() && saved.simulation > 8 {
++            let _ = host.set_client_option(ClientOption::SimulationDistance, ClientOptionValue::Int(8));
++        }
++    }
++
++    fn disable(&self, host: &mut dyn ClientHost) {
++        let Some(saved) = lock(&self.saved).take() else {
++            return;
++        };
++        let entities = f64::from(saved.entities);
++        let _ = host.set_client_option(ClientOption::EntityDistance, ClientOptionValue::Float(entities));
++        let particles = ClientOptionValue::Int(i32::from(saved.particles));
++        let _ = host.set_client_option(ClientOption::Particles, particles);
++        let _ = host.set_client_option(ClientOption::BiomeBlend, ClientOptionValue::Int(saved.blend));
++        let simulation = ClientOptionValue::Int(saved.simulation);
++        let _ = host.set_client_option(ClientOption::SimulationDistance, simulation);
++    }
++}
+diff --git a/extras/mods/ultimate/src/modules/legit/visual.rs b/extras/mods/ultimate/src/modules/legit/visual.rs
+new file mode 100644
+index 0000000..2fc0325
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/legit/visual.rs
+@@ -0,0 +1,211 @@
++//! Visual modules: Freelook, No Overlays, Own Nametag and Tooltips.
++use super::common::{dist, item_name, lock, look};
++use crate::module::*;
++use mod_api::{CameraOverlay, CameraType, ClientHost, ClipBlock, ClipFluid, Flow, ItemKey, ItemStack, Text};
++use std::sync::Mutex;
++
++// ---- Freelook ----
++
++/// The mod's key mapping (registered in `lib.rs`).
++pub const FREELOOK_KEY: &str = "freelook";
++
++static FREELOOK_INVERT: Setting = Setting::bool("invert", "Invert pitch", false);
++static FREELOOK_DEF: Def = Def::new(
++    "freelook",
++    "Freelook",
++    "Hold the key to look around your player without turning.",
++    Cat::Visual,
++    &[&FREELOOK_INVERT],
++);
++
++#[derive(Clone, Copy)]
++struct Orbit {
++    yaw: f32,
++    pitch: f32,
++    /// The perspective to go back to.
++    previous: CameraType,
++}
++
++pub struct Freelook {
++    orbit: Mutex<Option<Orbit>>,
++}
++pub static FREELOOK: Freelook = Freelook { orbit: Mutex::new(None) };
++
++impl Freelook {
++    fn release(&self, host: &mut dyn ClientHost) {
++        let orbit = lock(&self.orbit).take();
++        if let Some(orbit) = orbit {
++            host.set_camera_type(orbit.previous);
++        }
++    }
++}
++
++impl Module for Freelook {
++    fn def(&self) -> &'static Def {
++        &FREELOOK_DEF
++    }
++
++    fn disable(&self, host: &mut dyn ClientHost) {
++        self.release(host);
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        let want = host.is_down(crate::ID, FREELOOK_KEY)
++            && host.playing()
++            && host.local_player().is_some();
++        let engaged = lock(&self.orbit).is_some();
++        if want && !engaged {
++            let Some([yaw, pitch]) = host.local_rotation() else {
++                return;
++            };
++            let previous = host.camera_type();
++            if previous.is_first_person() {
++                host.set_camera_type(CameraType::ThirdPersonBack);
++            }
++            *lock(&self.orbit) = Some(Orbit { yaw, pitch, previous });
++        } else if !want && engaged {
++            self.release(host);
++        }
++    }
++
++    fn player_turn(&self, _host: &dyn ClientHost, event: &mut PlayerTurnEvent) -> Flow {
++        let mut orbit = lock(&self.orbit);
++        let Some(orbit) = orbit.as_mut() else {
++            return Flow::Continue;
++        };
++        let sign = if FREELOOK_INVERT.on() { -1.0 } else { 1.0 };
++        orbit.yaw += event.xo as f32 * 0.15;
++        orbit.pitch = (orbit.pitch + event.yo as f32 * 0.15 * sign).clamp(-90.0, 90.0);
++        Flow::Cancel
++    }
++
++    fn camera_pose(&self, host: &dyn ClientHost, event: &mut CameraPoseEvent) {
++        let Some(orbit) = *lock(&self.orbit) else {
++            return;
++        };
++        let Some(player) = host.local_player() else {
++            return;
++        };
++        let entity = player.entity();
++        let Some(feet) = entity.position_at(host, event.partial) else {
++            return;
++        };
++        let eye = entity.eye_height(host).unwrap_or(1.62);
++        let pivot = [feet[0], feet[1] + eye, feet[2]];
++        let dir = look(orbit.yaw, orbit.pitch);
++        let back = |d: f64| [pivot[0] - dir[0] * d, pivot[1] - dir[1] * d, pivot[2] - dir[2] * d];
++        let mut distance = 4.0;
++        // Stop short of a wall, as the third-person camera does: never see through blocks.
++        if let Some(level) = host.client_session().client_level()
++            && let Some(hit) = level.clip(host, pivot, back(distance), ClipBlock::Visual, ClipFluid::None)
++            && !hit.miss
++        {
++            distance = (dist(pivot, hit.location) - 0.2).max(0.1);
++        }
++        let at = back(distance);
++        event.position[0] = at[0];
++        event.position[1] = at[1];
++        event.position[2] = at[2];
++        event.yaw = orbit.yaw;
++        event.pitch = orbit.pitch;
++    }
++}
++
++// ---- No Overlays ----
++
++static HIDE_PUMPKIN: Setting = Setting::bool("pumpkin", "Hide pumpkin overlay", true);
++static HIDE_SNOW: Setting = Setting::bool("powder_snow", "Hide powder snow overlay", true);
++static OVERLAYS_DEF: Def = Def::new(
++    "no_overlays",
++    "No Overlays",
++    "Hides the pumpkin and powder snow screen overlays.",
++    Cat::Visual,
++    &[&HIDE_PUMPKIN, &HIDE_SNOW],
++);
++
++pub struct NoOverlays;
++pub static NO_OVERLAYS: NoOverlays = NoOverlays;
++
++impl Module for NoOverlays {
++    fn def(&self) -> &'static Def {
++        &OVERLAYS_DEF
++    }
++
++    fn camera_overlay_pre(&self, _host: &dyn ClientHost, event: &mut CameraOverlayPreEvent) -> Flow {
++        let hide = match event.overlay {
++            CameraOverlay::PowderSnow => HIDE_SNOW.on(),
++            CameraOverlay::Equipment => HIDE_PUMPKIN.on() && event.texture.contains("pumpkin"),
++            _ => false,
++        };
++        if hide { Flow::Cancel } else { Flow::Continue }
++    }
++}
++
++// ---- Own Nametag ----
++
++static NAMETAG_DEF: Def = Def::new(
++    "own_nametag",
++    "Own Nametag",
++    "See your own nametag in third person.",
++    Cat::Visual,
++    &[],
++);
++
++pub struct OwnNametag;
++pub static OWN_NAMETAG: OwnNametag = OwnNametag;
++
++impl Module for OwnNametag {
++    fn def(&self) -> &'static Def {
++        &NAMETAG_DEF
++    }
++
++    fn render_name_tag(&self, host: &dyn ClientHost, event: &mut RenderNameTagEvent) {
++        if !host.camera_type().is_first_person()
++            && host.local_player().is_some_and(|p| p.entity().id() == event.entity_id)
++        {
++            event.visible = true;
++        }
++    }
++}
++
++// ---- Tooltips ----
++
++static TOOLTIP_KINDS: Setting = Setting::num("max_kinds", "Most kinds listed", 12.0, 3.0, 54.0, 1.0);
++static TOOLTIPS_DEF: Def = Def::new(
++    "tooltips",
++    "Tooltips",
++    "Totals what is inside shulker boxes and bundles in their tooltip.",
++    Cat::Visual,
++    &[&TOOLTIP_KINDS],
++);
++
++pub struct Tooltips;
++pub static TOOLTIPS: Tooltips = Tooltips;
++
++impl Module for Tooltips {
++    fn def(&self) -> &'static Def {
++        &TOOLTIPS_DEF
++    }
++
++    fn item_tooltip(&self, host: &dyn ClientHost, event: &mut ItemTooltipEvent) {
++        let contents = event.stack.contained_stacks(host);
++        if contents.is_empty() {
++            return;
++        }
++        // Each kind's first stack and its total count.
++        let mut kinds: Vec<(ItemKey, &ItemStack, u32)> = Vec::new();
++        for stack in &contents {
++            match kinds.iter_mut().find(|k| k.0 == stack.item()) {
++                Some(kind) => kind.2 += stack.count(),
++                None => kinds.push((stack.item(), stack, stack.count())),
++            }
++        }
++        kinds.sort_by(|a, b| b.2.cmp(&a.2));
++        let head = format!("§7Holds {} stacks, {} kinds:", contents.len(), kinds.len());
++        event.lines.push((Text::literal(head), u32::MAX));
++        for (_, stack, count) in kinds.iter().take(TOOLTIP_KINDS.get() as usize) {
++            let line = format!("§f {count}x {}", item_name(host, stack));
++            event.lines.push((Text::literal(line), u32::MAX));
++        }
++    }
++}
+diff --git a/extras/mods/ultimate/src/modules/legit/world.rs b/extras/mods/ultimate/src/modules/legit/world.rs
+new file mode 100644
+index 0000000..2b5f541
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/legit/world.rs
+@@ -0,0 +1,251 @@
++//! World aids: Chunk Borders, Death Marker and Minimap.
++use super::common::{compass, dist, lock};
++use crate::hud::module_box;
++use crate::module::*;
++use mod_api::{
++    ClientHost, ClientServer, Corner, Corners, DimensionKey, DrawContext, MinimapEvent,
++    RenderLevelStage, WorldDepth, WorldLine,
++};
++use std::fmt::Write as _;
++use std::sync::Mutex;
++use std::time::Instant;
++
++// ---- Chunk Borders ----
++
++static CHUNK_RADIUS: Setting =
++    Setting::num("radius", "Chunk radius (corner lines)", 1.0, 0.0, 3.0, 1.0);
++static CHUNK_HEIGHT: Setting =
++    Setting::num("height", "Line height above/below you", 24.0, 8.0, 64.0, 8.0);
++static CHUNK_DEF: Def = Def::new(
++    "chunk_borders",
++    "Chunk Borders",
++    "Shows chunk and sub-chunk boundary lines.",
++    Cat::Visual,
++    &[&CHUNK_RADIUS, &CHUNK_HEIGHT],
++);
++
++pub struct ChunkBorders;
++pub static CHUNK_BORDERS: ChunkBorders = ChunkBorders;
++
++impl Module for ChunkBorders {
++    fn def(&self) -> &'static Def {
++        &CHUNK_DEF
++    }
++
++    fn render_level_stage(&self, _host: &dyn ClientHost, event: &mut RenderLevelStageEvent) {
++        if event.stage != RenderLevelStage::AfterTranslucentBlocks {
++            return;
++        }
++        let camera = event.view.camera;
++        let x0 = (camera[0] / 16.0).floor() * 16.0;
++        let z0 = (camera[2] / 16.0).floor() * 16.0;
++        let height = f64::from(CHUNK_HEIGHT.get());
++        let (low, high) = ((camera[1] - height).floor(), (camera[1] + height).floor());
++        let mut line = |from: [f64; 3], to: [f64; 3], color: u32| {
++            let _ = event.draw.lines(&[WorldLine::new(from, to, color, 1.5, WorldDepth::Tested)]);
++        };
++        let r = CHUNK_RADIUS.get() as i32;
++        for i in -r..=r + 1 {
++            for j in -r..=r + 1 {
++                let (x, z) = (x0 + f64::from(i) * 16.0, z0 + f64::from(j) * 16.0);
++                line([x, low, z], [x, high, z], 0xFFFF_AA00);
++            }
++        }
++        let (x1, z1) = (x0 + 16.0, z0 + 16.0);
++        let mut y = (low / 16.0).ceil() * 16.0;
++        while y <= high {
++            line([x0, y, z0], [x1, y, z0], 0xFF55_AAFF);
++            line([x0, y, z1], [x1, y, z1], 0xFF55_AAFF);
++            line([x0, y, z0], [x0, y, z1], 0xFF55_AAFF);
++            line([x1, y, z0], [x1, y, z1], 0xFF55_AAFF);
++            y += 16.0;
++        }
++    }
++}
++
++// ---- Death Marker ----
++
++static DEATH_TIMEOUT: Setting =
++    Setting::num("timeout", "Forget after (minutes)", 20.0, 1.0, 120.0, 1.0);
++static DEATH_REACH: Setting = Setting::num("reach", "Clear within (blocks)", 4.0, 1.0, 16.0, 1.0);
++static DEATH_DEF: Def = Def::new(
++    "death_marker",
++    "Death Marker",
++    "Shows the way back to where you last died.",
++    Cat::Utility,
++    &[&DEATH_TIMEOUT, &DEATH_REACH],
++);
++
++struct Spot {
++    pos: [f64; 3],
++    dimension: DimensionKey,
++    server: Option<ClientServer>,
++    at: Instant,
++    /// In the dimension shown now.
++    here: bool,
++}
++
++struct Death {
++    /// Health above zero was seen since the last death (a join can read zero first).
++    alive: bool,
++    spot: Option<Spot>,
++    text: String,
++}
++
++pub struct DeathMarker {
++    state: Mutex<Death>,
++}
++pub static DEATH_MARKER: DeathMarker = DeathMarker {
++    state: Mutex::new(Death { alive: false, spot: None, text: String::new() }),
++};
++
++fn death_tick(host: &dyn ClientHost, st: &mut Death) {
++    const RELATIVE: [&str; 8] = [
++        "ahead",
++        "ahead right",
++        "right",
++        "behind right",
++        "behind",
++        "behind left",
++        "left",
++        "ahead left",
++    ];
++    st.text.clear();
++    let session = host.client_session();
++    let (Some(player), Some(level)) = (host.local_player(), session.client_level()) else {
++        st.alive = false;
++        return;
++    };
++    let entity = player.entity();
++    let Some(health) = host.client_living_snapshot(entity).and_then(|s| s.health) else {
++        return;
++    };
++    let Some(pos) = entity.position(host) else {
++        return;
++    };
++    let server = session.client_server();
++    if health > 0.0 {
++        st.alive = true;
++    } else if st.alive {
++        st.alive = false;
++        st.spot = Some(Spot {
++            pos,
++            dimension: level.dimension(),
++            server: server.clone(),
++            at: Instant::now(),
++            here: true,
++        });
++    }
++    let Some(spot) = &mut st.spot else {
++        return;
++    };
++    spot.here = spot.dimension == level.dimension();
++    let expired = spot.at.elapsed().as_secs_f32() > DEATH_TIMEOUT.get() * 60.0;
++    let reached = health > 0.0 && spot.here && dist(pos, spot.pos) <= f64::from(DEATH_REACH.get());
++    if spot.server != server || expired || reached {
++        st.spot = None;
++        return;
++    }
++    if health <= 0.0 {
++        return;
++    }
++    if !spot.here {
++        st.text.push_str("Death point is in another dimension");
++        return;
++    }
++    let (dx, dz) = (spot.pos[0] - pos[0], spot.pos[2] - pos[2]);
++    let toward = (-dx).atan2(dz).to_degrees() as f32;
++    let yaw = host.local_rotation().map_or(0.0, |r| r[0]);
++    let side = RELATIVE[((toward - yaw + 22.5).rem_euclid(360.0) / 45.0) as usize % 8];
++    let _ = write!(
++        st.text,
++        "Death: {} blocks {} ({side})\n{} {} {}",
++        dist(pos, spot.pos) as i64,
++        compass(toward),
++        spot.pos[0].floor() as i64,
++        spot.pos[1].floor() as i64,
++        spot.pos[2].floor() as i64
++    );
++}
++
++impl Module for DeathMarker {
++    fn def(&self) -> &'static Def {
++        &DEATH_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        let mut st = lock(&self.state);
++        st.alive = false;
++        st.spot = None;
++        st.text.clear();
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        death_tick(&*host, &mut lock(&self.state));
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {
++        let st = lock(&self.state);
++        let Some(spot) = &st.spot else { return };
++        if st.text.is_empty() {
++            return;
++        }
++        module_box(host, draw, corners, Corner::TopRight, "death_marker", &st.text);
++        if spot.here
++            && let Some([nx, ny, _]) = host.project([spot.pos[0], spot.pos[1] + 1.0, spot.pos[2]])
++            && nx.abs() <= 1.0
++            && ny.abs() <= 1.0
++        {
++            let [w, h] = draw.size();
++            let (x, y) = ((nx + 1.0) / 2.0 * w, (1.0 - ny) / 2.0 * h);
++            draw.fill([x - 3.0, y - 3.0, 6.0, 6.0], 0xFFFF_5555);
++        }
++    }
++}
++
++// ---- Minimap ----
++
++static MAP_CORNER: Setting = Setting::choice(
++    "corner",
++    "Corner",
++    0,
++    &["Top right", "Top left", "Bottom right", "Bottom left"],
++);
++static MAP_SIZE: Setting = Setting::num("size", "Size (pixels)", 80.0, 48.0, 192.0, 8.0);
++static MAP_RADIUS: Setting = Setting::num("radius", "Radius (blocks)", 32.0, 16.0, 96.0, 8.0);
++static MAP_SHAPE: Setting = Setting::choice("shape", "Shape", 0, &["Square", "Round"]);
++static MAP_ROTATE: Setting = Setting::bool("rotate", "Turn with you", false);
++static MAP_DEF: Def = Def::new(
++    "minimap",
++    "Minimap",
++    "Top-down map of the terrain around you.",
++    Cat::Hud,
++    &[&MAP_CORNER, &MAP_SIZE, &MAP_RADIUS, &MAP_SHAPE, &MAP_ROTATE],
++);
++
++/// The game draws the map (its own minimap); this says how.
++pub struct Minimap;
++pub static MINIMAP: Minimap = Minimap;
++
++impl Module for Minimap {
++    fn def(&self) -> &'static Def {
++        &MAP_DEF
++    }
++
++    fn minimap(&self, _host: &dyn ClientHost, _event: &mut MinimapEvent) -> Option<mod_api::Minimap> {
++        let corner = match MAP_CORNER.index() {
++            1 => Corner::TopLeft,
++            2 => Corner::BottomRight,
++            3 => Corner::BottomLeft,
++            _ => Corner::TopRight,
++        };
++        let size = MAP_SIZE.get();
++        Some(mod_api::Minimap {
++            corner,
++            size,
++            blocks_per_pixel: MAP_RADIUS.get() * 2.0 / size,
++            rotate: MAP_ROTATE.on(),
++            round: MAP_SHAPE.index() == 1,
++        })
++    }
++}
 diff --git a/extras/mods/ultimate/src/modules/mod.rs b/extras/mods/ultimate/src/modules/mod.rs
 new file mode 100644
 index 0000000..8b8e4e3
@@ -4347,10 +6958,10 @@ index add1353..3f0eedd 100644
  [target.'cfg(target_os = "ios")'.dependencies]
  # The alert that says why loading failed (notice.rs); already in the tree through wgpu.
 diff --git a/ios/rust/horizon-ios/src/lib.rs b/ios/rust/horizon-ios/src/lib.rs
-index 1da7bc3..542514e 100644
+index 1da7bc3..0aa14f9 100644
 --- a/ios/rust/horizon-ios/src/lib.rs
 +++ b/ios/rust/horizon-ios/src/lib.rs
-@@ -41,6 +41,15 @@ pub unsafe extern "C" fn horizon_ios_run(argc: c_int, argv: *const *const c_char
+@@ -41,6 +41,21 @@ pub unsafe extern "C" fn horizon_ios_run(argc: c_int, argv: *const *const c_char
      // As horizon-game's `main` starts it, minus the main-stack check: UIKit owns this thread's
      // stack, and no compile child runs on iOS.
      horizon_game::give_menu_look();
@@ -4361,6 +6972,12 @@ index 1da7bc3..542514e 100644
 +        built: horizon_ultimate::BUILT,
 +        manifest_toml: horizon_ultimate::MANIFEST_TOML,
 +        entry: horizon_ultimate::entry,
++        legacy_preferences: horizon_ultimate::legacy_preferences,
++    });
++    horizon_mod_host::register_builtin(horizon_mod_host::BuiltinMod {
++        built: horizon_ultimate::MOVE_BUILT,
++        manifest_toml: horizon_ultimate::MOVE_MANIFEST_TOML,
++        entry: horizon_ultimate::move_entry,
 +        legacy_preferences: horizon_ultimate::legacy_preferences,
 +    });
      horizon_mod_host::register_platform();

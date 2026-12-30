@@ -82,7 +82,10 @@ static const NSInteger layoutVersion = 2; // 2: the full control set and the Mor
 }
 - (void)updateShown;
 - (void)pickTapPointFor:(NSDictionary *)item;
+- (BOOL)isMovement:(CGPoint)point;
+- (UIView *)hitTestOwn:(CGPoint)point;
 - (void)setAutoTarget:(NSString *)target;
+- (void)setPassThrough:(NSNumber *)on;
 @end
 
 static Overlay *overlay;
@@ -195,6 +198,50 @@ static BOOL autoPointNow(CGPoint *point) {
 }
 
 static void markAutoButtons(void);
+
+static NSNumber *passThroughOverride; // for the smoke test, which makes the player's fingers itself
+static BOOL passThrough(void) {
+    return passThroughOverride ? passThroughOverride.boolValue : BTTBool(@"autoTapPassThrough", YES);
+}
+
+/// Pass-through follow: the player's own fingers are seen on their way to the game, never taken.
+static void watchFingers(UIEvent *event) {
+    if (!autoRunning || autoRunningTarget != AutoFollow || !passThrough() || BTTIsSynthetic(event)) return;
+    BOOL landed = NO;
+    for (UITouch *touch in event.allTouches) {
+        if (touch.type != UITouchTypeDirect) continue;
+        switch (touch.phase) {
+        case UITouchPhaseBegan: {
+            CGPoint at = [touch locationInView:overlay];
+            UIView *hit = [overlay hitTestOwn:at];
+            if (hit || dialogUp(overlay.window) || [overlay isMovement:at] || [fingers containsObject:touch]) break;
+            [fingers addObject:touch];
+            landed = YES;
+            break;
+        }
+        case UITouchPhaseEnded:
+        case UITouchPhaseCancelled:
+            [fingers removeObject:touch];
+            break;
+        default:
+            break;
+        }
+    }
+    if (landed) fingerDown();
+}
+
+static void installFingerWatch(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SEL send = @selector(sendEvent:);
+        BTTHook(UIApplication.class, send, ^id(IMP original) {
+            return ^(UIApplication *app, UIEvent *event) {
+                ((void (*)(id, SEL, id))original)(app, send, event);
+                if (event.type == UIEventTypeTouches && overlay) watchFingers(event);
+            };
+        });
+    });
+}
 
 static void stopAutoTap(NSString *why) {
     if (!autoRunning) return;
@@ -665,6 +712,14 @@ static BOOL sneakHolds(void) {
     [fingers removeObjectsInArray:touches.allObjects];
 }
 
+- (void)setPassThrough:(NSNumber *)on { passThroughOverride = on; }
+
+/// One of the overlay's own buttons under `point`, or nil.
+- (UIView *)hitTestOwn:(CGPoint)point {
+    UIView *view = [super hitTest:point withEvent:nil];
+    return view == self ? nil : view;
+}
+
 /// Where a walking thumb lands: Minecraft's joystick or d-pad is in the lower left.
 - (BOOL)isMovement:(CGPoint)point {
     return point.x < self.bounds.size.width * 0.28 && point.y > self.bounds.size.height * 0.4
@@ -678,6 +733,9 @@ static BOOL sneakHolds(void) {
     if (view != self || editing) return view; // a button, or edit mode
     // Follow finger: a finger anywhere else is where to click, unless it walks or answers a dialog
     BOOL follow = autoRunning && autoRunningTarget == AutoFollow && !dialogUp(self.window) && ![self isMovement:point];
+    // "autoTapPassThrough" (default on): the held finger still reaches the game, so it keeps turning the
+    // view; the clicks are added on top of it. Off: the overlay takes the finger, as before.
+    if (follow && passThrough()) return nil;
     return follow ? self : nil;
 }
 
@@ -1123,6 +1181,7 @@ void BTTInstallControls(BOOL buttonsByDefault, BOOL autoTapByDefault, BOOL featu
     BOOL wantsAutoTap = BTTBool(@"autoTap", autoTapByDefault);
     if (wantsButtons) BTTWant("buttons");
     if (wantsAutoTap) BTTWant("autotap");
+    if (wantsAutoTap) installFingerWatch();
     if (featuresMenuWanted) BTTWant("menu");
     if (!(wantsButtons || wantsAutoTap || featuresMenuWanted) || !BTTClaim("controls")) return;
 

@@ -44,7 +44,7 @@ PLIST
 b="$root/build/catalyst"
 run "Minecraft Essentials" "$b/MinecraftEssentials.dylib"
 singles=""
-for name in Hz120 NoDim FullScreen Input Audio Thermal ShareWorlds Performance HUD PvP TouchPlus AutoTap BatterySaver; do
+for name in Hz120 NoDim FullScreen Input Audio Thermal ShareWorlds Performance HUD PvP TouchPlus AutoTap BatterySaver LowLatency; do
     singles="$singles $b/$name.dylib"
 done
 # the build folder's path has no spaces to split on

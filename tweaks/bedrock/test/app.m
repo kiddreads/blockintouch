@@ -199,6 +199,13 @@ static NSUInteger tapsNear(CGPoint point, NSUInteger from) {
     CGPoint one = CGPointMake(size.width * 0.7, size.height * 0.3), two = CGPointMake(size.width * 0.8, size.height * 0.8);
     CGPoint walk = CGPointMake(size.width * 0.15, size.height * 0.8);
     BTTSetSetting_test(overlay, @"follow");
+    // pass-through (the default): the held finger still reaches the game, so the view keeps turning
+    [overlay performSelector:NSSelectorFromString(@"setPassThrough:") withObject:@YES];
+    [overlay performSelector:@selector(toggleAuto:) withObject:afk];
+    CHECK([window hitTest:one withEvent:nil] != overlay, @"pass-through: the held finger still reaches the game");
+    [overlay performSelector:@selector(toggleAuto:) withObject:afk];
+    // the rest checks the clicks with the overlay taking the fingers (the test's fingers are its own events)
+    [overlay performSelector:NSSelectorFromString(@"setPassThrough:") withObject:@NO];
     [began removeAllObjects];
     [ended removeAllObjects];
     [points removeAllObjects];

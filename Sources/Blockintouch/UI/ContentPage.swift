@@ -144,6 +144,11 @@ struct ContentPage: View {
                     Button { model.exportWorld(item) } label: { Label("Export", systemImage: "square.and.arrow.up") }
                         .buttonStyle(.chunky(.secondary, fill: true))
                         .disabled(model.working != nil)
+                    if profile?.engine == .horizon {
+                        Button { model.repairWorld(item) } label: { Label("Repair world", systemImage: "wrench.and.screwdriver.fill") }
+                            .buttonStyle(.chunky(.secondary, fill: true))
+                            .disabled(model.working != nil)
+                    }
                 } else if item.kind == .bedrockContent && !BedrockRuntime.shared.runsInApp {
                     Button { model.sheet = .share(item.url) } label: { Label("Open in Minecraft", systemImage: "square.and.arrow.up") }
                         .buttonStyle(.chunky(.primary, fill: true))

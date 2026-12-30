@@ -66,6 +66,8 @@ final class BedrockRuntime: ObservableObject {
         var buildID: String?
         var enabled = true
         var signedKey: String?
+        /// The signed file's hash (see TweakSigning).
+        var signedHash: String?
     }
 
     struct State: Codable, Sendable {
@@ -521,7 +523,9 @@ final class BedrockRuntime: ObservableObject {
         for url in found {
             if let identity { try sign(tweakAt: url, identity: identity, hostID: hostID) }
             let relative = String(url.path.dropFirst(home.path.count + 1))
-            tweaks.append(Tweak(name: url.lastPathComponent, path: relative, buildID: buildID, signedKey: key))
+            let program = url.pathExtension.lowercased() == "framework" ? Self.frameworkProgram(url) : url
+            tweaks.append(Tweak(name: url.lastPathComponent, path: relative, buildID: buildID, signedKey: key,
+                                signedHash: identity == nil ? nil : TweakSigning.hash(of: program)))
         }
         return tweaks
     }
@@ -590,6 +594,10 @@ final class BedrockRuntime: ObservableObject {
             install = try await resign(install)
         }
         let tweakPaths = try await tweaksForLaunch(build.id, signed: signed, safeMode: safeMode || !settings.tweaksEnabled)
+        if let skipped = TweakSigning.peekProblems() {
+            progress(TaskProgress(title: "Starting without some tweaks", detail: skipped))
+            try? await Task.sleep(for: .seconds(4))
+        }
 
         try applyBundleIdentifier(install, useHost: settings.useBlockintouchBundleID)
         let container = AppPaths.ensure(Self.container(forBuildID: build.id))
@@ -654,28 +662,39 @@ final class BedrockRuntime: ObservableObject {
         return updated
     }
 
-    /// Enabled tweaks for this version, in order, signed with the current certificate.
+    /// Enabled tweaks for this version, in order, signed with the current certificate. One that can't
+    /// be signed is left out, and the player is told which and why.
     private func tweaksForLaunch(_ buildID: String, signed: Bool, safeMode: Bool) async throws -> [String] {
+        TweakSigning.remember(problems: [])
         guard !safeMode else { return [] }
         let chosen = tweaks(for: buildID).filter(\.enabled)
-        if signed, let identity = BedrockCertificate.storedIdentity() {
-            let stale = chosen.filter { $0.signedKey != state.certificateKey }
-            if !stale.isEmpty {
-                let boxed = SendableIdentity(identity: identity)
-                let hostID = Bundle.main.bundleIdentifier ?? "com.blockintouch.app"
-                let urls = stale.map { Self.home.appendingPathComponent($0.path) }
-                try await Task.detached(priority: .userInitiated) {
-                    for url in urls { try Self.sign(tweakAt: url, identity: boxed.identity, hostID: hostID) }
-                }.value
-                for tweak in stale {
-                    if let index = state.tweaks.firstIndex(where: { $0.id == tweak.id }) {
-                        state.tweaks[index].signedKey = state.certificateKey
-                    }
-                }
-                save()
+        // with JIT the game runs unsigned, so signatures don't matter
+        guard signed, !chosen.isEmpty else { return chosen.map(\.path) }
+        let boxed = BedrockCertificate.storedIdentity().map(SendableIdentity.init)
+        let hostID = Bundle.main.bundleIdentifier ?? "com.blockintouch.app"
+        let key = state.certificateKey
+        let outcomes = await Task.detached(priority: .userInitiated) {
+            chosen.map { tweak in
+                TweakSigning.prepare(tweak, at: Self.home.appendingPathComponent(tweak.path), identity: boxed?.identity,
+                                     hostID: hostID, certificateKey: key)
+            }
+        }.value
+
+        var paths: [String] = [], problems: [String] = []
+        for (tweak, outcome) in zip(chosen, outcomes) {
+            if let problem = outcome.problem {
+                problems.append("\(tweak.name): \(problem)")
+                continue
+            }
+            paths.append(tweak.path)
+            if let index = state.tweaks.firstIndex(where: { $0.id == outcome.id }) {
+                state.tweaks[index].signedKey = key
+                state.tweaks[index].signedHash = outcome.hash
             }
         }
-        return chosen.map(\.path)
+        save()
+        TweakSigning.remember(problems: problems)
+        return paths
     }
 
     /// Minecraft's Info.plist carries its own bundle identifier, or Blockintouch's when asked.

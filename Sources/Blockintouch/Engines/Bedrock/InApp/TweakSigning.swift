@@ -1,10 +1,10 @@
-// Every tweak is signed for this iPad before Minecraft loads it: iOS refuses one that carries only the
-// build machine's ad-hoc signature ("code signature invalid"). A file is signed once; its hash and the
-// certificate are remembered, so it's only done again when the file or the certificate changes.
+// Every tweak is signed for this iPad before Minecraft loads it, with LiveContainer's
+// signFilesWithZSign: iOS refuses one that carries only the build machine's ad-hoc signature
+// ("code signature invalid"). A file is signed once; its hash and the certificate are remembered,
+// so it's only done again when the file or the certificate changes.
 
 import CryptoKit
 import Foundation
-import Security
 
 enum TweakSigning {
     struct Outcome: Sendable {
@@ -22,8 +22,7 @@ enum TweakSigning {
     }
 
     /// Makes one tweak loadable and writes a line about it to the log.
-    static func prepare(_ tweak: BedrockRuntime.Tweak, at url: URL, identity: SecIdentity?, hostID: String,
-                        certificateKey: String?) -> Outcome {
+    static func prepare(_ tweak: BedrockRuntime.Tweak, at url: URL, certificateKey: String?) async -> Outcome {
         let isFramework = url.pathExtension.lowercased() == "framework"
         let program = isFramework ? BedrockRuntime.frameworkProgram(url) : url
 
@@ -41,33 +40,20 @@ enum TweakSigning {
            BTGuestSignatureValid(program.path) {
             return ready("already signed for this certificate")
         }
-        guard let identity else {
+        guard certificateKey != nil else {
             return BTGuestSignatureValid(program.path) ? ready("signature accepted")
                 : skipped("it needs signing and no certificate is imported")
         }
-        do {
-            let signer = isFramework
-                ? try BedrockSigning.signBundle(url, program: program, identity: identity, identifier: hostID)
-                : try signCopy(of: url, identity: identity, hostID: hostID)
-            return ready("signed with \(signer.title) signer")
-        } catch {
-            return skipped("signing failed: \(error.localizedDescription)")
+        let error: String? = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                BTSignFiles([program.path]) { success, error in
+                    continuation.resume(returning: success ? nil : (error ?? "signing failed"))
+                }
+            }
         }
-    }
-
-    /// Signs a copy and puts it in the dylib's place: the kernel remembers the signature it saw on a
-    /// file, so one rewritten in place can stay refused.
-    private static func signCopy(of dylib: URL, identity: SecIdentity, hostID: String) throws -> BedrockSigning.Signer {
-        let manager = FileManager.default
-        let work = dylib.deletingLastPathComponent().appendingPathComponent(".signing", isDirectory: true)
-        try? manager.removeItem(at: work)
-        try manager.createDirectory(at: work, withIntermediateDirectories: true)
-        defer { try? manager.removeItem(at: work) }
-        let copy = work.appendingPathComponent(dylib.lastPathComponent)
-        try manager.copyItem(at: dylib, to: copy)
-        let signer = try BedrockSigning.signFile(copy, identity: identity, identifier: hostID)
-        _ = try manager.replaceItemAt(dylib, withItemAt: copy)
-        return signer
+        if let error { return skipped("signing failed: \(error)") }
+        return BTGuestSignatureValid(program.path) ? ready("signed with your certificate")
+            : skipped("iOS doesn't accept its signature")
     }
 
     // MARK: Telling the player

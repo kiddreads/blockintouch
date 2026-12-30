@@ -1,22 +1,20 @@
 import Foundation
 import Security
-#if canImport(UIKit)
-import UIKit
-#endif
 
-/// The signing certificate Blockintouch signs Minecraft with on the iPad, so iOS lets it load it
-/// without JIT. It must be the one this copy of Blockintouch is signed with (the same team), which
-/// SideStore hands over on request, like LiveContainer's "Import Certificate from SideStore".
-/// Kept in the Keychain only.
+/// The signing certificate Minecraft is signed with on the iPad (LiveContainer's JIT-less mode). It
+/// must be the one this copy of Blockintouch is signed with (the same team); SideStore hands it over
+/// on request, like LiveContainer's "Import Certificate from SideStore".
+///
+/// Kept where LiveContainer keeps it (LCCertificateData / LCCertificatePassword in its app-group
+/// defaults, which are Blockintouch's own defaults here), so LiveContainer's code finds it.
 enum BedrockCertificate {
     struct Info: Equatable, Sendable {
         var team: String
         var expires: Date?
     }
 
-    private static let service = "Blockintouch signing certificate"
-    private static let dataAccount = "p12"
-    private static let passwordAccount = "password"
+    /// LiveContainer's LCUtils.appGroupUserDefault.
+    static var defaults: UserDefaults { UserDefaults(suiteName: LCSharedUtils.appGroupID()) ?? .standard }
 
     /// The URL that asks SideStore for its certificate; it answers on blockintouch://certificate.
     static var sideStoreRequest: URL? {
@@ -27,39 +25,68 @@ enum BedrockCertificate {
 
     // MARK: Stored certificate
 
-    static var isStored: Bool { (try? read(dataAccount)) != nil }
-
     static func stored() -> (data: Data, password: String)? {
-        guard let base64 = try? read(dataAccount), let data = Data(base64Encoded: base64) else { return nil }
-        return (data, (try? read(passwordAccount)) ?? "")
-    }
-
-    static func storedIdentity() -> SecIdentity? {
-        guard let stored = stored() else { return nil }
-        return try? identity(from: stored.data, password: stored.password)
+        guard let data = defaults.data(forKey: "LCCertificateData"),
+              let password = defaults.string(forKey: "LCCertificatePassword") else { return nil }
+        return (data, password)
     }
 
     static func storedInfo() -> Info? {
-        guard let identity = storedIdentity() else { return nil }
-        return Info(team: BTCodeSigner.team(of: identity) ?? "", expires: BTCodeSigner.expiry(of: identity))
+        guard let stored = stored() else { return nil }
+        let expires = defaults.object(forKey: "BTCertificateExpires") as? Date
+        return Info(team: BTCertificateTeam(stored.data, stored.password) ?? "", expires: expires)
     }
 
-    /// Checks it opens and belongs to this app's team, then keeps it.
+    /// Checks it opens (ZSign) and belongs to this app's team, then keeps it the way LiveContainer does.
     @discardableResult
     static func save(_ data: Data, password: String) throws -> Info {
-        let identity = try identity(from: data, password: password)
-        let team = BTCodeSigner.team(of: identity) ?? ""
+        guard let team = BTCertificateTeam(data, password) else {
+            throw BlockintouchError.message("That certificate couldn't be opened. Check its password.")
+        }
         if let own = BTGuestTeamIdentifier(), !team.isEmpty, own != team {
             throw BlockintouchError.message("That certificate is for team \(team), but Blockintouch is signed by team \(own). Use the certificate of the store that installed Blockintouch.")
         }
-        try write(data.base64EncodedString(), account: dataAccount)
-        try write(password, account: passwordAccount)
-        return Info(team: team, expires: BTCodeSigner.expiry(of: identity))
+        defaults.set(data, forKey: "LCCertificateData")
+        defaults.set(password, forKey: "LCCertificatePassword")
+        defaults.set(Date(), forKey: "LCCertificateUpdateDate")
+        defaults.removeObject(forKey: "BTCertificateExpires")
+        UserDefaults.standard.set(LCSharedUtils.appGroupID(), forKey: "LCAppGroupID")
+        // expiry comes from Apple's OCSP answer; shown when it arrives
+        BTCertificateCheck { _, expires, _ in
+            if let expires { defaults.set(expires, forKey: "BTCertificateExpires") }
+        }
+        return Info(team: team, expires: nil)
     }
 
     static func remove() {
-        delete(dataAccount)
-        delete(passwordAccount)
+        defaults.set(nil, forKey: "LCCertificateData")
+        defaults.set(nil, forKey: "LCCertificatePassword")
+        defaults.set(nil, forKey: "LCCertificateUpdateDate")
+        defaults.removeObject(forKey: "BTCertificateExpires")
+        UserDefaults.standard.set(nil, forKey: "LCAppGroupID")
+    }
+
+    /// Earlier Blockintouch builds kept the certificate in the Keychain: moved over once, so it
+    /// doesn't have to be imported again.
+    static func migrateFromKeychain() {
+        let service = "Blockintouch signing certificate"
+        func read(_ account: String) -> String? {
+            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                        kSecAttrAccount as String: account, kSecReturnData as String: true,
+                                        kSecMatchLimit as String: kSecMatchLimitOne]
+            var result: CFTypeRef?
+            guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+        guard let base64 = read("p12") else { return }
+        if stored() == nil, let data = Data(base64Encoded: base64) {
+            _ = try? save(data, password: read("password") ?? "")
+        }
+        for account in ["p12", "password"] {
+            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                        kSecAttrAccount as String: account]
+            SecItemDelete(query as CFDictionary)
+        }
     }
 
     /// blockintouch://certificate?cert=<base64>&password=<password>, from SideStore (or siboot).
@@ -84,62 +111,5 @@ enum BedrockCertificate {
         }
         guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters), !data.isEmpty else { return nil }
         return (data, password)
-    }
-
-    // MARK: PKCS#12
-
-    static func identity(from data: Data, password: String) throws -> SecIdentity {
-        var items: CFArray?
-        let options = [kSecImportExportPassphrase as String: password] as CFDictionary
-        if SecPKCS12Import(data as CFData, options, &items) == errSecSuccess,
-           let list = items as? [[String: Any]],
-           let value = list.first?[kSecImportItemIdentity as String] {
-            return value as! SecIdentity // swiftlint:disable:this force_cast
-        }
-        // Security can't read some exports (LiveContainer has its own reader for those).
-        do {
-            return try PKCS12Parser.identity(with: data, password: password)
-        } catch {
-            throw BlockintouchError.message("That certificate couldn't be opened. Check its password.")
-        }
-    }
-
-    // MARK: Keychain
-
-    private static func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
-         kSecAttrAccount as String: account]
-    }
-
-    private static func write(_ value: String, account: String) throws {
-        let attributes: [String: Any] = [
-            kSecValueData as String: Data(value.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        var status = SecItemUpdate(query(account) as CFDictionary, attributes as CFDictionary)
-        if status == errSecItemNotFound {
-            status = SecItemAdd(query(account).merging(attributes) { _, new in new } as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else {
-            throw BlockintouchError.message("The Keychain couldn't keep the certificate (error \(status)).")
-        }
-    }
-
-    private static func read(_ account: String) throws -> String? {
-        var request = query(account)
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else {
-            throw BlockintouchError.message("The Keychain couldn't read the certificate (error \(status)).")
-        }
-        return String(data: data, encoding: .utf8)
-    }
-
-    private static func delete(_ account: String) {
-        SecItemDelete(query(account) as CFDictionary)
     }
 }

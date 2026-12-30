@@ -375,10 +375,15 @@ jobs:
           # Ad-hoc sign with the entitlements (extra memory, extended addressing) so the store that
           # installs Blockintouch asks for them; Minecraft runs in this process and needs them.
           find "$APP" -name "*.dylib" -exec codesign --force --sign - --timestamp=none {} \;
+          # LiveContainer's frameworks (CydiaSubstrate, OpenSSL for ZSign)
+          for fw in "$APP"/Frameworks/*.framework; do codesign --force --sign - --timestamp=none "$fw"; done
           codesign --force --sign - --timestamp=none --entitlements Sources/Blockintouch/App/Blockintouch.entitlements "$APP"
           codesign -d --entitlements - "$APP" 2>/dev/null | grep -E "increased-memory|extended-virtual" || { echo "entitlements missing"; exit 1; }
           codesign -d --entitlements - "$APP" 2>/dev/null | grep -q "com.blockintouch.minecraft.15" || { echo "Minecraft keychain groups missing"; exit 1; }
-          test -f "$APP/BTSelfTest/guest" || { echo "Bedrock self-test program missing"; exit 1; }
+          # Bedrock in-app: LiveContainer's dylibs and the frameworks they load
+          for f in TweakLoader.dylib ZSign.dylib TestJITLess.dylib CydiaSubstrate.framework/CydiaSubstrate OpenSSL.framework/OpenSSL; do
+            test -f "$APP/Frameworks/$f" || { echo "Frameworks/$f missing"; exit 1; }
+          done
           mkdir -p dist/Payload
           cp -R "$APP" dist/Payload/
           (cd dist && zip -qry Blockintouch.ipa Payload)

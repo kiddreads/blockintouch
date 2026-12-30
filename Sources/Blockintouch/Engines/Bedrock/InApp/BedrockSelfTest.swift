@@ -1,6 +1,6 @@
-// The on-device self-test: the guest path CI checks on a Mac (tools/bedrock-guest-test), run on
-// this iPad with its own entitlements, keychain and certificate. A tiny stand-in program built into
-// the app (BTSelfTest/guest) is patched and signed exactly as Minecraft is, then loaded and run.
+// The on-device self-test: what Minecraft needs from this copy of Blockintouch (entitlements,
+// keychain groups, team), each set-up version's binaries, and LiveContainer's JIT-less diagnose
+// (TestJITLess.dylib signed with your certificate and checked by iOS).
 
 import Foundation
 import Security
@@ -26,9 +26,6 @@ struct SelfTestReport: Codable, Hashable, Sendable {
 enum BedrockSelfTest {
     /// Runs every check, off the main thread. Takes about a second (signing twice).
     static func run(certificateTeam: String?, installs: [(name: String, app: URL)] = []) async -> SelfTestReport {
-        let identity = BedrockCertificate.storedIdentity().map(SendableIdentity.init)
-        let schemes = Set(((Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]) ?? [])
-            .flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }.map { $0.lowercased() })
         let maxFPS = await MainActor.run { UIScreen.main.maximumFramesPerSecond }
         return await Task.detached(priority: .userInitiated) {
             var report = SelfTestReport()
@@ -61,7 +58,7 @@ enum BedrockSelfTest {
                 let group = BTGuestMinecraftKeychainGroup(slot)
                 let ok = BTGuestKeychainGroupAvailable(group)
                 add(title, ok ? .passed : .failed,
-                    ok ? (group ?? "") : "\(group ?? "?") not granted: every version shares Blockintouch’s keychain")
+                    ok ? (group ?? "") : "\(group ?? "?") not granted: the game uses Blockintouch’s own keychain group")
             }
 
             // Each Minecraft set up here: still FairPlay-encrypted binaries die instantly when loaded.
@@ -78,58 +75,20 @@ enum BedrockSelfTest {
                     unsigned.isEmpty ? "iOS accepts every binary" : "Not accepted: " + unsigned.joined(separator: ", "))
             }
 
-            let missing = BedrockRuntime.minecraftSchemes.subtracting(schemes).sorted()
-            add("Minecraft links", missing.isEmpty ? .passed : .failed,
-                missing.isEmpty ? BedrockRuntime.minecraftSchemes.sorted().joined(separator: ", ") : "Not registered: " + missing.joined(separator: ", "))
-
-            // The guest path itself
-            guard let source = Bundle.main.url(forResource: "guest", withExtension: nil, subdirectory: "BTSelfTest") else {
-                add("Stand-in program", .failed, "Not in this build of Blockintouch")
+            // LiveContainer's JIT-less diagnose: sign TestJITLess.dylib with the certificate, ask iOS.
+            guard BedrockCertificate.stored() != nil else {
+                add("JIT-less signing", .skipped, "No certificate yet: get it from SideStore in Bedrock Builds")
                 return report
             }
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bt-selftest-\(UUID().uuidString)", isDirectory: true)
-            defer { try? FileManager.default.removeItem(at: folder) }
-            do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let patched = folder.appendingPathComponent("guest")
-                try FileManager.default.copyItem(at: source, to: patched)
-                var start = Date()
-                var mismatch: ObjCBool = false
-                if let error = BTGuestPatchExecutable(patched.path, &mismatch) {
-                    add("Patch into a library", .failed, error, since: start)
-                    return report
-                }
-                add("Patch into a library", .passed, mismatch.boolValue ? "MH_DYLIB (iOS 27 segment bypass needed)" : "MH_EXECUTE → MH_DYLIB", since: start)
-
-                guard let identity else {
-                    add("Sign", .skipped, "No certificate yet: get it from SideStore in Bedrock Builds")
-                    return report
-                }
-                var loadable: URL?
-                for signer in [BedrockSigning.Signer.apple, .blockintouch] {
-                    let copy = folder.appendingPathComponent("guest-\(signer.rawValue)")
-                    try FileManager.default.copyItem(at: patched, to: copy)
-                    start = Date()
-                    do {
-                        try BedrockSigning.signFile(copy, identity: identity.identity, identifier: "com.blockintouch.selftest", signer: signer)
-                        add("Sign: \(signer.title) signer", .passed, "iOS accepts the signature", since: start)
-                        if loadable == nil { loadable = copy }
-                    } catch {
-                        add("Sign: \(signer.title) signer", .failed, error.localizedDescription, since: start)
-                    }
-                }
-                guard let loadable else {
-                    add("Load and run", .skipped, "No signature was accepted")
-                    return report
-                }
-                start = Date()
-                var message: NSString?
-                let code = BTGuestSelfTestRun(loadable.path, &message)
-                add("Load and run", code == 42 ? .passed : .failed,
-                    code == 42 ? "dlopen, initializer, main() with arguments" : (message as String?) ?? "main() returned \(code)", since: start)
-            } catch {
-                add("Stand-in program", .failed, error.localizedDescription)
+            let start = Date()
+            let result: (Bool, String?) = await withCheckedContinuation { continuation in
+                BTValidateJITLess { success, error in continuation.resume(returning: (success, error)) }
             }
+            add("JIT-less signing", result.0 ? .passed : .failed,
+                result.0 ? "iOS accepts code signed with your certificate"
+                         : (result.1 == "lc.signer.latestCertificateInvalidErr"
+                            ? "iOS refuses code signed with this certificate: get it from SideStore again" : result.1 ?? "Failed"),
+                since: start)
             return report
         }.value
     }

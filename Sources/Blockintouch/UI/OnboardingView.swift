@@ -219,7 +219,7 @@ struct OnboardingView: View {
             LauncherStep(number: 1, title: "Import your Minecraft IPA", detail: "A decrypted copy you own.")
             if BedrockRuntime.shared.runsInApp {
                 LauncherStep(number: 2, title: "Get your certificate", detail: "From SideStore, in Bedrock Builds. It signs Minecraft for this iPad.")
-                LauncherStep(number: 3, title: "Press Play", detail: "Minecraft opens inside Blockintouch. Hold three fingers down to come back.")
+                LauncherStep(number: 3, title: "Press Play", detail: "Minecraft opens inside Blockintouch. To come back, close it from the app switcher and open Blockintouch again.")
             } else {
                 LauncherStep(number: 2, title: "Install it in LiveContainer", detail: "Share it from Bedrock Builds, then confirm its name.")
                 LauncherStep(number: 3, title: "Press Play", detail: "Minecraft opens in LiveContainer.")

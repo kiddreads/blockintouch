@@ -99,6 +99,8 @@ enum LauncherSheet: Identifiable {
 enum LauncherImport {
     case ipa
     case horizon
+    /// A JIT pairing file, then Play on this installation.
+    case pairing(then: GameProfile)
     /// A browser build of the player's own: an .html, a zip or a folder.
     case webBuild
     case content(GameProfile)

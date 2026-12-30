@@ -121,20 +121,6 @@ enum EmbeddedJava {
 
     static var jitScriptURL: URL { Bundle.main.bundleURL.appendingPathComponent("UniversalJIT26.js") }
 
-    /// Turns JIT on: Blockintouch's built-in enabler first (Settings → JIT), unless it has just
-    /// failed before Play; then StikDebug (with the Universal JIT script on TXM devices), then
-    /// SideStore. Returns true when JIT is on, or another app was asked.
-    static func requestJIT() async -> Bool {
-        #if canImport(UIKit)
-        let jit = JITService.shared
-        let failedJustNow = jit.last.map { !$0.ok && Date().timeIntervalSince($0.date) < 60 } ?? false
-        if jit.canTryBuiltIn, !failedJustNow, await jit.enable() { return true }
-        if await JITService.openStikDebug(script: needsJITScript ? (try? Data(contentsOf: jitScriptURL)) : nil) { return true }
-        if await JITService.openSideStore() { return true }
-        #endif
-        return false
-    }
-
     /// Copies the Universal JIT script to Documents/Java for StikDebug's "Assign Script".
     static func exportJITScript() {
         let target = home.appendingPathComponent("UniversalJIT26.js")
@@ -189,8 +175,8 @@ enum EmbeddedJava {
         init(_ progress: @escaping @Sendable (Double, String) -> Void) { self.progress = progress }
     }
 
-    /// Downloads the version with Amethyst's downloader (Mojang's version JSON, libraries,
-    /// natives, assets; checked against Mojang's SHA-1s; kept in gameStore).
+    /// Amethyst's downloader pass (checks every file against Mojang's SHA-1s, fetches what is
+    /// still missing, reads the version for launch). ClassicDownloader has fetched the files.
     static func download(versionID: String, manifest: Data?, progress: @escaping @Sendable (Double, String) -> Void) async throws {
         let bridge = try load()
         let box = DownloadBox(progress)
@@ -248,6 +234,7 @@ private func downloadCallbacks() -> (EmbeddedJava.ProgressFn, EmbeddedJava.DoneF
             box.continuation?.resume()
         } else {
             let text = message.map { String(cString: $0) } ?? "Downloading the game failed."
+            Log.error(.downloads, "Amethyst: \(text)")
             box.continuation?.resume(throwing: BlockintouchError.message(text))
         }
         box.continuation = nil

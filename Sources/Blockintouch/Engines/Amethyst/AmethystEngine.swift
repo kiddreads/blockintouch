@@ -6,9 +6,9 @@ import UIKit
 /// The classic JVM path (PojavLauncher lineage, through Amethyst-iOS).
 ///
 /// With the embedded engine on (EmbeddedJava.active) the game runs inside Blockintouch:
-/// Amethyst's downloader fetches the version from Mojang, Fabric/Quilt come from their meta
-/// servers, then Amethyst's game view starts the bundled JVM. That needs JIT; without it Play
-/// asks StikDebug (or SideStore) to enable it and waits.
+/// ClassicDownloader fetches the version from Mojang, Fabric/Quilt come from their meta
+/// servers, then Amethyst's game view starts the bundled JVM. That needs JIT: LauncherModel
+/// doesn't start this engine without it.
 /// Otherwise this hands off to an installed Amethyst app (`amethyst://` only opens it).
 @MainActor
 final class AmethystEngine: GameEngine {
@@ -56,7 +56,6 @@ final class AmethystEngine: GameEngine {
         try EmbeddedJava.setAccount(session)
 
         progress(TaskProgress(title: "Checking Mojang's versions", detail: profile.version))
-        let manifest = try? await JavaLoaders.manifest()
         var versionID = profile.version
         if let loader = profile.loader, !loader.isEmpty {
             progress(TaskProgress(title: "Installing \(loader.capitalized)", detail: "for Minecraft \(profile.version)"))
@@ -66,45 +65,38 @@ final class AmethystEngine: GameEngine {
 
         let title = "Downloading Minecraft \(profile.version)"
         progress(TaskProgress(title: title, detail: "Mojang's files", fraction: 0))
-        try await EmbeddedJava.download(versionID: versionID, manifest: manifest) { fraction, text in
-            let value = TaskProgress(title: title, detail: text, fraction: min(1, max(0, fraction)))
-            if Thread.isMainThread {
-                progress(value)
-            } else {
-                DispatchQueue.main.async { progress(value) }
+        let version = versionID
+        try await ClassicDownloads.run(version, listener: { progress($0) }) { send in
+            let manifest = try await ClassicDownloader(store: EmbeddedJava.gameStore).prepare(versionID: version) { fraction, text in
+                send(TaskProgress(title: title, detail: text, fraction: fraction))
+            }
+            try Task.checkCancellation()
+            // Amethyst's pass finds the files there, checks them and reads the version.
+            try await EmbeddedJava.download(versionID: version, manifest: manifest) { fraction, text in
+                send(TaskProgress(title: title, detail: text.isEmpty ? "Checking the files" : text,
+                                  fraction: min(1, max(0, fraction))))
             }
         }
         try Task.checkCancellation()
 
-        if !EmbeddedJava.jitEnabled {
-            progress(TaskProgress(title: "Turning on JIT", detail: "Built in first, then StikDebug or SideStore"))
-            EmbeddedJava.exportJITScript()
-            let asked = await EmbeddedJava.requestJIT()
-            Log.info(.engines, "Classic Java: waiting for JIT (on or asked: \(asked))")
-            if !EmbeddedJava.jitEnabled {
-                progress(TaskProgress(title: "Waiting for JIT", detail: "Enable JIT for Blockintouch in StikDebug or SideStore, then come back"))
-            }
-            while !EmbeddedJava.jitEnabled {
-                try await Task.sleep(nanoseconds: 300_000_000)
-            }
+        guard EmbeddedJava.jitEnabled else {
+            throw BlockintouchError.message("JIT turned off before Java could start. Press Play again.")
         }
         progress(TaskProgress(title: "Starting Minecraft \(profile.version)", detail: "Java takes over the screen"))
         Log.notice(.engines, "Classic Java: launching \(versionID) (\(EmbeddedJava.runtimes.map(String.init).joined(separator: ", ")))")
-        try EmbeddedJava.launch()
+        ClassicSession.begin(profile: profile, version: versionID)
+        do {
+            try EmbeddedJava.launch()
+        } catch {
+            ClassicSession.cancel()
+            throw error
+        }
     }
 }
 
 /// Mojang's version list and the Fabric / Quilt profile installers (their meta servers write a
 /// version JSON that inheritsFrom the vanilla version, as their own installers do).
 enum JavaLoaders {
-    static let manifestURL = URL(string: "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")!
-
-    static func manifest() async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(from: manifestURL)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return data
-    }
-
     /// Installs the newest stable loader for `minecraft` and returns its version id.
     static func install(_ loader: String, minecraft: String, into store: URL) async throws -> String {
         let base: String
@@ -126,9 +118,8 @@ enum JavaLoaders {
             throw BlockintouchError.message("\(loader.capitalized)'s version list looks wrong. Try again later.")
         }
         let profileURL = URL(string: "\(base)/versions/loader/\(mc)/\(encoded)/profile/json")!
-        let (data, response) = try await URLSession.shared.data(from: profileURL)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let data = try await ClassicDownloader.data(from: profileURL)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let id = object["id"] as? String, !id.contains("/"), !id.contains("..") else {
             throw BlockintouchError.message("\(loader.capitalized) for Minecraft \(minecraft) couldn't be downloaded.")
         }
@@ -140,10 +131,6 @@ enum JavaLoaders {
     }
 
     private static func json(_ url: URL) async throws -> Any {
-        let (data, response) = try await URLSession.shared.data(from: url)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw BlockintouchError.message("\(url.host ?? "The server") didn't answer. Check your connection.")
-        }
-        return try JSONSerialization.jsonObject(with: data)
+        try JSONSerialization.jsonObject(with: try await ClassicDownloader.data(from: url))
     }
 }

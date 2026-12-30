@@ -197,10 +197,14 @@ BIT_API int bit_ame_select_profile(const char *name, const char *versionId, cons
         dispatch_async(dispatch_get_main_queue(), ^{
             [progress removeObserver:self forKeyPath:@"fractionCompleted"];
             currentTask = nil;
+            [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"BITHostedDownload"];
             if (pendingMetadata) {
                 self.done(self.context, 1, NULL);
             } else {
-                self.done(self.context, 0, "The version's files couldn't be read.");
+                NSString *error = [NSUserDefaults.standardUserDefaults stringForKey:@"BITDownloadError"]
+                    ?: @"The version's files couldn't be read (no version JSON was loaded).";
+                NSLog(@"[Blockintouch] Download finished without the version: %@", error);
+                self.done(self.context, 0, error.UTF8String);
             }
         });
     }
@@ -212,11 +216,13 @@ static BITProgressObserver *currentObserver;
 /// Downloads the selected profile's version (Mojang's version JSON, libraries, natives, assets;
 /// a Fabric/Quilt profile JSON already in versions/ is resolved through its inheritsFrom) with
 /// Amethyst's downloader. `manifest` is Mojang's version_manifest_v2.json. Calls `done` once on
-/// the main thread; errors are also shown by Amethyst as an alert.
+/// the main thread, with Amethyst's error message when it failed.
 BIT_API int bit_ame_download(const char *versionId, const char *manifest, bit_progress_fn progress, bit_done_fn done, void *context) {
     if (!started || !versionId || !done) return 1;
     if (currentTask) return 2;
     pendingMetadata = nil;
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"BITDownloadError"];
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"BITHostedDownload"];
     NSMutableArray *list = @[
         @{@"id": @"latest-release", @"type": @"release"},
         @{@"id": @"latest-snapshot", @"type": @"snapshot"}
@@ -247,7 +253,10 @@ BIT_API int bit_ame_download(const char *versionId, const char *manifest, bit_pr
             observer.finished = YES;
             @try { [task.progress removeObserver:observer forKeyPath:@"fractionCompleted"]; } @catch (id ignored) {}
             currentTask = nil;
-            done(context, 0, "Downloading the game failed. See Amethyst's message.");
+            [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"BITHostedDownload"];
+            NSString *error = [NSUserDefaults.standardUserDefaults stringForKey:@"BITDownloadError"]
+                ?: @"Downloading the game failed, and Amethyst gave no reason (see Java/latestlog.txt).";
+            done(context, 0, error.UTF8String);
         });
     };
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{

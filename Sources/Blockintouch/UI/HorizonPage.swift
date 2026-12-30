@@ -143,10 +143,21 @@ struct HorizonTouchPanel: View {
             }
             Text(chosen.name + " · " + chosen.effectiveScheme.title).font(look.font(17, .bold))
             LauncherNote(chosen.detail)
-            LauncherNote("In every layout: tap the world to use or place, hold a finger still on it to mine, drag to look. Both act where the crosshair points.")
+            LauncherNote("In every layout: tap the world to use or place, hold a finger still on it to mine, drag to look. Both act where the crosshair points. Hold a hotbar slot to drop its item (keep holding to drop the stack); slide along the hotbar to change slot. Controls a layout has no room for are behind its More button.")
             LauncherNote("Switching: the layout picked here is used the next time you press Play. To switch while playing, close Blockintouch from the app switcher, open it again, pick a layout here and press Play.")
             LauncherDivider()
             ChunkyToggle(title: "Left-handed", detail: "Mirror every control.", isOn: $store.settings.leftHanded)
+            ChunkyToggle(title: "Sprint lock",
+                         detail: "Push the joystick past its ring, or double-tap it forward, to keep sprinting until you let go. The joystick turns green.",
+                         isOn: $store.settings.sprintLock)
+            Text("Sneak").font(look.font(17, .bold))
+            HStack(spacing: look.s(8)) {
+                ChunkyChoice(title: "Hold", selected: !store.settings.sneakToggles) { store.settings.sneakToggles = false }
+                ChunkyChoice(title: "Toggle", selected: store.settings.sneakToggles) { store.settings.sneakToggles = true }
+            }
+            LauncherNote(store.settings.sneakToggles
+                         ? "One tap starts sneaking, the next stops. This is the game's own Toggle Crouch option."
+                         : "Sneak while you hold the button. Double-tap it to stay sneaking; double-tap again to stop.")
             LauncherDivider()
             ChunkyStepper(title: "Button size", value: percent(\.buttonScale), range: 50...200, step: 10, unit: "%")
             ChunkyStepper(title: "Look speed", value: percent(\.sensitivity), range: 10...300, step: 10, unit: "%")

@@ -165,8 +165,8 @@ final class HorizonEngine: GameEngine {
         HorizonRuntime.start(library.run, arguments: arguments, keepAwake: settings.settings.keepScreenAwake)
     }
 
-    /// Sets `renderDistance` and the power saver's values in the instance's options.txt, keeping
-    /// every other line.
+    /// Sets `renderDistance`, `toggleCrouch` from the Touch panel's Sneak choice, and the power saver's
+    /// values in the instance's options.txt, keeping every other line.
     private func writeOptions(in instance: URL, saver: HorizonPowerSaver.Choice) throws {
         let file = instance.appendingPathComponent("options.txt")
         var lines: [String] = []
@@ -183,6 +183,7 @@ final class HorizonEngine: GameEngine {
         lines = result.lines
         let distance = HorizonPowerSaver.renderDistance(settings.settings.horizonRenderDistance, level: level)
         HorizonPowerSaver.set("renderDistance", to: String(distance), in: &lines)
+        HorizonPowerSaver.set("toggleCrouch", to: TouchStore.shared.settings.sneakToggles ? "true" : "false", in: &lines)
         // The record goes first: without it the saver's values would pass for the player's.
         if !result.saved.isEmpty {
             try JSONEncoder().encode(result.saved).write(to: savedFile, options: .atomic)

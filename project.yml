@@ -23,6 +23,22 @@ targets:
     dependencies:
       - package: ZIPFoundation
       - package: SwiftASN1
+    # Bedrock self-test: a tiny stand-in program (tools/bedrock-guest-test/guest.c) the app patches,
+    # signs and loads on the device the way it does Minecraft.
+    postCompileScripts:
+      - name: Bedrock self-test program
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          OUT="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/BTSelfTest"
+          mkdir -p "$OUT"
+          case "$PLATFORM_NAME" in
+            iphonesimulator) TARGET=arm64-apple-ios17.0-simulator ;;
+            *) TARGET=arm64-apple-ios17.0 ;;
+          esac
+          xcrun clang -target "$TARGET" -isysroot "$SDKROOT" -O1 -o "$OUT/guest" "$SRCROOT/tools/bedrock-guest-test/guest.c"
+          # signed (ad-hoc) so signing the app around it accepts it; the app signs its own copy again
+          codesign --force --sign - --timestamp=none "$OUT/guest"
     info:
       path: Sources/Blockintouch/App/Info.plist
       properties:
@@ -65,6 +81,10 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.blockintouch.url
             CFBundleURLSchemes: [blockintouch]
+          # Minecraft runs inside Blockintouch: its links (and Xbox sign-in's answers) come here and
+          # are handed to the game (BedrockRuntime.handle).
+          - CFBundleURLName: com.mojang.minecraftpe
+            CFBundleURLSchemes: [minecraft, minecraftpe, minecraftedu, ms-xal-000000004c17c01a, ms-xal-0000000048183522, msauth.com.mojang.minecraftpe]
         CFBundleDocumentTypes:
           - CFBundleTypeName: iOS App
             LSHandlerRank: Alternate

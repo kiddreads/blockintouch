@@ -128,6 +128,7 @@ final class HorizonEngine: GameEngine {
         let instance = AppPaths.ensure(AppPaths.instance(profile))
         try writeRenderDistance(in: instance)
         HorizonTouchFile.write(for: profile)
+        HorizonClientFeatures.stampClock(in: instance)
         guard FileManager.default.changeCurrentDirectoryPath(instance.path) else {
             throw BlockintouchError.message("This profile's game folder couldn't be opened.")
         }

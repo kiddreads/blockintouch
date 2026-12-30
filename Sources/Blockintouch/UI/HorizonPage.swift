@@ -25,6 +25,7 @@ struct HorizonPage: View {
                 installed
                 settings
                 HorizonTouchPanel()
+                HorizonClientPanel()
                 classic
             }
         }

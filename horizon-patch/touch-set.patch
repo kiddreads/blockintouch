@@ -281,7 +281,7 @@ index 9ee12684aaa2ec6d5abe75df7c7fb43ad4619c14..6c9a175f8aca83f959749b9bebef5930
  
 +    /// The extra button under `at`: the More tray's first while it is open, then More, then the
 +    /// rest. `Err(())` is More itself.
-+    fn touch_extra_at(&self, at: [f32; 2], size: [f32; 2]) -> Option<Result<usize, ()>> {
++    fn touch_extra_at(&self, at: [f32; 2], size: [f32; 2]) -> Option<std::result::Result<usize, ()>> {
 +        let point = [at[0] / size[0], at[1] / size[1]];
 +        let aspect = size[0] / size[1];
 +        with(|s| {

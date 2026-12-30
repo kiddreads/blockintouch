@@ -23,8 +23,11 @@ static void applyToWindow(UIWindow *window) {
         BTTLog(@"Input: %@ manages pointer lock itself; left alone", NSStringFromClass(cls));
         return;
     }
-    BTTReplace(cls, sel, ^BOOL(id me) { return alwaysLock || GCMouse.mice.count > 0; });
-    BTTReplace(cls, @selector(childViewControllerForPointerLock), ^UIViewController *(id me) { return nil; });
+    BTTLog(@"Input: applying pointer lock to %@", NSStringFromClass(cls));
+    BTTHook(cls, sel, ^id(IMP original) { return ^BOOL(id me) { return alwaysLock || GCMouse.mice.count > 0; }; });
+    BTTHook(cls, @selector(childViewControllerForPointerLock), ^id(IMP original) {
+        return ^UIViewController *(id me) { return nil; };
+    });
     [root setNeedsUpdateOfPrefersPointerLocked];
     BTTLog(@"Input: pointer lock preferred on %@", NSStringFromClass(cls));
 }

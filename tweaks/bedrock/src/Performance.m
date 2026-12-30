@@ -7,9 +7,15 @@
 
 static CGFloat ratio = 1;
 
-static CGFloat scaleLimit(void) { return UIScreen.mainScreen.nativeScale * ratio; }
+// The screen's scale is read on the main thread only; until then nothing is clamped.
+static CGFloat scaleLimit(void) {
+    static CGFloat native;
+    if (native <= 0 && NSThread.isMainThread) native = UIScreen.mainScreen.nativeScale;
+    return native > 0 ? native * ratio : CGFLOAT_MAX;
+}
 
-static BOOL isMetalView(UIView *view) { return [view.layer isKindOfClass:CAMetalLayer.class]; }
+// Asks the class, not the view: -setContentScaleFactor: can run while a view is still being set up.
+static BOOL isMetalView(UIView *view) { return [[view.class layerClass] isSubclassOfClass:CAMetalLayer.class]; }
 
 static void applyToViews(UIView *view) {
     if (isMetalView(view)) {
@@ -30,27 +36,31 @@ void BTTInstallPerformance(NSInteger defaultScale) {
     ratio = MAX(50, percent) / 100.0;
 
     // Clamping (not multiplying) keeps it stable when the game reads a value back and sets it again.
+    // Called from the constructor, before the game makes its view, so classes aren't messaged here.
     SEL factor = @selector(setContentScaleFactor:);
-    __block IMP origFactor = NULL;
-    origFactor = BTTReplace(UIView.class, factor, ^(UIView *view, CGFloat scale) {
-        if (isMetalView(view)) scale = MIN(scale, scaleLimit());
-        ((void (*)(id, SEL, CGFloat))origFactor)(view, factor, scale);
+    BTTHook(objc_getClass("UIView"), factor, ^id(IMP original) {
+        return ^(UIView *view, CGFloat scale) {
+            if (isMetalView(view)) scale = MIN(scale, scaleLimit());
+            ((void (*)(id, SEL, CGFloat))original)(view, factor, scale);
+        };
     });
     SEL contents = @selector(setContentsScale:);
-    __block IMP origContents = NULL;
-    origContents = BTTReplace(CAMetalLayer.class, contents, ^(CAMetalLayer *layer, CGFloat scale) {
-        ((void (*)(id, SEL, CGFloat))origContents)(layer, contents, MIN(scale, scaleLimit()));
+    BTTHook(objc_getClass("CAMetalLayer"), contents, ^id(IMP original) {
+        return ^(CAMetalLayer *layer, CGFloat scale) {
+            ((void (*)(id, SEL, CGFloat))original)(layer, contents, MIN(scale, scaleLimit()));
+        };
     });
     SEL drawable = @selector(setDrawableSize:);
-    __block IMP origDrawable = NULL;
-    origDrawable = BTTReplace(CAMetalLayer.class, drawable, ^(CAMetalLayer *layer, CGSize size) {
-        CGSize bounds = layer.bounds.size;
-        CGFloat width = bounds.width * scaleLimit(), height = bounds.height * scaleLimit();
-        if (width > 0 && height > 0 && (size.width > width + 1 || size.height > height + 1)) {
-            CGFloat shrink = MIN(width / size.width, height / size.height);
-            size = CGSizeMake(round(size.width * shrink), round(size.height * shrink));
-        }
-        ((void (*)(id, SEL, CGSize))origDrawable)(layer, drawable, size);
+    BTTHook(objc_getClass("CAMetalLayer"), drawable, ^id(IMP original) {
+        return ^(CAMetalLayer *layer, CGSize size) {
+            CGSize bounds = layer.bounds.size;
+            CGFloat limit = scaleLimit(), width = bounds.width * limit, height = bounds.height * limit;
+            if (width > 0 && height > 0 && (size.width > width + 1 || size.height > height + 1)) {
+                CGFloat shrink = MIN(width / size.width, height / size.height);
+                size = CGSizeMake(round(size.width * shrink), round(size.height * shrink));
+            }
+            ((void (*)(id, SEL, CGSize))original)(layer, drawable, size);
+        };
     });
 
     BTTOnWindows(^(UIWindow *window) {
@@ -58,7 +68,10 @@ void BTTInstallPerformance(NSInteger defaultScale) {
         if (objc_getAssociatedObject(window, done) || !window.rootViewController) return;
         objc_setAssociatedObject(window, done, @YES, OBJC_ASSOCIATION_RETAIN);
         // after the game has built its view
-        dispatch_async(dispatch_get_main_queue(), ^{ applyToViews(window); });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BTTLog(@"Performance: applying to the game's views");
+            applyToViews(window);
+        });
     });
     BTTLog(@"Performance: render scale %.0f%%", ratio * 100);
 }

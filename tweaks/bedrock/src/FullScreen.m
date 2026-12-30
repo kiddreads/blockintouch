@@ -9,13 +9,14 @@ static void applyToWindow(UIWindow *window) {
     Class cls = [root class];
     if (!objc_getAssociatedObject(cls, done)) {
         objc_setAssociatedObject(cls, done, @YES, OBJC_ASSOCIATION_RETAIN);
-        BTTReplace(cls, @selector(prefersStatusBarHidden), ^BOOL(id me) { return YES; });
-        BTTReplace(cls, @selector(prefersHomeIndicatorAutoHidden), ^BOOL(id me) { return YES; });
-        BTTReplace(cls, @selector(preferredScreenEdgesDeferringSystemGestures), ^UIRectEdge(id me) { return UIRectEdgeAll; });
+        BTTLog(@"Full screen: applying to %@", NSStringFromClass(cls));
+        BTTHook(cls, @selector(prefersStatusBarHidden), ^id(IMP original) { return ^BOOL(id me) { return YES; }; });
+        BTTHook(cls, @selector(prefersHomeIndicatorAutoHidden), ^id(IMP original) { return ^BOOL(id me) { return YES; }; });
+        BTTHook(cls, @selector(preferredScreenEdgesDeferringSystemGestures), ^id(IMP original) { return ^UIRectEdge(id me) { return UIRectEdgeAll; }; });
         // don't let a child controller answer instead
-        BTTReplace(cls, @selector(childViewControllerForStatusBarHidden), ^UIViewController *(id me) { return nil; });
-        BTTReplace(cls, @selector(childViewControllerForHomeIndicatorAutoHidden), ^UIViewController *(id me) { return nil; });
-        BTTReplace(cls, @selector(childViewControllerForScreenEdgesDeferringSystemGestures), ^UIViewController *(id me) { return nil; });
+        BTTHook(cls, @selector(childViewControllerForStatusBarHidden), ^id(IMP original) { return ^UIViewController *(id me) { return nil; }; });
+        BTTHook(cls, @selector(childViewControllerForHomeIndicatorAutoHidden), ^id(IMP original) { return ^UIViewController *(id me) { return nil; }; });
+        BTTHook(cls, @selector(childViewControllerForScreenEdgesDeferringSystemGestures), ^id(IMP original) { return ^UIViewController *(id me) { return nil; }; });
         BTTLog(@"Full screen: applied to %@", NSStringFromClass(cls));
     }
     [root setNeedsStatusBarAppearanceUpdate];
@@ -26,10 +27,11 @@ static void applyToWindow(UIWindow *window) {
 void BTTInstallFullScreen(void) {
     if (!BTTBool(@"fullScreen", YES) || !BTTClaim("fullscreen")) return;
     SEL setRoot = @selector(setRootViewController:);
-    __block IMP original = NULL;
-    original = BTTReplace(UIWindow.class, setRoot, ^(UIWindow *window, UIViewController *root) {
-        ((void (*)(id, SEL, id))original)(window, setRoot, root);
-        applyToWindow(window);
+    BTTHook(UIWindow.class, setRoot, ^id(IMP original) {
+        return ^(UIWindow *window, UIViewController *root) {
+            ((void (*)(id, SEL, id))original)(window, setRoot, root);
+            applyToWindow(window);
+        };
     });
     BTTOnWindows(^(UIWindow *window) { applyToWindow(window); });
 

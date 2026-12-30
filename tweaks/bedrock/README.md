@@ -32,24 +32,48 @@ Essentials does no harm: it just switches that feature on.
 
 Downloads: the `bedrock-tweaks-N` releases of this repository (highest N).
 
+## If Minecraft crashes
+
+1. **Delete the dylibs from earlier releases** before adding new ones. `bedrock-tweaks-1`'s `Audio.dylib`
+   and `MinecraftEssentials.dylib` crash at launch, and old copies skip safe mode. Keep one copy of each:
+   not both in `global` and in Minecraft's own folder.
+2. **Safe mode** (release 4 on): if Minecraft closed within 15 seconds of starting, the next launch
+   installs nothing and says so. The launch after that tries the tweaks again.
+3. Send the logs from Minecraft's `Documents` folder: `BedrockTweaks.crash.log` (the launch that died,
+   written by the safe-mode launch) and `BedrockTweaks.log`. Each line is written as it happens, so the
+   last `installing` without a `step finished`, or the last `applying`, points at the culprit.
+
+"Failed to load tweaks ... code signature invalid" is not a crash in the tweak: sign it (below).
+
 ## Install in LiveContainer
 
-1. **Tweaks** tab → **+** → *New folder* (say `Minecraft`) → open it → **+** → *Import Tweak* and pick the
-   dylibs. Importing signs them. If you copied them in with Files instead, open the folder and tap the
-   sign button.
-2. Long-press Minecraft → **Settings** → **Tweak Folder** → `Minecraft`. Leave *Don't Inject
-   TweakLoader* off.
-3. Start Minecraft.
+iOS refuses an unsigned tweak (`dlopen ... code signature invalid`), so LiveContainer has to sign the
+dylibs with **your** certificate. Without one it neither signs them nor shows the sign button.
+
+1. **Settings** tab → **JIT-Less** → **Import Certificate From SideStore** (or *From AltStore*; without
+   either, **Import Certificate** and pick your `.p12`). *Refresh Certificate from SideStore* means it is
+   already there. **JIT-Less Mode Diagnose** checks it.
+2. **Tweaks** tab → **+** → **New folder** (say `Minecraft`) → open it → delete older copies of these
+   dylibs → **+** → **Import Tweak** and pick the dylibs.
+3. **Still in that folder, tap the sign button** (the signature icon at the top right). No button means no
+   certificate (step 1). It signs only the folder on screen, not folders inside it.
+4. Long-press Minecraft → **Settings** → **Tweak Folder** → `Minecraft`. Leave **Don't Inject
+   TweakLoader** off.
+5. Start Minecraft.
+
+**Sign again after every update**, and after the certificate is refreshed or replaced: open the folder
+and tap the sign button.
 
 To load them without picking a folder, use the global folder: on LiveContainer **3.8.0 and older** that
 is the top level of the Tweaks tab; on **newer nightly builds** it is a folder named `global` inside it
 (`Tweaks/global/`). Global tweaks are injected into every guest app; these switch themselves off outside
-Minecraft.
+Minecraft. Global tweaks need signing too: open the folder they are in and tap the sign button.
 
 ## Install in Blockintouch
 
 **Builds** → *Tweaks for every version* (or *Tweaks for this version*) → **Add a tweak** → pick the
-dylibs, or a `.zip` of them. They are signed with your certificate on import. Keep **Load tweaks** on in
+dylibs, or a `.zip` of them. They are signed with your certificate on import and checked again before each
+launch (one that can't be signed is left out, and Blockintouch says which). Keep **Load tweaks** on in
 the version's Minecraft settings; **Play without tweaks** is the way out if something misbehaves.
 
 ## Using them
@@ -83,7 +107,7 @@ is allowed.
 
 ## Settings
 
-Read once at launch from `Documents/BedrockTweaks.plist` in Minecraft's data container
+Read at launch from `Documents/BedrockTweaks.plist` in Minecraft's data container
 ([example](BedrockTweaks.plist)), then from `NSUserDefaults` keys `BTTweaks.<key>`, then the default.
 
 - LiveContainer: the container is under *Files → LiveContainer → Data → Application*.
@@ -91,7 +115,8 @@ Read once at launch from `Documents/BedrockTweaks.plist` in Minecraft's data con
   settings screen can write the same plist to `<container>/Documents/BedrockTweaks.plist`.
 
 Button layouts and presets are in `Documents/BedrockControls.plist`; the log of the last launch is
-`Documents/BedrockTweaks.log`.
+`Documents/BedrockTweaks.log`, and of the last one that crashed early `BedrockTweaks.crash.log`.
+(`BedrockTweaks.launching` is the marker safe mode goes by.)
 
 "Default" is for Essentials. A feature's own dylib turns that feature on by default.
 
@@ -132,6 +157,7 @@ Button layouts and presets are in `Documents/BedrockControls.plist`; the log of 
 | `showTouches` | false | |
 | `hud` | false (`HUD` true) | |
 | `log` | true | |
+| `safeMode` | true | false = never skip the tweaks after an early crash |
 
 ## Limits, and what was left out
 

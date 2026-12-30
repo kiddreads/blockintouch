@@ -58,22 +58,13 @@ NSString *BTTString(NSString *key, NSString *fallback) {
     return value ? [value lowercaseString] : fallback;
 }
 
-static BOOL logToFile;
-
-void BTTStartLog(void) {
-    logToFile = BTTBool(@"log", YES);
-    if (logToFile && BTTClaim("log")) {
-        [NSFileManager.defaultManager removeItemAtPath:documentsFile(@"BedrockTweaks.log") error:nil];
-    }
-}
-
 void BTTLog(NSString *format, ...) {
     va_list arguments;
     va_start(arguments, format);
     NSString *message = [[NSString alloc] initWithFormat:format arguments:arguments];
     va_end(arguments);
     NSLog(@"[BedrockTweaks] %@", message);
-    if (!logToFile) return;
+    if (!BTTBool(@"log", YES)) return;
     int fd = open(documentsFile(@"BedrockTweaks.log").fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT, 0644);
     if (fd < 0) return;
     NSData *line = [[NSString stringWithFormat:@"%@ %@\n", NSDate.date, message] dataUsingEncoding:NSUTF8StringEncoding];
@@ -97,15 +88,14 @@ BOOL BTTClaim(const char *feature) { return !flagged("", feature, YES); }
 void BTTWant(const char *feature) { flagged("WANT_", feature, YES); }
 BOOL BTTWanted(const char *feature) { return flagged("WANT_", feature, NO); }
 
-IMP BTTReplace(Class cls, SEL sel, id block) {
+BOOL BTTHook(Class cls, SEL sel, id (^make)(IMP original)) {
     Method method = cls ? class_getInstanceMethod(cls, sel) : NULL;
-    if (!method) return NULL;
-    IMP previous = method_getImplementation(method);
-    IMP replacement = imp_implementationWithBlock(block);
+    if (!method) return NO;
+    IMP replacement = imp_implementationWithBlock(make(method_getImplementation(method)));
     if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
         method_setImplementation(class_getInstanceMethod(cls, sel), replacement);
     }
-    return previous;
+    return YES;
 }
 
 void BTTWhenActive(void (^block)(void)) {

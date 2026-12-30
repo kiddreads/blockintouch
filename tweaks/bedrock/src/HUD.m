@@ -157,13 +157,14 @@ static void wrapHandler(id object, SEL getter, SEL setter, id (^wrap)(id handler
     NSString *name = [NSString stringWithFormat:@"%@ %@", NSStringFromClass(cls), NSStringFromSelector(setter)];
     if (![hooked containsObject:name]) {
         [hooked addObject:name];
-        __block IMP original = NULL;
-        original = BTTReplace(cls, setter, ^(id me, id handler) {
-            if (handler && !objc_getAssociatedObject(handler, ours)) {
-                handler = [wrap(handler) copy];
-                objc_setAssociatedObject(handler, ours, @YES, OBJC_ASSOCIATION_RETAIN);
-            }
-            ((void (*)(id, SEL, id))original)(me, setter, handler);
+        BTTHook(cls, setter, ^id(IMP original) {
+            return ^(id me, id handler) {
+                if (handler && !objc_getAssociatedObject(handler, ours)) {
+                    handler = [wrap(handler) copy];
+                    objc_setAssociatedObject(handler, ours, @YES, OBJC_ASSOCIATION_RETAIN);
+                }
+                ((void (*)(id, SEL, id))original)(me, setter, handler);
+            };
         });
     }
     id current = ((id (*)(id, SEL))objc_msgSend)(object, getter);
@@ -304,26 +305,28 @@ static void sample(void) {
     show();
 }
 
+// nextDrawable runs on the render thread all the time, which is why BTTHook saves the original first.
 static void countFrames(void) {
     SEL next = @selector(nextDrawable);
-    __block IMP origNext = NULL;
-    origNext = BTTReplace(CAMetalLayer.class, next, ^id(id layer) {
-        atomic_fetch_add_explicit(&frames, 1, memory_order_relaxed);
-        return ((id (*)(id, SEL))origNext)(layer, next);
-    });
-    Class gl = NSClassFromString(@"EAGLContext"); // old builds that still draw with OpenGL ES
-    SEL present = NSSelectorFromString(@"presentRenderbuffer:");
-    __block IMP origPresent = NULL;
-    if (gl) {
-        origPresent = BTTReplace(gl, present, ^BOOL(id context, NSUInteger target) {
+    BTTHook(CAMetalLayer.class, next, ^id(IMP original) {
+        return ^id(id layer) {
             atomic_fetch_add_explicit(&frames, 1, memory_order_relaxed);
-            return ((BOOL (*)(id, SEL, NSUInteger))origPresent)(context, present, target);
-        });
-    }
+            return ((id (*)(id, SEL))original)(layer, next);
+        };
+    });
+    // old builds that still draw with OpenGL ES
+    SEL present = NSSelectorFromString(@"presentRenderbuffer:");
+    BTTHook(NSClassFromString(@"EAGLContext"), present, ^id(IMP original) {
+        return ^BOOL(id context, NSUInteger target) {
+            atomic_fetch_add_explicit(&frames, 1, memory_order_relaxed);
+            return ((BOOL (*)(id, SEL, NSUInteger))original)(context, present, target);
+        };
+    });
 }
 
 /// Runs once, when the game is first active: by then every dylib has said what it wants.
 static void start(void) {
+    BTTLog(@"Screen: starting the on-screen widgets");
     wantDiag = BTTWanted("diag");
     wantFPS = BTTWanted("fps");
     wantCPS = BTTWanted("cps");
@@ -338,10 +341,11 @@ static void start(void) {
     if (wantDiag || wantFPS) countFrames();
     if (wantCPS || wantTouches) {
         SEL send = @selector(sendEvent:);
-        __block IMP original = NULL;
-        original = BTTReplace(UIApplication.class, send, ^(UIApplication *app, UIEvent *event) {
-            if (event.type == UIEventTypeTouches) seeTouches(event);
-            ((void (*)(id, SEL, id))original)(app, send, event);
+        BTTHook(UIApplication.class, send, ^id(IMP original) {
+            return ^(UIApplication *app, UIEvent *event) {
+                if (event.type == UIEventTypeTouches) seeTouches(event);
+                ((void (*)(id, SEL, id))original)(app, send, event);
+            };
         });
     }
     if (wantKeys || wantCPS) {

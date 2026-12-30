@@ -1,0 +1,207 @@
+diff --git a/crates/horizon-client/src/game/entities/boats/mod.rs b/crates/horizon-client/src/game/entities/boats/mod.rs
+index cbc60ed..f7aa7ae 100644
+--- a/crates/horizon-client/src/game/entities/boats/mod.rs
++++ b/crates/horizon-client/src/game/entities/boats/mod.rs
+@@ -506,6 +506,24 @@ impl Game<'_> {
+             b.velocity.z += z;
+             b.paddling = [right && !left || up, left && !right || up];
+         }
++        // Blockintouch (Ultimate Client): the driven boat's speed along the look, and flight.
++        // `controlled` is only ever the window's own player's boat.
++        if controlled {
++            if let Some(speed) = horizon_ultimate_hooks::movement::vehicle_speed()
++                && b.input[2]
++            {
++                let (x, z) = paddle_push(self.yaw, speed as f32);
++                b.velocity.x = x;
++                b.velocity.z = z;
++            }
++            if let Some(fly) = horizon_ultimate_hooks::movement::vehicle_fly() {
++                let (up, down) = self
++                    .player
++                    .as_ref()
++                    .map_or((false, false), |p| (p.jumping, p.shift_key_down));
++                b.velocity.y = fly * f64::from(i32::from(up) - i32::from(down));
++            }
++        }
+         // Entity.move: collisions zero the blocked components, the world border's
+         // among them (`CollisionGetter.borderCollision`). The boat's own move
+         // is a self move (arismoko/horizon#2414: vanilla's `AbstractBoat.tick` passes SELF);
+diff --git a/crates/horizon-client/src/game/network/remote_vehicles.rs b/crates/horizon-client/src/game/network/remote_vehicles.rs
+index d80d982..9d1c90a 100644
+--- a/crates/horizon-client/src/game/network/remote_vehicles.rs
++++ b/crates/horizon-client/src/game/network/remote_vehicles.rs
+@@ -1059,12 +1059,19 @@ impl Game<'_> {
+     /// first passenger (`AbstractHorse.getControllingPassenger`), on its
+     /// saddle (`isLocalInstanceAuthoritative`).
+     fn drives(&self, m: &Mob) -> bool {
++        // Blockintouch (Ultimate Client): vehicle control drives a horse, donkey, mule, camel,
++        // pig or strider without its saddle or steering item.
++        let forced = horizon_ultimate_hooks::movement::vehicle_control()
++            && self.remote.as_ref().is_some_and(|r| r.first_passenger)
++            && m.alive()
++            && equine::moved_by_rider(m.species());
+         self.riding == Some(m.id)
+-            && client_moves(
+-                m,
+-                self.remote.as_ref().is_some_and(|r| r.first_passenger),
+-                self.steers_mount(m),
+-            )
++            && (forced
++                || client_moves(
++                    m,
++                    self.remote.as_ref().is_some_and(|r| r.first_passenger),
++                    self.steers_mount(m),
++                ))
+     }
+ 
+     fn steers_mount(&self, m: &Mob) -> bool {
+diff --git a/crates/horizon-client/src/mobs/equine.rs b/crates/horizon-client/src/mobs/equine.rs
+index 383dd01..cca8491 100644
+--- a/crates/horizon-client/src/mobs/equine.rs
++++ b/crates/horizon-client/src/mobs/equine.rs
+@@ -406,6 +406,15 @@ pub fn controlled(m: &Mob) -> bool {
+     let Some(r) = m.rider else {
+         return false;
+     };
++    // Blockintouch (Ultimate Client): the mount this window's player drives needs no saddle
++    // or steering item.
++    if horizon_ultimate_hooks::movement::vehicle_control()
++        && m.extra.client_side
++        && !r.client
++        && moved_by_rider(m.species())
++    {
++        return true;
++    }
+     match m.species() {
+         // Pig/Strider.getControllingPassenger: saddled, the rider holding the stick.
+         Species::Pig | Species::Strider => m.extra.saddled() && r.steer,
+diff --git a/crates/horizon-client/src/mobs/living.rs b/crates/horizon-client/src/mobs/living.rs
+index 914b593..85ae34a 100644
+--- a/crates/horizon-client/src/mobs/living.rs
++++ b/crates/horizon-client/src/mobs/living.rs
+@@ -2018,6 +2018,28 @@ impl Mob {
+         mut input: Vec3,
+         events: &mut Vec<MobEvent>,
+     ) {
++        // Blockintouch (Ultimate Client): speed along the look and flight for the mount this
++        // window's player drives (a client copy with a rider of its own, never a server's mob).
++        if self.extra.client_side
++            && let Some(rider) = self.rider
++            && !rider.client
++        {
++            if let Some(speed) = horizon_ultimate_hooks::movement::vehicle_speed()
++                && rider.forward > 0.0
++            {
++                let yaw = rider.yaw * horizon_core::geometry::trig::DEG_TO_RAD;
++                let sin = horizon_core::geometry::trig::sin(f64::from(-yaw));
++                let cos = horizon_core::geometry::trig::cos(f64::from(yaw));
++                self.velocity.x = f64::from(sin) * speed;
++                self.velocity.z = f64::from(cos) * speed;
++                input.x = 0.0;
++                input.z = 0.0;
++            }
++            if let Some(fly) = horizon_ultimate_hooks::movement::vehicle_fly() {
++                let way = i32::from(rider.jumping) - i32::from(rider.sneak);
++                self.velocity.y = fly * f64::from(way);
++            }
++        }
+         // Camel.travel: on the ground, a camel that sits or changes pose keeps
+         // the vertical part of its motion and drops the horizontal input.
+         if super::camel::is_camel(self.species())
+diff --git a/crates/horizon-client/src/motion.rs b/crates/horizon-client/src/motion.rs
+index a2592ac..01c418c 100644
+--- a/crates/horizon-client/src/motion.rs
++++ b/crates/horizon-client/src/motion.rs
+@@ -730,6 +730,12 @@ pub struct PlayerMotion {
+     pub inside_quiet: Option<Box<crate::block_contact::QuietBox>>,
+ }
+ impl PlayerMotion {
++    // Blockintouch (Ultimate Client): noclip, for the window's own player only
++    // (`client_side`), never a server's copy of a player.
++    pub(crate) fn noclipping(&self) -> bool {
++        self.client_side && horizon_ultimate_hooks::movement::noclip()
++    }
++
+     /// `ServerGamePacketListenerImpl.handleMovePlayer`: the movement the client
+     /// sent is the server copy's own delta movement. A glide's wall hit reads it
+     /// as the speed the glide had (`LivingEntity.handleFallFlyingCollisions`'s
+@@ -1408,7 +1414,11 @@ impl MotionWorld<'_, '_, '_> {
+             }
+         }
+         // LocalPlayer.aiStep: a player inside a block is nudged out of it.
+-        let [x, z] = std::mem::take(&mut self.player.nudge);
++        let [mut x, mut z] = std::mem::take(&mut self.player.nudge);
++        // Blockintouch (Ultimate Client): noclip is not pushed out of blocks.
++        if self.player.noclipping() {
++            (x, z) = (None, None);
++        }
+         if let Some(x) = x {
+             self.player.velocity.x = x;
+         }
+@@ -1425,7 +1435,8 @@ impl MotionWorld<'_, '_, '_> {
+         } else {
+             self.player.fall_fly_ticks = 0;
+         }
+-        if self.player.spectator {
++        // Blockintouch (Ultimate Client): noclip never stands on the ground, as a spectator.
++        if self.player.spectator || self.player.noclipping() {
+             self.player.ground.on_ground = false;
+         }
+         if self.player.flying {
+@@ -2368,7 +2379,8 @@ impl MotionWorld<'_, '_, '_> {
+             _ => {}
+         }
+         // isAffectedByBlocks: no physics for spectators.
+-        if self.player.spectator {
++        // Blockintouch (Ultimate Client): nor for noclip.
++        if self.player.spectator || self.player.noclipping() {
+             drop(Restore(movements, visited, effects));
+             return Ok(());
+         }
+@@ -2843,6 +2855,10 @@ impl MotionWorld<'_, '_, '_> {
+     /// (and the fall forgotten) unless flying; the impulse context resets
+     /// either way.
+     fn make_stuck_in_block(&mut self, multiplier: Vec3) {
++        // Blockintouch (Ultimate Client): no web, berry bush or powder snow slowdown.
++        if self.player.client_side && horizon_ultimate_hooks::movement::no_web() {
++            return;
++        }
+         if !self.player.flying {
+             self.player.fall_distance = 0.0;
+             self.player.stuck_multiplier = multiplier;
+@@ -3388,7 +3404,8 @@ impl MotionWorld<'_, '_, '_> {
+ impl EntityMoveWorld for MotionWorld<'_, '_, '_> {
+     type Error = Box<dyn std::error::Error>;
+     fn no_physics(&self) -> bool {
+-        self.player.spectator
++        // Blockintouch (Ultimate Client): noclip moves through blocks.
++        self.player.spectator || self.player.noclipping()
+     }
+     fn position(&self) -> Vec3 {
+         self.player.position
+diff --git a/crates/horizon-client/src/pose.rs b/crates/horizon-client/src/pose.rs
+index 7220f34..52fd680 100644
+--- a/crates/horizon-client/src/pose.rs
++++ b/crates/horizon-client/src/pose.rs
+@@ -238,7 +238,8 @@ impl MotionWorld<'_, '_, '_> {
+     /// LocalPlayer.aiStep computes crouching BEFORE KeyboardInput.tick, using
+     /// the old shift input. This is distinct from Entity's current pose.
+     pub fn update_local_crouching(&mut self) -> Result<()> {
+-        if self.player.flying || self.player.swimming {
++        // Blockintouch (Ultimate Client): the blocks noclip is inside don't make it crouch.
++        if self.player.flying || self.player.swimming || self.player.noclipping() {
+             self.player.local_crouching = false;
+             return Ok(());
+         }
+@@ -280,6 +281,10 @@ impl MotionWorld<'_, '_, '_> {
+         } else {
+             Pose::Standing
+         };
++        // Blockintouch (Ultimate Client): noclip takes the pose it wants, blocks or not.
++        if self.player.noclipping() {
++            return self.player.set_pose(desired);
++        }
+         if !self.player.spectator {
+             let d_dim = self.player.dimensions_for_pose(desired)?;
+             let swim_dim = self.player.dimensions_for_pose(Pose::Swimming)?;

@@ -1,0 +1,379 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 0148557..e37f4b8 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -6713,7 +6713,7 @@ impl Game<'_> {
+         // passenger links once for the whole pick.
+         let camera_root = self.camera_root_vehicle();
+         let parents = self.vehicle_parents(camera_root);
+-        pick_entity::pick_mob_within(
++        pick_entity::pick_mob_grown(
+             &self.mobs,
+             eye,
+             dir,
+@@ -6721,6 +6721,8 @@ impl Game<'_> {
+             [self.riding, self.remote_camera_id()],
+             camera_root,
+             &|id| parents.get(&id).copied(),
++            // Blockintouch (Ultimate Client): bigger hitboxes.
++            self.ultimate_hitbox(),
+         )
+     }
+     /// `Player.isSweepAttack` with the player's speed as it is, then
+diff --git a/crates/horizon-client/src/game/entities/armor_stands.rs b/crates/horizon-client/src/game/entities/armor_stands.rs
+index 8436b89..ff6ba1a 100644
+--- a/crates/horizon-client/src/game/entities/armor_stands.rs
++++ b/crates/horizon-client/src/game/entities/armor_stands.rs
+@@ -838,6 +838,8 @@ impl Game<'_> {
+                 continue;
+             }
+             let b = self.client_armor_stand_bounds(a);
++            // Blockintouch (Ultimate Client): bigger hitboxes.
++            let b = self.ultimate_box(b);
+             let (lo, hi) = (b.min_position(), b.max_position());
+             let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+             let (mut t0, mut t1) = (0.0f64, reach);
+diff --git a/crates/horizon-client/src/game/entities/boats/mod.rs b/crates/horizon-client/src/game/entities/boats/mod.rs
+index cbc60ed..7290d4c 100644
+--- a/crates/horizon-client/src/game/entities/boats/mod.rs
++++ b/crates/horizon-client/src/game/entities/boats/mod.rs
+@@ -1568,6 +1568,8 @@ impl Game<'_> {
+                 continue;
+             }
+             let bb = self.client_boat_bounds(b);
++            // Blockintouch (Ultimate Client): bigger hitboxes.
++            let bb = self.ultimate_box(bb);
+             let (lo, hi) = (bb.min_position(), bb.max_position());
+             let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+             let (mut t0, mut t1) = (0.0f64, reach);
+diff --git a/crates/horizon-client/src/game/entities/cushions.rs b/crates/horizon-client/src/game/entities/cushions.rs
+index 537f0af..c359482 100644
+--- a/crates/horizon-client/src/game/entities/cushions.rs
++++ b/crates/horizon-client/src/game/entities/cushions.rs
+@@ -161,7 +161,9 @@ impl Game<'_> {
+             if in_chain(c.id) {
+                 continue;
+             }
+-            let Some(d) = ray_box(eye, dir, reach, aabb(c.bounds())) else {
++            // Blockintouch (Ultimate Client): bigger hitboxes.
++            let bounds = self.ultimate_box(aabb(c.bounds()));
++            let Some(d) = ray_box(eye, dir, reach, bounds) else {
+                 continue;
+             };
+             if best.is_none_or(|b| d < b.1) {
+diff --git a/crates/horizon-client/src/game/entities/frames.rs b/crates/horizon-client/src/game/entities/frames.rs
+index 10982b0..9e48534 100644
+--- a/crates/horizon-client/src/game/entities/frames.rs
++++ b/crates/horizon-client/src/game/entities/frames.rs
+@@ -630,7 +630,8 @@ impl Game<'_> {
+             if canceled {
+                 continue;
+             }
+-            let (lo, hi) = f.bounds();
++            // Blockintouch (Ultimate Client): bigger hitboxes.
++            let (lo, hi) = self.ultimate_corners(f.bounds());
+             let (mut t0, mut t1) = (0.0f64, reach);
+             let mut hit = true;
+             for a in 0..3 {
+diff --git a/crates/horizon-client/src/game/entities/minecarts.rs b/crates/horizon-client/src/game/entities/minecarts.rs
+index 6daae82..f72a88b 100644
+--- a/crates/horizon-client/src/game/entities/minecarts.rs
++++ b/crates/horizon-client/src/game/entities/minecarts.rs
+@@ -2131,6 +2131,8 @@ impl Game<'_> {
+                 continue;
+             }
+             let bb = self.client_cart_bounds(c);
++            // Blockintouch (Ultimate Client): bigger hitboxes.
++            let bb = self.ultimate_box(bb);
+             let (lo, hi) = (bb.min_position(), bb.max_position());
+             let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+             let (mut t0, mut t1) = (0.0f64, reach);
+diff --git a/crates/horizon-client/src/game/entities/paintings.rs b/crates/horizon-client/src/game/entities/paintings.rs
+index 8378bec..0bc56a7 100644
+--- a/crates/horizon-client/src/game/entities/paintings.rs
++++ b/crates/horizon-client/src/game/entities/paintings.rs
+@@ -483,7 +483,8 @@ impl Game<'_> {
+             if canceled {
+                 continue;
+             }
+-            let (lo, hi) = p.bounds();
++            // Blockintouch (Ultimate Client): bigger hitboxes.
++            let (lo, hi) = self.ultimate_corners(p.bounds());
+             let (mut t0, mut t1) = (0.0f64, reach);
+             let mut hit = true;
+             for a in 0..3 {
+diff --git a/crates/horizon-client/src/game/entities/pick_entity.rs b/crates/horizon-client/src/game/entities/pick_entity.rs
+index c933eb5..b635c40 100644
+--- a/crates/horizon-client/src/game/entities/pick_entity.rs
++++ b/crates/horizon-client/src/game/entities/pick_entity.rs
+@@ -46,6 +46,7 @@ pub(super) fn root_with_parents(id: u32, parent_of: &dyn Fn(u32) -> Option<u32>)
+     }
+ }
+ 
++#[allow(dead_code)]
+ pub(super) fn pick_mob_within(
+     mobs: &[Mob],
+     eye: [f64; 3],
+@@ -54,6 +55,21 @@ pub(super) fn pick_mob_within(
+     skipped: [Option<u32>; 2],
+     camera_root: Option<u32>,
+     parent_of: &dyn Fn(u32) -> Option<u32>,
++) -> Option<(usize, f64, [f64; 3])> {
++    pick_mob_grown(mobs, eye, dir, reach, skipped, camera_root, parent_of, 0.0)
++}
++
++// Blockintouch (Ultimate Client): `pick_mob_within` with every box grown by `grow` a side.
++#[allow(clippy::too_many_arguments)]
++pub(super) fn pick_mob_grown(
++    mobs: &[Mob],
++    eye: [f64; 3],
++    dir: [f64; 3],
++    reach: f64,
++    skipped: [Option<u32>; 2],
++    camera_root: Option<u32>,
++    parent_of: &dyn Fn(u32) -> Option<u32>,
++    grow: f64,
+ ) -> Option<(usize, f64, [f64; 3])> {
+     let mut best: Option<(usize, f64, [f64; 3])> = None;
+     // Conservative rejection before computing pose/dims/bounds and ray-AABB intersection:
+@@ -80,7 +96,9 @@ pub(super) fn pick_mob_within(
+         if camera_root.is_some_and(|root| root_with_parents(m.id, parent_of) == root) {
+             continue;
+         }
+-        if let Some(t) = ray_box(eye, dir, reach, m.bounds())
++        // Blockintouch (Ultimate Client): bigger hitboxes.
++        let bounds = m.bounds().inflate(Vec3::new(grow, grow, grow));
++        if let Some(t) = ray_box(eye, dir, reach, bounds)
+             && (t > 0.0 || mob_can_be_picked_from_inside(m))
+             && best.is_none_or(|b| t < b.1)
+         {
+@@ -288,6 +306,8 @@ impl Game<'_> {
+                 } else {
+                     f.bounds()
+                 };
++                // Blockintouch (Ultimate Client): bigger hitboxes.
++                let bounds = self.ultimate_box(bounds);
+                 let distance = ray_box(eye, direction, reach, bounds)?;
+                 (distance < reach && (resized || !in_chain(f.id))).then_some((&**f, distance))
+             })
+@@ -320,6 +340,8 @@ impl Game<'_> {
+                         Vec3::new(p[0] - half, p[1], p[2] - half),
+                         Vec3::new(p[0] + half, p[1] + height, p[2] + half),
+                     );
++                    // Blockintouch (Ultimate Client): bigger hitboxes.
++                    let bounds = self.ultimate_box(bounds);
+                     let distance = ray_box(eye, direction, reach, bounds)?;
+                     (distance < reach).then_some((row.id, distance, p))
+                 })
+@@ -340,7 +362,9 @@ impl Game<'_> {
+                     && !in_chain(row.id)
+             })
+             .filter_map(|row| {
+-                let distance = ray_box(eye, direction, reach, row.bounds())?;
++                // Blockintouch (Ultimate Client): bigger hitboxes.
++                let bounds = self.ultimate_box(row.bounds());
++                let distance = ray_box(eye, direction, reach, bounds)?;
+                 (distance < reach).then_some((
+                     row.id as i32,
+                     distance,
+diff --git a/crates/horizon-client/src/game/entities/tnt.rs b/crates/horizon-client/src/game/entities/tnt.rs
+index 2387c47..43297d9 100644
+--- a/crates/horizon-client/src/game/entities/tnt.rs
++++ b/crates/horizon-client/src/game/entities/tnt.rs
+@@ -25,6 +25,8 @@ impl Game<'_> {
+             .filter_map(|tnt| {
+                 let bounds =
+                     self.client_copy_box(tnt.id, tnt.position, [0.98, 0.98, 0.15], tnt.bounds());
++                // Blockintouch (Ultimate Client): bigger hitboxes.
++                let bounds = self.ultimate_box(bounds);
+                 let distance = ray_box(eye, direction, reach, bounds)?;
+                 (distance < reach).then_some((tnt, distance))
+             })
+diff --git a/crates/horizon-client/src/game/items/client_targeting.rs b/crates/horizon-client/src/game/items/client_targeting.rs
+index 9916674..b24a15b 100644
+--- a/crates/horizon-client/src/game/items/client_targeting.rs
++++ b/crates/horizon-client/src/game/items/client_targeting.rs
+@@ -23,6 +23,48 @@ fn target_point(eye: [f64; 3], bounds: [[f64; 3]; 2], reach: f64) -> Option<([f6
+ }
+ 
+ impl Game<'_> {
++    // Blockintouch (Ultimate Client): the mod's switches apply to the window's own player, not to
++    // a server thread's game or to a guest whose turn is in place.
++    pub(in crate::game) fn ultimate_own_player(&self) -> bool {
++        self.native_window() && self.lan_acting.is_none()
++    }
++    // Blockintouch (Ultimate Client): blocks added to that player's interaction ranges.
++    pub(in crate::game) fn ultimate_reach(&self) -> f64 {
++        if self.ultimate_own_player() {
++            horizon_ultimate_hooks::combat::reach()
++        } else {
++            0.0
++        }
++    }
++    // Blockintouch (Ultimate Client): blocks another entity's box grows by on each side for picking.
++    pub(in crate::game) fn ultimate_hitbox(&self) -> f64 {
++        if self.ultimate_own_player() {
++            horizon_ultimate_hooks::combat::hitbox()
++        } else {
++            0.0
++        }
++    }
++    // Blockintouch (Ultimate Client): `b` as the crosshair sees it.
++    pub(in crate::game) fn ultimate_box(
++        &self,
++        b: horizon_core::geometry::Aabb,
++    ) -> horizon_core::geometry::Aabb {
++        let grow = self.ultimate_hitbox();
++        if grow > 0.0 {
++            b.inflate(horizon_core::geometry::Vec3::new(grow, grow, grow))
++        } else {
++            b
++        }
++    }
++    // Blockintouch (Ultimate Client): [`Self::ultimate_box`] for a box given as its two corners.
++    pub(in crate::game) fn ultimate_corners(
++        &self,
++        (lo, hi): ([f64; 3], [f64; 3]),
++    ) -> ([f64; 3], [f64; 3]) {
++        let grow = self.ultimate_hitbox();
++        (lo.map(|v| v - grow), hi.map(|v| v + grow))
++    }
++
+     /// The same traversal without `filterHitResult`: the block hit that
+     /// bounds the entity ray in `GameRenderer.pick`, out to the larger
+     /// interaction range — a wall between the two still hides the entity.
+@@ -158,6 +200,9 @@ impl Game<'_> {
+             })
+         })?;
+         let eye = self.eye_position()?;
++        // Blockintouch (Ultimate Client): bigger hitboxes for this attack check too.
++        let (lo, hi) = self.ultimate_corners((bounds[0], bounds[1]));
++        let bounds = [lo, hi];
+         let (point, distance) = target_point(eye, bounds, self.entity_interaction_range())?;
+         if !self.held_range_allows(distance) {
+             return None;
+diff --git a/crates/horizon-client/src/game/items/deflect.rs b/crates/horizon-client/src/game/items/deflect.rs
+index af18942..20c38b0 100644
+--- a/crates/horizon-client/src/game/items/deflect.rs
++++ b/crates/horizon-client/src/game/items/deflect.rs
+@@ -191,6 +191,8 @@ impl Game<'_> {
+                 let bounds = self
+                     .client_projectile_bounds(p)
+                     .inflate(Vec3::new(radius, radius, radius));
++                // Blockintouch (Ultimate Client): bigger hitboxes.
++                let bounds = self.ultimate_box(bounds);
+                 ray_box(eye, dir, reach, bounds).map(|t| (i, t))
+             })
+             .min_by(|a, b| a.1.total_cmp(&b.1))
+diff --git a/crates/horizon-client/src/game/items/hand.rs b/crates/horizon-client/src/game/items/hand.rs
+index 5ab8def..e2c2e06 100644
+--- a/crates/horizon-client/src/game/items/hand.rs
++++ b/crates/horizon-client/src/game/items/hand.rs
+@@ -207,12 +207,16 @@ impl Game<'_> {
+     pub(super) fn entity_interaction_range(&self) -> f64 {
+         self.entity_reach_override.get().unwrap_or_else(|| {
+             self.interaction_range("minecraft:entity_interaction_range", 3.0, 5.0)
++                // Blockintouch (Ultimate Client): reach bonus (an override above already has its own).
++                + self.ultimate_reach()
+         })
+     }
+ 
+     /// Live `Player.blockInteractionRange` (4.5 in survival, 5.0 in creative).
+     pub(super) fn block_interaction_range(&self) -> f64 {
+         self.interaction_range("minecraft:block_interaction_range", 4.5, 5.0)
++            // Blockintouch (Ultimate Client): reach bonus.
++            + self.ultimate_reach()
+     }
+ 
+     /// A stack's `minecraft:attack_range` component, falling back to the spear's
+@@ -503,7 +507,14 @@ impl Game<'_> {
+         let range = self
+             .held()
+             .and_then(|stack| self.attack_range_component(stack));
+-        range.is_none_or(|r| attack_range_contains(&r, distance, self.creative))
++        // Blockintouch (Ultimate Client): the reach bonus also stretches the item's far limit, not its
++        // near one.
++        let bonus = self.ultimate_reach();
++        range.is_none_or(|r| {
++            let min = f64::from(attack_reach(&r, self.creative).0);
++            let distance = distance.min((distance - bonus).max(min));
++            attack_range_contains(&r, distance, self.creative)
++        })
+     }
+     /// `LocalPlayer.raycastHitResult`'s item (`getActiveItem`: the one in
+     /// use, else the main hand's) `attack_range` component.
+@@ -528,6 +539,12 @@ impl Game<'_> {
+         let look = v3(super::view_vector(self.yaw, self.pitch));
+         let reach = attack_reach(range, self.creative);
+         let boxes: Vec<_> = self.pickable_mobs().map(|(i, m)| (i, m.bounds())).collect();
++        // Blockintouch (Ultimate Client): reach bonus and bigger hitboxes for an attack-range item.
++        let reach = (reach.0, reach.1 + self.ultimate_reach() as f32, reach.2);
++        let boxes: Vec<_> = boxes
++            .into_iter()
++            .map(|(i, b)| (i, self.ultimate_box(b)))
++            .collect();
+         let hit =
+             self.attack_range_pick_from(&boxes, eye, look, self.known_player_movement(), reach)?;
+         Some(hit.map(|(i, at)| {
+diff --git a/crates/horizon-client/src/game/mobs/dragon.rs b/crates/horizon-client/src/game/mobs/dragon.rs
+index 0fdf733..3625c9a 100644
+--- a/crates/horizon-client/src/game/mobs/dragon.rs
++++ b/crates/horizon-client/src/game/mobs/dragon.rs
+@@ -2847,6 +2847,8 @@ impl Game<'_> {
+         let reach: f64 = self.entity_interaction_range();
+         let mut best: Option<(u32, f64)> = None;
+         for (id, b) in self.special_targets() {
++            // Blockintouch (Ultimate Client): bigger hitboxes.
++            let b = self.ultimate_box(b);
+             let (lo, hi) = (b.min_position(), b.max_position());
+             let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+             let (mut t0, mut t1) = (0.0f64, reach);
+@@ -6132,6 +6134,8 @@ impl Game<'_> {
+                     .enumerate()
+                     .filter_map(|(i, part)| {
+                         let b = d.part_box(i);
++                        // Blockintouch (Ultimate Client): bigger hitboxes.
++                        let b = self.ultimate_box(b);
+                         super::ray_box(eye, dir, reach, b).map(|t| {
+                             (
+                                 (d.id + 1 + i as u32) as i32,
+diff --git a/crates/horizon-client/src/game/network/remote_vehicles.rs b/crates/horizon-client/src/game/network/remote_vehicles.rs
+index d80d982..a433774 100644
+--- a/crates/horizon-client/src/game/network/remote_vehicles.rs
++++ b/crates/horizon-client/src/game/network/remote_vehicles.rs
+@@ -170,6 +170,8 @@ impl Game<'_> {
+             {
+                 let p = c.position;
+                 let bounds = self.client_crystal_bounds(c);
++                // Blockintouch (Ultimate Client): bigger hitboxes.
++                let bounds = self.ultimate_box(bounds);
+                 if let Some(d) = ray_box(eye, dir, reach, bounds) {
+                     offer(EntityPick {
+                         id: c.id as i32,
+@@ -225,6 +227,8 @@ impl Game<'_> {
+             .filter(|&(&id, _)| !in_chain(id))
+             .filter_map(|(&id, &block)| {
+                 let (p, bounds) = knot_box(block);
++                // Blockintouch (Ultimate Client): bigger hitboxes.
++                let bounds = self.ultimate_box(bounds);
+                 ray_box(eye, dir, self.entity_interaction_range(), bounds)
+                     .map(|d| (id as i32, d, [p.x, p.y, p.z]))
+             })
+@@ -392,6 +396,8 @@ impl Game<'_> {
+                 continue;
+             }
+             let bounds = self.client_interaction_bounds(id as u32, i);
++            // Blockintouch (Ultimate Client): bigger hitboxes.
++            let bounds = self.ultimate_box(bounds);
+             if let Some(d) = ray_box(eye, dir, reach, bounds) {
+                 let p = i.position;
+                 hits.push((id, d, [p.x, p.y, p.z]));
+@@ -412,6 +418,8 @@ impl Game<'_> {
+             {
+                 let p = c.position;
+                 let bounds = self.client_crystal_bounds(c);
++                // Blockintouch (Ultimate Client): bigger hitboxes.
++                let bounds = self.ultimate_box(bounds);
+                 if let Some(d) = ray_box(eye, dir, reach, bounds) {
+                     hits.push((c.id as i32, d, [p.x, p.y, p.z]));
+                 }

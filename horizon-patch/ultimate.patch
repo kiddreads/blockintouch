@@ -1,22 +1,368 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 6f617be..dad0a39 100644
+index 6f617be..b94b60c 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -12,6 +12,8 @@ members = [
+@@ -12,6 +12,9 @@ members = [
      "crates/horizon-game",
      "crates/horizon-official",
      "extras/mods/inventory",
 +    # Blockintouch: Ultimate Client, built into the iOS game (horizon-patch/ultimate.patch).
 +    "extras/mods/ultimate",
++    "crates/horizon-ultimate-hooks",
      "crates/horizon-heartbeat",
      "crates/horizon-name-tag",
      "crates/horizon-modrinth",
+diff --git a/crates/horizon-client-lib/Cargo.toml b/crates/horizon-client-lib/Cargo.toml
+index 1fb9d87..03d42d0 100644
+--- a/crates/horizon-client-lib/Cargo.toml
++++ b/crates/horizon-client-lib/Cargo.toml
+@@ -20,6 +20,8 @@ horizon-guest-stack = { path = "../horizon-guest-stack" }
+ horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
+ horizon-engine-slots = { path = "../horizon-engine-slots" }
+ horizon-hooks = { path = "../horizon-hooks" }
++# Blockintouch: the Ultimate Client's switches (horizon-patch/ultimate-hooks-*.patch).
++horizon-ultimate-hooks = { path = "../horizon-ultimate-hooks" }
+ horizon-mod-runtime = { path = "../horizon-mod-runtime" }
+ mod_api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab" }
+ # Whether a held lock file is still the one at its name (dev and inode, or volume and index).
+diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+index 2ef2f0e..7c2d487 100644
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -19,6 +19,8 @@ winresource = "0.1"
+ horizon-guest-stack = { path = "../horizon-guest-stack" }
+ horizon-cosmetics = { path = "../horizon-cosmetics" }
+ horizon-hooks = { path = "../horizon-hooks" }
++# Blockintouch: the Ultimate Client's switches (horizon-patch/ultimate-hooks-*.patch).
++horizon-ultimate-hooks = { path = "../horizon-ultimate-hooks" }
+ horizon-mod-runtime = { path = "../horizon-mod-runtime" }
+ mod_api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab" }
+ horizon-engine-slots = { path = "../horizon-engine-slots" }
+diff --git a/crates/horizon-ultimate-hooks/Cargo.toml b/crates/horizon-ultimate-hooks/Cargo.toml
+new file mode 100644
+index 0000000..f1d000d
+--- /dev/null
++++ b/crates/horizon-ultimate-hooks/Cargo.toml
+@@ -0,0 +1,10 @@
++[package]
++name = "horizon-ultimate-hooks"
++version = "0.1.0"
++edition.workspace = true
++license.workspace = true
++rust-version.workspace = true
++description = "Blockintouch: the switches the engine reads for the Ultimate Client's anarchy modules (horizon-patch/ultimate-hooks-*.patch)"
++
++[lints]
++workspace = true
+diff --git a/crates/horizon-ultimate-hooks/src/lib.rs b/crates/horizon-ultimate-hooks/src/lib.rs
+new file mode 100644
+index 0000000..c013642
+--- /dev/null
++++ b/crates/horizon-ultimate-hooks/src/lib.rs
+@@ -0,0 +1,297 @@
++//! Blockintouch: the switches the engine reads for the Ultimate Client's anarchy modules.
++//!
++//! The client (`extras/mods/ultimate`) is a mod and reaches the game only through the mod API.
++//! A few of its modules need what that API has no word for (a reach bonus, bigger hitboxes,
++//! walking through blocks, steering a boat through the air, rewriting a packet on its way
++//! out). This crate is the meeting point: the client sets plain values here, and the engine
++//! reads them at the few places `horizon-patch/ultimate-hooks-<area>.patch` adds. Every value
++//! starts off, so with no module on the engine behaves exactly as it did, and every read is one
++//! relaxed atomic load.
++//!
++//! Nothing here depends on the engine or the mod API, so both can depend on it.
++
++#![forbid(unsafe_code)]
++
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
++
++/// An `f32` in an atomic, for values the client sets once a tick and the engine reads often.
++struct Float(AtomicU32);
++
++impl Float {
++    const fn zero() -> Self {
++        Self(AtomicU32::new(0))
++    }
++    fn get(&self) -> f32 {
++        f32::from_bits(self.0.load(Relaxed))
++    }
++    fn set(&self, value: f32) {
++        let value = if value.is_finite() { value } else { 0.0 };
++        self.0.store(value.to_bits(), Relaxed);
++    }
++}
++
++/// Packets on their way to and from the server (`ultimate-hooks-network.patch`).
++///
++/// The client registers two filters once. While a direction is active, the engine hands each
++/// play packet of that direction to its filter as the packet's name (`move_player_pos`, the
++/// protocol's name without `minecraft:`) and its body (the bytes after the id), and the filter
++/// says what becomes of it. The client can also queue packets of its own; the engine sends
++/// them, unheard by any mod, before the next packet it sends and once a client tick.
++pub mod net {
++    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++    use std::sync::{Mutex, RwLock};
++
++    /// What becomes of a packet a filter heard.
++    #[derive(Clone, Debug, PartialEq, Eq)]
++    pub enum Verdict {
++        /// It goes on as it was.
++        Pass,
++        /// It is dropped: the server never hears it (outbound), or the game never handles it
++        /// (inbound).
++        Drop,
++        /// It goes on with this body instead (same packet type). A body that does not decode
++        /// as that type leaves the packet as it was.
++        Replace(Vec<u8>),
++    }
++
++    /// A filter: the packet's name and body in, its fate out. Runs on the game thread.
++    pub type Filter = fn(name: &str, body: &[u8]) -> Verdict;
++
++    static OUT: RwLock<Option<Filter>> = RwLock::new(None);
++    static IN: RwLock<Option<Filter>> = RwLock::new(None);
++    static OUT_ON: AtomicBool = AtomicBool::new(false);
++    static IN_ON: AtomicBool = AtomicBool::new(false);
++    static QUEUED: AtomicBool = AtomicBool::new(false);
++    static QUEUE: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
++
++    /// Registers the client's two filters (once, at start).
++    pub fn set_filters(outbound: Filter, inbound: Filter) {
++        if let Ok(mut f) = OUT.write() {
++            *f = Some(outbound);
++        }
++        if let Ok(mut f) = IN.write() {
++            *f = Some(inbound);
++        }
++    }
++
++    /// Turns each direction's filter on or off.
++    pub fn set_active(outbound: bool, inbound: bool) {
++        OUT_ON.store(outbound, Relaxed);
++        IN_ON.store(inbound, Relaxed);
++    }
++
++    /// Whether the engine should offer the packets it sends to [`outbound`].
++    pub fn outbound_active() -> bool {
++        OUT_ON.load(Relaxed)
++    }
++
++    /// Whether the engine should offer the packets it receives to [`inbound`].
++    pub fn inbound_active() -> bool {
++        IN_ON.load(Relaxed)
++    }
++
++    fn run(filter: &RwLock<Option<Filter>>, name: &str, body: &[u8]) -> Verdict {
++        match filter.read().ok().and_then(|f| *f) {
++            Some(f) => f(name, body),
++            None => Verdict::Pass,
++        }
++    }
++
++    /// The fate of a packet the game is about to send.
++    pub fn outbound(name: &str, body: &[u8]) -> Verdict {
++        if !outbound_active() {
++            return Verdict::Pass;
++        }
++        run(&OUT, name, body)
++    }
++
++    /// The fate of a packet the game is about to handle.
++    pub fn inbound(name: &str, body: &[u8]) -> Verdict {
++        if !inbound_active() {
++            return Verdict::Pass;
++        }
++        run(&IN, name, body)
++    }
++
++    /// Queues a serverbound play packet (`name` as in [`Filter`], `body` after the id).
++    pub fn send(name: &str, body: Vec<u8>) {
++        if let Ok(mut queue) = QUEUE.lock() {
++            queue.push((name.to_owned(), body));
++            QUEUED.store(true, Relaxed);
++        }
++    }
++
++    /// Whether packets wait in the queue (one atomic load).
++    pub fn has_queued() -> bool {
++        QUEUED.load(Relaxed)
++    }
++
++    /// Takes the queued packets, oldest first.
++    pub fn take_queued() -> Vec<(String, Vec<u8>)> {
++        if !has_queued() {
++            return Vec::new();
++        }
++        QUEUED.store(false, Relaxed);
++        QUEUE.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
++    }
++
++    /// Forgets the queue (leaving a server).
++    pub fn clear() {
++        let _ = take_queued();
++    }
++}
++
++/// Reach and hitboxes (`ultimate-hooks-combat.patch`).
++pub mod combat {
++    use super::Float;
++
++    static REACH: Float = Float::zero();
++    static HITBOX: Float = Float::zero();
++
++    /// Blocks added to the local player's block and entity interaction ranges on this client
++    /// (0 = vanilla).
++    pub fn set_reach(extra: f32) {
++        REACH.set(extra.max(0.0));
++    }
++
++    /// See [`set_reach`].
++    pub fn reach() -> f64 {
++        REACH.get() as f64
++    }
++
++    /// Blocks every other entity's box grows by on each side for this client's crosshair pick
++    /// and attacks (0 = vanilla).
++    pub fn set_hitbox(grow: f32) {
++        HITBOX.set(grow.max(0.0));
++    }
++
++    /// See [`set_hitbox`].
++    pub fn hitbox() -> f64 {
++        HITBOX.get() as f64
++    }
++}
++
++/// The local player's and its vehicle's movement (`ultimate-hooks-movement.patch`).
++pub mod movement {
++    use super::{AtomicBool, Float, Relaxed};
++
++    static NOCLIP: AtomicBool = AtomicBool::new(false);
++    static NO_WEB: AtomicBool = AtomicBool::new(false);
++    static CONTROL: AtomicBool = AtomicBool::new(false);
++    static SPEED: Float = Float::zero();
++    static FLY: Float = Float::zero();
++
++    /// The local player moves through blocks (no collision), as a spectator does.
++    pub fn set_noclip(on: bool) {
++        NOCLIP.store(on, Relaxed);
++    }
++
++    /// See [`set_noclip`].
++    pub fn noclip() -> bool {
++        NOCLIP.load(Relaxed)
++    }
++
++    /// Cobwebs, sweet berry bushes and powder snow no longer slow the local player
++    /// (`Entity.makeStuckInBlock` does nothing for it).
++    pub fn set_no_web(on: bool) {
++        NO_WEB.store(on, Relaxed);
++    }
++
++    /// See [`set_no_web`].
++    pub fn no_web() -> bool {
++        NO_WEB.load(Relaxed)
++    }
++
++    /// The vehicle the local player drives: `speed` its horizontal speed in blocks a tick
++    /// along the look (0 = vanilla), `fly` its vertical speed while jump or sneak is held, and
++    /// no gravity otherwise (0 = vanilla), `control` steering a mount without a saddle.
++    pub fn set_vehicle(speed: f32, fly: f32, control: bool) {
++        SPEED.set(speed.max(0.0));
++        FLY.set(fly.max(0.0));
++        CONTROL.store(control, Relaxed);
++    }
++
++    /// See [`set_vehicle`]: the horizontal speed, None when vanilla.
++    pub fn vehicle_speed() -> Option<f64> {
++        let speed = SPEED.get();
++        (speed > 0.0).then_some(speed as f64)
++    }
++
++    /// See [`set_vehicle`]: the vertical speed, None when vanilla.
++    pub fn vehicle_fly() -> Option<f64> {
++        let fly = FLY.get();
++        (fly > 0.0).then_some(fly as f64)
++    }
++
++    /// See [`set_vehicle`].
++    pub fn vehicle_control() -> bool {
++        CONTROL.load(Relaxed)
++    }
++}
++
++/// Block breaking (`ultimate-hooks-world.patch`).
++pub mod world {
++    use super::{AtomicBool, Float, Relaxed};
++
++    static NO_DELAY: AtomicBool = AtomicBool::new(false);
++    static SPEED: Float = Float::zero();
++
++    /// `no_delay`: the next block starts breaking at once (`MultiPlayerGameMode.destroyDelay`
++    /// stays 0). `speed`: the local player's dig progress a tick is multiplied by it (1 or
++    /// less = vanilla).
++    pub fn set_fast_break(no_delay: bool, speed: f32) {
++        NO_DELAY.store(no_delay, Relaxed);
++        SPEED.set(speed);
++    }
++
++    /// See [`set_fast_break`].
++    pub fn no_break_delay() -> bool {
++        NO_DELAY.load(Relaxed)
++    }
++
++    /// See [`set_fast_break`]: the multiplier, 1 when vanilla.
++    pub fn break_speed() -> f32 {
++        let speed = SPEED.get();
++        if speed > 1.0 { speed } else { 1.0 }
++    }
++}
++
++/// XRay (`ultimate-hooks-render.patch`).
++pub mod render {
++    use std::sync::RwLock;
++    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++
++    static ON: AtomicBool = AtomicBool::new(false);
++    static SHOWN: RwLock<Vec<String>> = RwLock::new(Vec::new());
++
++    /// XRay on with the blocks it keeps (`minecraft:diamond_ore`), or off. The engine hides
++    /// every other block from the mesher the next time it refreshes render visibility
++    /// (`ClientHost::refresh_render_visibility`).
++    pub fn set_xray(shown: Option<Vec<String>>) {
++        let on = shown.is_some();
++        if let Ok(mut list) = SHOWN.write() {
++            *list = shown.unwrap_or_default();
++        }
++        ON.store(on, Relaxed);
++    }
++
++    /// Whether XRay is on.
++    pub fn xray() -> bool {
++        ON.load(Relaxed)
++    }
++
++    /// Whether XRay hides the block `name` (`minecraft:stone` or `stone`; properties after a
++    /// `[` are ignored). False while XRay is off.
++    pub fn xray_hides(name: &str) -> bool {
++        if !xray() {
++            return false;
++        }
++        let name = name.split('[').next().unwrap_or(name);
++        let name = name.strip_prefix("minecraft:").unwrap_or(name);
++        SHOWN.read().is_ok_and(|shown| {
++            !shown
++                .iter()
++                .any(|s| s.strip_prefix("minecraft:").unwrap_or(s) == name)
++        })
++    }
++}
 diff --git a/extras/mods/ultimate/Cargo.toml b/extras/mods/ultimate/Cargo.toml
 new file mode 100644
-index 0000000..e7172f1
+index 0000000..c92e637
 --- /dev/null
 +++ b/extras/mods/ultimate/Cargo.toml
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +[package]
 +name = "horizon-ultimate"
 +version = "0.1.0"
@@ -28,6 +374,7 @@ index 0000000..e7172f1
 +[dependencies]
 +mod_api = { package = "horizon-mod-api", path = "../../../crates/horizon-mod-api" }
 +horizon-hooks = { path = "../../../crates/horizon-hooks" }
++ultimate_hooks = { package = "horizon-ultimate-hooks", path = "../../../crates/horizon-ultimate-hooks" }
 +
 +[lints]
 +workspace = true
@@ -49,10 +396,10 @@ index 0000000..f8a5c3c
 +whole is distributed under the GPL-3.0-or-later (AGPL-3.0 for the owner's distribution).
 diff --git a/extras/mods/ultimate/assets/lang/en_us.json b/extras/mods/ultimate/assets/lang/en_us.json
 new file mode 100644
-index 0000000..fec387f
+index 0000000..ace6325
 --- /dev/null
 +++ b/extras/mods/ultimate/assets/lang/en_us.json
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,76 @@
 +{
 +  "ultimate.title": "Ultimate Client",
 +  "key.ultimate_client.zoom": "Zoom (Ultimate Client)",
@@ -126,7 +473,8 @@ index 0000000..fec387f
 +  "ultimate.header.anarchy": "Anarchy",
 +  "ultimate.anarchy.mode": "Anarchy mode",
 +  "ultimate.anarchy.mode.tooltip": "Shows the hack modules (movement, combat, render, world) for anarchy servers and single player. Hacks get you banned on most servers: on a server, they stay off until you confirm it in the click GUI's Anarchy tab.",
-+  "key.ultimate_client.freelook": "Freelook (Ultimate Client)"
++  "key.ultimate_client.freelook": "Freelook (Ultimate Client)",
++  "key.ultimate_client.waypoint_add": "Add waypoint (Ultimate Client)"
 +}
 \ No newline at end of file
 diff --git a/extras/mods/ultimate/horizon-mod-move.toml b/extras/mods/ultimate/horizon-mod-move.toml
@@ -163,10 +511,10 @@ index 0000000..751d461
 +capabilities = ["registries"]
 diff --git a/extras/mods/ultimate/src/config.rs b/extras/mods/ultimate/src/config.rs
 new file mode 100644
-index 0000000..0833ce3
+index 0000000..0d42acc
 --- /dev/null
 +++ b/extras/mods/ultimate/src/config.rs
-@@ -0,0 +1,547 @@
+@@ -0,0 +1,550 @@
 +//! The settings: `ultimate-client.json` in the game folder, which Blockintouch's Horizon Setup also
 +//! edits before a launch. Every feature is off by default. The values live in one `Settings`
 +//! (plain data, copied out in a few nanoseconds by the hooks that draw); the file is read once and
@@ -612,12 +960,14 @@ index 0000000..0833ce3
 +    crate::module::reset_all();
 +    crate::gate::reset();
 +    crate::hudpos::reset();
++    crate::modules::legit::waypoints::reset();
 +    if let Ok(text) = std::fs::read_to_string(path()) {
 +        for (key, value) in json::parse(&text) {
 +            let taken = s.take(&key, &value)
 +                || crate::module::take(&key, &value)
 +                || crate::gate::take(&key, &value)
-+                || crate::hudpos::take(&key, &value);
++                || crate::hudpos::take(&key, &value)
++                || crate::modules::legit::waypoints::take(&key, &value);
 +            if !taken {
 +                others.push((key, value));
 +            }
@@ -675,6 +1025,7 @@ index 0000000..0833ce3
 +    crate::gate::pairs(&mut pairs);
 +    crate::module::pairs(&mut pairs);
 +    crate::hudpos::pairs(&mut pairs);
++    crate::modules::legit::waypoints::pairs(&mut pairs);
 +    pairs.extend(lock(&OTHERS).iter().cloned());
 +    let text = json::write(&pairs);
 +    let path = path();
@@ -803,7 +1154,7 @@ index 0000000..3e249a8
 +}
 diff --git a/extras/mods/ultimate/src/gate.rs b/extras/mods/ultimate/src/gate.rs
 new file mode 100644
-index 0000000..d393274
+index 0000000..ea464af
 --- /dev/null
 +++ b/extras/mods/ultimate/src/gate.rs
 @@ -0,0 +1,215 @@
@@ -817,8 +1168,8 @@ index 0000000..d393274
 +//!   warns once ("Hacks get you banned on most servers") and holds the modules off until the
 +//!   player confirms that server in the click GUI.
 +//!
-+//! Nothing here hides the client: the brand stays Horizon's and nothing is sent to evade a
-+//! server's anti-cheat.
++//! The brand stays Horizon's. Some anarchy modules (PacketFly, AntiRubberband, Disabler, silent
++//! aim) do work against a server's anti-cheat: that is why all of them stay behind this switch.
 +use std::sync::Mutex;
 +use std::sync::atomic::{AtomicBool, Ordering};
 +
@@ -2524,10 +2875,10 @@ index 0000000..4ec9778
 +}
 diff --git a/extras/mods/ultimate/src/lib.rs b/extras/mods/ultimate/src/lib.rs
 new file mode 100644
-index 0000000..0ccb326
+index 0000000..142003c
 --- /dev/null
 +++ b/extras/mods/ultimate/src/lib.rs
-@@ -0,0 +1,514 @@
+@@ -0,0 +1,521 @@
 +//! Ultimate Client in Horizon (Blockintouch): the client's HUDs, custom crosshair and zoom, compiled
 +//! into the game as a built-in client mod (`ultimate_client`), since the iPad game can load no
 +//! native or WebAssembly mod at run time. Its menu is the pause menu's "Ultimate Client" page;
@@ -2548,6 +2899,7 @@ index 0000000..0ccb326
 +mod menu;
 +mod module;
 +mod modules;
++mod net;
 +mod state;
 +mod zoom;
 +
@@ -2662,6 +3014,7 @@ index 0000000..0ccb326
 +/// Registers the menu page, its text and the game hooks. Call before the game starts, with
 +/// the built-in mod (`horizon_mod_host::register_builtin`).
 +pub fn register() {
++    net::install();
 +    let results = [
 +        horizon_hooks::register(&GAME_HOOKS),
 +        horizon_hooks::pages::register(&MENU),
@@ -2716,6 +3069,11 @@ index 0000000..0ccb326
 +        r.register_key_mapping(
 +            KeyRegistration::new("freelook", "key.keyboard.left.alt")
 +                .label("key.ultimate_client.freelook")
++                .context(KeyConflictContext::InGame),
++        );
++        r.register_key_mapping(
++            KeyRegistration::new("waypoint_add", "key.keyboard.b")
++                .label("key.ultimate_client.waypoint_add")
 +                .context(KeyConflictContext::InGame),
 +        );
 +        // The touch layout's button exists from the start only when zoom was on then.
@@ -3392,10 +3750,10 @@ index 0000000..8afa8e3
 +}
 diff --git a/extras/mods/ultimate/src/module.rs b/extras/mods/ultimate/src/module.rs
 new file mode 100644
-index 0000000..6ba4cf7
+index 0000000..1badcfd
 --- /dev/null
 +++ b/extras/mods/ultimate/src/module.rs
-@@ -0,0 +1,585 @@
+@@ -0,0 +1,608 @@
 +//! The modules: every feature past Stage 1's HUDs, crosshair and zoom is one [`Module`], a static
 +//! with its [`Def`] (id, name, category, settings) and the hooks it needs. A module's switch and
 +//! settings live in atomics inside its `Def` and `Setting`s, so a hook reads them with one load
@@ -3411,6 +3769,8 @@ index 0000000..6ba4cf7
 +use mod_api::{ClientHost, Corners, DrawContext, Flow};
 +use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 +use std::sync::{Mutex, RwLock};
++
++pub use ultimate_hooks::net::Verdict;
 +
 +pub use mod_api::{
 +    CameraOverlayPreEvent, CameraPoseEvent, ClientAttackTargetEvent, ClientChatReceivedEvent,
@@ -3714,6 +4074,22 @@ index 0000000..6ba4cf7
 +    fn wants_movement_input(&self) -> bool {
 +        false
 +    }
++    /// A play packet the game is about to send (`name` without `minecraft:`, `body` after the
++    /// id; see [`crate::net`]). Runs on the game thread with no host: read what you need into the
++    /// module's state in a tick hook. Heard only while [`Module::wants_packets`] says so.
++    fn packet_out(&self, name: &str, body: &[u8]) -> Verdict {
++        Verdict::Pass
++    }
++    /// A play packet from the server, before the game handles it (as [`Module::packet_out`]).
++    /// Chunk data never comes here.
++    fn packet_in(&self, name: &str, body: &[u8]) -> Verdict {
++        Verdict::Pass
++    }
++    /// Which of [`Module::packet_out`] and [`Module::packet_in`] the module needs heard while
++    /// live: (outbound, inbound).
++    fn wants_packets(&self) -> (bool, bool) {
++        (false, false)
++    }
 +    fn local_player_moved(&self, host: &mut dyn ClientHost, event: &mut LocalPlayerMovedEvent) {}
 +    fn client_packet_send(&self, host: &dyn ClientHost, event: &mut ClientPacketSendEvent) -> Flow {
 +        Flow::Continue
@@ -3865,6 +4241,11 @@ index 0000000..6ba4cf7
 +        MOVE_ON.store(wants, Ordering::Release);
 +        mod_api::__private::set_mod_enabled(crate::MOVE_ID, wants);
 +    }
++    let (out, inbound) = live.iter().fold((false, false), |(o, i), m| {
++        let (mo, mi) = m.wants_packets();
++        (o || mo, i || mi)
++    });
++    crate::net::set_active(out, inbound);
 +    {
 +        let mut list = LIVE.write().unwrap_or_else(|e| e.into_inner());
 +        LIVE_COUNT.store(live.len(), Ordering::Release);
@@ -4041,14 +4422,15 @@ index 0000000..2434414
 +}
 diff --git a/extras/mods/ultimate/src/modules/combat/aoba_aim.rs b/extras/mods/ultimate/src/modules/combat/aoba_aim.rs
 new file mode 100644
-index 0000000..a94b97e
+index 0000000..1901e62
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/combat/aoba_aim.rs
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,231 @@
 +// Ported from Aoba Hacked Client (GPL-3.0-or-later), https://github.com/coltonk9043/Aoba-Client
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +//! Aimbot (turns your view onto a target) and ElytraTarget (chases the nearest player while
 +//! gliding, with rockets).
++use super::silent::Silent;
 +use super::util::{
 +    Foe, Me, SlotLoan, Wanted, angles, center, click, equipped_id, find_hotbar, foes, lock, me,
 +    off_angle, turn, visible,
@@ -4075,6 +4457,8 @@ index 0000000..a94b97e
 +static PASSIVE: Setting = Setting::bool("passive", "Passive mobs", false);
 +static INVISIBLE: Setting = Setting::bool("invisible", "Ignore invisible", true);
 +static SIGHT: Setting = Setting::bool("sight", "Only visible targets", true);
++static SILENT: Setting = Setting::bool("silent", "Silent (only the server sees the aim)", false);
++static SILENT_AIM: Mutex<Silent> = Mutex::new(Silent::new());
 +static AIMBOT_DEF: Def = Def::new(
 +    "aimbot",
 +    "Aimbot",
@@ -4082,7 +4466,7 @@ index 0000000..a94b97e
 +    Cat::Combat,
 +    &[
 +        &RADIUS, &FOV, &PART, &TURN, &MAX_TURN, &PRIORITY, &PLAYERS, &HOSTILE, &PASSIVE,
-+        &INVISIBLE, &SIGHT,
++        &INVISIBLE, &SIGHT, &SILENT,
 +    ],
 +);
 +
@@ -4116,11 +4500,16 @@ index 0000000..a94b97e
 +        &AIMBOT_DEF
 +    }
 +
++    fn disable(&self, host: &mut dyn ClientHost) {
++        lock(&SILENT_AIM).release(host);
++    }
++
 +    fn client_tick_post(&self, host: &mut dyn ClientHost) {
-+        if !host.playing() {
++        let me = if host.playing() { me(host) } else { None };
++        let Some(me) = me else {
++            lock(&SILENT_AIM).release(host);
 +            return;
-+        }
-+        let Some(me) = me(host) else { return };
++        };
 +        let mut wanted = Wanted::new(PLAYERS.on(), HOSTILE.on(), PASSIVE.on());
 +        wanted.invisible = !INVISIBLE.on();
 +        let mut best: Option<(f64, [f64; 3])> = None;
@@ -4140,9 +4529,17 @@ index 0000000..a94b97e
 +                best = Some((score, point));
 +            }
 +        }
-+        if let Some((_, point)) = best {
-+            let step = if TURN.index() == 1 { 180.0 } else { MAX_TURN.get() };
-+            turn(host, angles(me.eye, point), step);
++        let step = if TURN.index() == 1 { 180.0 } else { MAX_TURN.get() };
++        let mut silent = lock(&SILENT_AIM);
++        match best {
++            Some((_, point)) if SILENT.on() => {
++                silent.turn(host, angles(me.eye, point), step);
++            }
++            Some((_, point)) => {
++                silent.release(host);
++                turn(host, angles(me.eye, point), step);
++            }
++            None => silent.release(host),
 +        }
 +    }
 +}
@@ -4156,12 +4553,13 @@ index 0000000..a94b97e
 +static E_OFFHAND: Setting = Setting::bool("offhand", "Use rockets in the off hand", true);
 +static E_USE_DELAY: Setting = Setting::num("usedelay", "Ticks after switching to rockets", 3.0, 1.0, 10.0, 1.0);
 +static E_SWAP_DELAY: Setting = Setting::num("swapdelay", "Ticks before switching back", 4.0, 3.0, 10.0, 1.0);
++static E_SILENT: Setting = Setting::bool("silent", "Silent (only the server sees the aim)", false);
 +static ELYTRA_DEF: Def = Def::new(
 +    "elytra_target",
 +    "ElytraTarget",
 +    "Chases the nearest player with your elytra and rockets.",
 +    Cat::Combat,
-+    &[&E_RADIUS, &E_INTERVAL, &E_TURN, &E_SIGHT, &E_OFFHAND, &E_USE_DELAY, &E_SWAP_DELAY],
++    &[&E_RADIUS, &E_INTERVAL, &E_TURN, &E_SIGHT, &E_OFFHAND, &E_USE_DELAY, &E_SWAP_DELAY, &E_SILENT],
 +);
 +
 +struct Chase {
@@ -4170,6 +4568,7 @@ index 0000000..a94b97e
 +    since: u32,
 +    /// Ticks into a hotbar rocket: switch, use, switch back.
 +    step: Option<u32>,
++    silent: Silent,
 +}
 +
 +pub struct ElytraTarget {
@@ -4181,6 +4580,7 @@ index 0000000..a94b97e
 +        loan: SlotLoan::new(),
 +        since: 0,
 +        step: None,
++        silent: Silent::new(),
 +    }),
 +};
 +
@@ -4188,6 +4588,7 @@ index 0000000..a94b97e
 +    fn stop(&self, host: &mut dyn ClientHost) {
 +        let mut s = lock(&self.state);
 +        s.loan.give_back(host);
++        s.silent.release(host);
 +        s.step = None;
 +        s.since = 0;
 +    }
@@ -4214,11 +4615,17 @@ index 0000000..a94b97e
 +        let target = foes(host, &me, f64::from(E_RADIUS.get()), Wanted::PLAYERS)
 +            .into_iter()
 +            .next();
-+        if let Some(t) = &target {
-+            turn(host, angles(me.eye, center(t.bb)), E_TURN.get());
-+        }
-+
 +        let mut s = lock(&self.state);
++        match &target {
++            Some(t) if E_SILENT.on() => {
++                s.silent.turn(host, angles(me.eye, center(t.bb)), E_TURN.get());
++            }
++            Some(t) => {
++                s.silent.release(host);
++                turn(host, angles(me.eye, center(t.bb)), E_TURN.get());
++            }
++            None => s.silent.release(host),
++        }
 +        if let Some(step) = s.step {
 +            let step = step + 1;
 +            s.step = Some(step);
@@ -4252,17 +4659,18 @@ index 0000000..a94b97e
 +}
 diff --git a/extras/mods/ultimate/src/modules/combat/aoba_anchor.rs b/extras/mods/ultimate/src/modules/combat/aoba_anchor.rs
 new file mode 100644
-index 0000000..6edf8c0
+index 0000000..4e32a76
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/combat/aoba_anchor.rs
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,226 @@
 +// Ported from Aoba Hacked Client (GPL-3.0-or-later), https://github.com/coltonk9043/Aoba-Client
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +//! AutoAnchor: places a respawn anchor by an enemy, charges it with glowstone and sets it off.
 +use super::blast::{HARD, damage};
++use super::silent::{Silent, use_on};
 +use super::util::{
-+    Foe, Me, REACH, SlotLoan, Wanted, block_center, block_id, block_pos, can_use, distance,
-+    find_hotbar, foes, health, level, lock, me, occupied, offset, place_point, use_at,
++    Foe, Me, REACH, SlotLoan, Wanted, angles, block_center, block_id, block_pos, can_use,
++    distance, find_hotbar, foes, health, level, lock, me, occupied, offset, place_point, use_at,
 +};
 +use crate::module::*;
 +use mod_api::{ClientHost, LevelRef};
@@ -4284,6 +4692,7 @@ index 0000000..6edf8c0
 +static ACTIVATE: Setting = Setting::bool("activate", "Charge and set off anchors", true);
 +static CHARGES: Setting = Setting::num("charges", "Charges before setting off", 1.0, 1.0, 4.0, 1.0);
 +static DELAY: Setting = Setting::num("delay", "Ticks between actions", 10.0, 1.0, 40.0, 1.0);
++static SILENT: Setting = Setting::bool("silent", "Silent (only the server sees the aim)", false);
 +static DEF: Def = Def::new(
 +    "auto_anchor",
 +    "AutoAnchor",
@@ -4291,13 +4700,14 @@ index 0000000..6edf8c0
 +    Cat::Combat,
 +    &[
 +        &RANGE, &ENEMY_RANGE, &PLAYERS, &MOBS, &MIN_DAMAGE, &ANTI_SUICIDE, &MAX_SELF, &PLACE,
-+        &ACTIVATE, &CHARGES, &DELAY,
++        &ACTIVATE, &CHARGES, &DELAY, &SILENT,
 +    ],
 +);
 +
 +struct State {
 +    loan: SlotLoan,
 +    wait: u32,
++    silent: Silent,
 +}
 +
 +pub struct AutoAnchor {
@@ -4308,6 +4718,7 @@ index 0000000..6edf8c0
 +    state: Mutex::new(State {
 +        loan: SlotLoan::new(),
 +        wait: 0,
++        silent: Silent::new(),
 +    }),
 +};
 +
@@ -4392,7 +4803,13 @@ index 0000000..6edf8c0
 +/// Holds `slot`, clicks use at `point` and waits.
 +fn act(host: &mut dyn ClientHost, me: &Me, s: &mut State, slot: u8, point: [f64; 3]) {
 +    s.loan.take(host, slot);
-+    use_at(host, me, point);
++    if SILENT.on() {
++        s.silent.turn(host, angles(me.eye, point), 180.0);
++        use_on(host, me, point);
++    } else {
++        s.silent.release(host);
++        use_at(host, me, point);
++    }
 +    s.wait = DELAY.get() as u32;
 +}
 +
@@ -4402,7 +4819,9 @@ index 0000000..6edf8c0
 +    }
 +
 +    fn disable(&self, host: &mut dyn ClientHost) {
-+        lock(&self.state).loan.give_back(host);
++        let mut s = lock(&self.state);
++        s.loan.give_back(host);
++        s.silent.release(host);
 +    }
 +
 +    fn client_tick_post(&self, host: &mut dyn ClientHost) {
@@ -4423,11 +4842,13 @@ index 0000000..6edf8c0
 +            .is_none_or(|d| d.id == "minecraft:the_nether")
 +            || me.entity.is_shift_key_down(host) == Some(true)
 +        {
++            s.silent.release(host);
 +            return;
 +        }
 +        let wanted = Wanted::new(PLAYERS.on(), MOBS.on(), MOBS.on());
 +        let targets = foes(host, &me, f64::from(ENEMY_RANGE.get()), wanted);
 +        if targets.is_empty() {
++            s.silent.release(host);
 +            s.loan.rest(host, 10, true);
 +            return;
 +        }
@@ -4864,12 +5285,14 @@ index 0000000..71241c0
 +}
 diff --git a/extras/mods/ultimate/src/modules/combat/aura.rs b/extras/mods/ultimate/src/modules/combat/aura.rs
 new file mode 100644
-index 0000000..d281d98
+index 0000000..134ed37
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/combat/aura.rs
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,329 @@
 +//! KillAura (aims at and hits nearby targets), TriggerBot (hits what is under your crosshair) and
-+//! AutoClicker. All hit with ordinary attack clicks, so only what the crosshair is on gets hit.
++//! AutoClicker. All hit with ordinary attack clicks, so only what the crosshair is on gets hit;
++//! KillAura's Silent option instead hits the target while the view stays put.
++use super::silent::{Silent, strike};
 +use super::util::{
 +    Foe, Me, SlotLoan, Wanted, angles, best_weapon, center, charge, click, crosshair_entity,
 +    crosshair_foe, equipped_id, foes, lock, me, off_angle, physical, turn, visible,
@@ -4900,6 +5323,7 @@ index 0000000..d281d98
 +static WEAPON_ONLY: Setting = Setting::bool("weapononly", "Only while holding a weapon", false);
 +static AUTO_WEAPON: Setting = Setting::bool("autoweapon", "Switch to your best weapon", false);
 +static SWITCH_BACK: Setting = Setting::bool("switchback", "Switch back afterwards", true);
++static SILENT: Setting = Setting::bool("silent", "Silent (only the server sees the aim)", false);
 +static AURA_DEF: Def = Def::new(
 +    "kill_aura",
 +    "KillAura",
@@ -4908,7 +5332,7 @@ index 0000000..d281d98
 +    &[
 +        &RANGE, &FOV, &PRIORITY, &MODE, &SWITCH_DELAY, &PLAYERS, &HOSTILE, &PASSIVE, &INVISIBLE,
 +        &CLICK_MODE, &CPS, &CHARGE, &TURN, &TIMING, &PAUSE_USE, &ATTACK_HELD, &WEAPON_ONLY,
-+        &AUTO_WEAPON, &SWITCH_BACK,
++        &AUTO_WEAPON, &SWITCH_BACK, &SILENT,
 +    ],
 +);
 +
@@ -4918,6 +5342,9 @@ index 0000000..d281d98
 +    index: usize,
 +    /// Clicks owed in CPS mode.
 +    budget: f32,
++    silent: Silent,
++    /// Ticks since the last silent hit: the client's own charge does not see those.
++    since: u32,
 +}
 +
 +pub struct KillAura {
@@ -4932,6 +5359,8 @@ index 0000000..d281d98
 +        ticks: 0,
 +        index: 0,
 +        budget: 0.0,
++        silent: Silent::new(),
++        since: 0,
 +    }),
 +    jump: AtomicBool::new(false),
 +    reset_sprint: AtomicBool::new(false),
@@ -4973,7 +5402,11 @@ index 0000000..d281d98
 +    }
 +
 +    fn disable(&self, host: &mut dyn ClientHost) {
-+        lock(&self.state).loan.give_back(host);
++        {
++            let mut s = lock(&self.state);
++            s.loan.give_back(host);
++            s.silent.release(host);
++        }
 +        self.jump.store(false, Ordering::Relaxed);
 +        self.reset_sprint.store(false, Ordering::Relaxed);
 +    }
@@ -4994,6 +5427,7 @@ index 0000000..d281d98
 +
 +    fn client_tick_post(&self, host: &mut dyn ClientHost) {
 +        let mut s = lock(&self.state);
++        s.since = s.since.saturating_add(1);
 +        let found = match me(host) {
 +            Some(me) if !paused(host) && (!WEAPON_ONLY.on() || holds_weapon(host)) => {
 +                Some((me, targets(host, &me)))
@@ -5002,6 +5436,7 @@ index 0000000..d281d98
 +        };
 +        let Some((me, found)) = found.filter(|(_, f)| !f.is_empty()) else {
 +            s.budget = 0.0;
++            s.silent.release(host);
 +            s.loan.rest(host, 10, SWITCH_BACK.on());
 +            return;
 +        };
@@ -5020,15 +5455,33 @@ index 0000000..d281d98
 +        {
 +            s.loan.take(host, slot);
 +        }
-+        turn(host, angles(me.eye, center(target.bb)), TURN.get());
++        let goal = angles(me.eye, center(target.bb));
++        let silent = SILENT.on();
++        let aimed = if silent {
++            s.silent.turn(host, goal, TURN.get())
++        } else {
++            s.silent.release(host);
++            turn(host, goal, TURN.get());
++            false
++        };
 +
 +        s.budget = (s.budget + CPS.get() / 20.0).min(1.0);
 +        // The crosshair follows the view a tick behind: hit once it is on the target.
-+        if crosshair_entity(host) != Some(target.entity) {
++        let on_target = if silent {
++            aimed
++        } else {
++            crosshair_entity(host) == Some(target.entity)
++        };
++        if !on_target {
 +            return;
 +        }
 +        let ready = if CLICK_MODE.index() == 0 {
-+            charge(host) * 100.0 >= CHARGE.get()
++            if silent {
++                let full = host.local_attack_strength_delay().unwrap_or(10.0);
++                s.since as f32 >= full * CHARGE.get() / 100.0
++            } else {
++                charge(host) * 100.0 >= CHARGE.get()
++            }
 +        } else {
 +            s.budget >= 1.0
 +        };
@@ -5045,7 +5498,12 @@ index 0000000..d281d98
 +                return;
 +            }
 +        }
-+        click(host, "key.attack");
++        if silent {
++            strike(host, target.entity);
++            s.since = 0;
++        } else {
++            click(host, "key.attack");
++        }
 +        s.budget = 0.0;
 +        if TIMING.index() == 2 {
 +            self.reset_sprint.store(true, Ordering::Relaxed);
@@ -6361,6 +6819,211 @@ index 0000000..5a38872
 +        lock(&self.loan).rest(host, 10, B_RESTORE.on());
 +    }
 +}
+diff --git a/extras/mods/ultimate/src/modules/combat/hacks.rs b/extras/mods/ultimate/src/modules/combat/hacks.rs
+new file mode 100644
+index 0000000..98f6768
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/combat/hacks.rs
+@@ -0,0 +1,199 @@
++// Ported from Aoba Hacked Client (GPL-3.0-or-later), https://github.com/coltonk9043/Aoba-Client
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! Reach and HitBoxes (engine switches), and KBDisplacer (turns the server's idea of your yaw
++//! for the moment of a hit, so it knocks the target another way).
++use super::util::enchant_level;
++use crate::module::*;
++use crate::net;
++use mod_api::{ClientHost, EquipmentSlot};
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
++
++// ---- Reach ----
++
++static EXTRA: Setting = Setting::num("extra", "Extra reach (blocks)", 2.0, 0.25, 29.0, 0.25);
++static REACH_DEF: Def = Def::new(
++    "reach_hack",
++    "Reach",
++    "Hit and build from further away.",
++    Cat::Combat,
++    &[&EXTRA],
++);
++
++pub struct ReachHack;
++pub static REACH_HACK: ReachHack = ReachHack;
++
++impl Module for ReachHack {
++    fn def(&self) -> &'static Def {
++        &REACH_DEF
++    }
++
++    fn enable(&self, _host: &mut dyn ClientHost) {
++        ultimate_hooks::combat::set_reach(EXTRA.get());
++    }
++
++    fn client_tick_pre(&self, _host: &mut dyn ClientHost) {
++        ultimate_hooks::combat::set_reach(EXTRA.get());
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        ultimate_hooks::combat::set_reach(0.0);
++    }
++}
++
++// ---- HitBoxes ----
++
++static SIZE: Setting = Setting::num("size", "Extra size (blocks)", 0.3, 0.05, 1.5, 0.05);
++static HITBOX_DEF: Def = Def::new(
++    "hitboxes",
++    "HitBoxes",
++    "Easier to hit: bigger target boxes.",
++    Cat::Combat,
++    &[&SIZE],
++);
++
++pub struct HitBoxes;
++pub static HIT_BOXES: HitBoxes = HitBoxes;
++
++impl Module for HitBoxes {
++    fn def(&self) -> &'static Def {
++        &HITBOX_DEF
++    }
++
++    fn enable(&self, _host: &mut dyn ClientHost) {
++        ultimate_hooks::combat::set_hitbox(SIZE.get());
++    }
++
++    fn client_tick_pre(&self, _host: &mut dyn ClientHost) {
++        ultimate_hooks::combat::set_hitbox(SIZE.get());
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        ultimate_hooks::combat::set_hitbox(0.0);
++    }
++}
++
++// ---- KBDisplacer ----
++
++static ANGLE: Setting = Setting::num("angle", "Angle (180 = pull toward you)", 180.0, -180.0, 180.0, 1.0);
++static SPREAD: Setting = Setting::num("random", "Random spread (degrees)", 0.0, 0.0, 180.0, 1.0);
++static ONLY_KNOCKBACK: Setting = Setting::bool("onlyknockback", "Only hits that knock back", true);
++static ENCHANT_COUNTS: Setting = Setting::bool(
++    "enchantcounts",
++    "Knockback enchantment counts without sprinting",
++    true,
++);
++static KB_DEF: Def = Def::new(
++    "knockback_displacer",
++    "KBDisplacer",
++    "Change which way your hits knock targets back.",
++    Cat::Combat,
++    &[&ANGLE, &SPREAD, &ONLY_KNOCKBACK, &ENCHANT_COUNTS],
++);
++
++/// What `packet_out` needs, in atomics: it has no host and takes no lock of its own.
++pub struct KbDisplacer {
++    yaw: AtomicU32,
++    pitch: AtomicU32,
++    ground: AtomicBool,
++    /// A hit now would knock back (or every hit is displaced).
++    eligible: AtomicBool,
++    /// The server was told a turned yaw and not yet the real one.
++    turned: AtomicBool,
++    seed: AtomicU32,
++}
++
++pub static KNOCKBACK_DISPLACER: KbDisplacer = KbDisplacer {
++    yaw: AtomicU32::new(0),
++    pitch: AtomicU32::new(0),
++    ground: AtomicBool::new(false),
++    eligible: AtomicBool::new(false),
++    turned: AtomicBool::new(false),
++    seed: AtomicU32::new(0x2545_f491),
++};
++
++impl KbDisplacer {
++    /// The yaw and pitch the server should have: the silent aim's, or the view's.
++    fn real(&self) -> [f32; 2] {
++        net::spoofed().unwrap_or_else(|| {
++            [
++                f32::from_bits(self.yaw.load(Relaxed)),
++                f32::from_bits(self.pitch.load(Relaxed)),
++            ]
++        })
++    }
++
++    fn tell(&self, yaw: f32, pitch: f32) {
++        let flags = net::move_flags(self.ground.load(Relaxed), false);
++        net::send("move_player_rot", net::move_rot(yaw, pitch, flags));
++    }
++
++    fn restore(&self) {
++        if self.turned.swap(false, Relaxed) {
++            let [yaw, pitch] = self.real();
++            self.tell(yaw, pitch);
++        }
++    }
++
++    /// A number in -1..1 (xorshift).
++    fn random(&self) -> f32 {
++        let mut x = self.seed.load(Relaxed);
++        x ^= x << 13;
++        x ^= x >> 17;
++        x ^= x << 5;
++        self.seed.store(x, Relaxed);
++        (x as f32 / u32::MAX as f32) * 2.0 - 1.0
++    }
++}
++
++impl Module for KbDisplacer {
++    fn def(&self) -> &'static Def {
++        &KB_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        self.restore();
++        self.eligible.store(false, Relaxed);
++    }
++
++    fn client_tick_pre(&self, host: &mut dyn ClientHost) {
++        let Some([yaw, pitch]) = host.local_rotation() else {
++            self.eligible.store(false, Relaxed);
++            return;
++        };
++        self.yaw.store(yaw.to_bits(), Relaxed);
++        self.pitch.store(pitch.to_bits(), Relaxed);
++        self.ground.store(host.local_is_on_ground(), Relaxed);
++        let sprinting = host
++            .local_player()
++            .and_then(|p| p.entity().is_sprinting(host))
++            .unwrap_or(false);
++        let enchanted = ENCHANT_COUNTS.on()
++            && host
++                .local_equipment(EquipmentSlot::MainHand)
++                .is_some_and(|s| enchant_level(&s, "minecraft:knockback") > 0);
++        self.eligible
++            .store(!ONLY_KNOCKBACK.on() || sprinting || enchanted, Relaxed);
++    }
++
++    fn client_tick_post(&self, _host: &mut dyn ClientHost) {
++        self.restore();
++    }
++
++    fn wants_packets(&self) -> (bool, bool) {
++        (true, false)
++    }
++
++    /// A packet queued here goes out before the one being filtered: the turned yaw ahead of the
++    /// attack, the real one ahead of whatever follows it.
++    fn packet_out(&self, name: &str, _body: &[u8]) -> Verdict {
++        if name != "attack" {
++            self.restore();
++        } else if self.eligible.load(Relaxed) {
++            let [yaw, pitch] = self.real();
++            let offset = ANGLE.get() + SPREAD.get() * self.random();
++            self.tell(yaw + offset, pitch);
++            self.turned.store(true, Relaxed);
++        }
++        Verdict::Pass
++    }
++}
 diff --git a/extras/mods/ultimate/src/modules/combat/heal.rs b/extras/mods/ultimate/src/modules/combat/heal.rs
 new file mode 100644
 index 0000000..477bb29
@@ -6764,10 +7427,10 @@ index 0000000..6c5feb3
 +}
 diff --git a/extras/mods/ultimate/src/modules/combat/mod.rs b/extras/mods/ultimate/src/modules/combat/mod.rs
 new file mode 100644
-index 0000000..4328c9a
+index 0000000..9cc57d7
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/combat/mod.rs
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,63 @@
 +//! Anarchy combat modules (category [`crate::module::Cat::Combat`]).
 +use crate::module::Module;
 +
@@ -6784,9 +7447,11 @@ index 0000000..4328c9a
 +mod crits;
 +mod crystal;
 +mod gear;
++mod hacks;
 +mod heal;
 +mod mace;
 +mod motion;
++mod silent;
 +mod util;
 +
 +/// This area's modules, in GUI order.
@@ -6825,6 +7490,9 @@ index 0000000..4328c9a
 +    &aoba_aim::ELYTRA_TARGET,
 +    &aoba_misc::NO_MISS_DELAY,
 +    &aoba_misc::MCA,
++    &hacks::REACH_HACK,
++    &hacks::HIT_BOXES,
++    &hacks::KNOCKBACK_DISPLACER,
 +];
 diff --git a/extras/mods/ultimate/src/modules/combat/motion.rs b/extras/mods/ultimate/src/modules/combat/motion.rs
 new file mode 100644
@@ -7128,6 +7796,118 @@ index 0000000..2102adb
 +            LEAVE_DEF.set_enabled(false);
 +        }
 +    }
++}
+diff --git a/extras/mods/ultimate/src/modules/combat/silent.rs b/extras/mods/ultimate/src/modules/combat/silent.rs
+new file mode 100644
+index 0000000..198556e
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/combat/silent.rs
+@@ -0,0 +1,106 @@
++//! Silent aim for KillAura, Aimbot, ElytraTarget and AutoAnchor: the server is told the aim while
++//! the view stays put, and hits and block uses go out as packets of the client's own (a click
++//! would act on what the unturned view is on). No modules of its own.
++use super::util::{Me, REACH, distance, level, wrap};
++use crate::net::{self, W};
++use mod_api::{ClientHost, ClipBlock, ClipFluid, EntityRef};
++
++/// The rotation one module has told the server, if any.
++pub struct Silent {
++    aim: Option<[f32; 2]>,
++}
++
++impl Silent {
++    pub const fn new() -> Self {
++        Self { aim: None }
++    }
++
++    /// Turns the server's rotation toward `goal`, at most `step` degrees on each axis. True once
++    /// it is there.
++    pub fn turn(&mut self, host: &dyn ClientHost, goal: [f32; 2], step: f32) -> bool {
++        let Some([yaw, pitch]) = self.aim.or_else(|| host.local_rotation()) else {
++            return false;
++        };
++        let next_yaw = yaw + wrap(goal[0] - yaw).clamp(-step, step);
++        let next_pitch = (pitch + (goal[1] - pitch).clamp(-step, step)).clamp(-90.0, 90.0);
++        if !next_yaw.is_finite() || !next_pitch.is_finite() {
++            return false;
++        }
++        self.aim = Some([next_yaw, next_pitch]);
++        net::spoof_rotation(self.aim, host.local_is_on_ground());
++        wrap(goal[0] - next_yaw).abs() < 0.5 && (goal[1] - next_pitch).abs() < 0.5
++    }
++
++    /// Stops spoofing (only if this module was) and tells the server the real view again.
++    pub fn release(&mut self, host: &dyn ClientHost) {
++        if self.aim.take().is_none() {
++            return;
++        }
++        let ground = host.local_is_on_ground();
++        net::spoof_rotation(None, ground);
++        if let Some([yaw, pitch]) = host.local_rotation() {
++            let flags = net::move_flags(ground, false);
++            net::send("move_player_rot", net::move_rot(yaw, pitch, flags));
++        }
++    }
++}
++
++/// The server hears which hotbar slot is held before it hears it used.
++fn send_slot(host: &dyn ClientHost) {
++    if let Some(slot) = host.local_selected_slot() {
++        net::send("set_carried_item", W::new().u8(0).u8(slot).done());
++    }
++}
++
++/// Hits `target` and swings, whatever the view is on.
++pub fn strike(host: &dyn ClientHost, target: EntityRef) {
++    send_slot(host);
++    net::send("attack", W::new().varint(target.id() as i32).done());
++    net::send("punch", Vec::new());
++}
++
++/// Uses the held item on the block the ray from the eyes to `point` meets, within reach.
++pub fn use_on(host: &dyn ClientHost, me: &Me, point: [f64; 3]) {
++    let Some(hit) = level(host)
++        .and_then(|l| l.clip(host, me.eye, point, ClipBlock::Outline, ClipFluid::None))
++    else {
++        return;
++    };
++    if hit.miss || distance(me.eye, hit.location) > REACH {
++        return;
++    }
++    let cursor = [
++        (hit.location[0] - f64::from(hit.block[0])) as f32,
++        (hit.location[1] - f64::from(hit.block[1])) as f32,
++        (hit.location[2] - f64::from(hit.block[2])) as f32,
++    ];
++    // The face the hit point lies on, by the protocol's order: down, up, north, south, west, east.
++    let faces = [
++        cursor[1].abs(),
++        (1.0 - cursor[1]).abs(),
++        cursor[2].abs(),
++        (1.0 - cursor[2]).abs(),
++        cursor[0].abs(),
++        (1.0 - cursor[0]).abs(),
++    ];
++    let mut face = 0;
++    for i in 1..6 {
++        if faces[i] < faces[face] {
++            face = i;
++        }
++    }
++    send_slot(host);
++    let body = W::new()
++        .varint(0) // main hand
++        .pos(hit.block)
++        .varint(face as i32)
++        .f32(cursor[0])
++        .f32(cursor[1])
++        .f32(cursor[2])
++        .bool(hit.inside)
++        .bool(false) // not the world border
++        .varint(0) // prediction sequence: nothing is predicted
++        .done();
++    net::send("use_item_on", body);
++    net::send("punch", Vec::new());
 +}
 diff --git a/extras/mods/ultimate/src/modules/combat/util.rs b/extras/mods/ultimate/src/modules/combat/util.rs
 new file mode 100644
@@ -9357,10 +10137,10 @@ index 0000000..7d603dc
 +}
 diff --git a/extras/mods/ultimate/src/modules/legit/mod.rs b/extras/mods/ultimate/src/modules/legit/mod.rs
 new file mode 100644
-index 0000000..23b8534
+index 0000000..c33f8a1
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/legit/mod.rs
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,42 @@
 +//! Legit modules (PvP, Visual, Utility, Performance and module HUDs): fine on any server.
 +use crate::module::Module;
 +
@@ -9370,6 +10150,7 @@ index 0000000..23b8534
 +mod huds;
 +mod utility;
 +mod visual;
++pub mod waypoints;
 +mod world;
 +
 +/// This area's modules, in GUI order.
@@ -9386,6 +10167,7 @@ index 0000000..23b8534
 +    &world::MINIMAP,
 +    &world::CHUNK_BORDERS,
 +    &world::DEATH_MARKER,
++    &waypoints::WAYPOINTS,
 +    &visual::FREELOOK,
 +    &basics::FOV,
 +    &basics::NO_HURT_CAM,
@@ -10070,6 +10852,411 @@ index 0000000..2fc0325
 +        for (_, stack, count) in kinds.iter().take(TOOLTIP_KINDS.get() as usize) {
 +            let line = format!("§f {count}x {}", item_name(host, stack));
 +            event.lines.push((Text::literal(line), u32::MAX));
++        }
++    }
++}
+diff --git a/extras/mods/ultimate/src/modules/legit/waypoints.rs b/extras/mods/ultimate/src/modules/legit/waypoints.rs
+new file mode 100644
+index 0000000..d7bef6f
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/legit/waypoints.rs
+@@ -0,0 +1,399 @@
++//! Waypoints: places you saved, shown in the world with a box, a beam, a name and the distance,
++//! kept per server or world in `ultimate-client.json` (`waypoint.<n>`). The switches "Add
++//! waypoint here", "Remove nearest" and "List in chat" act as buttons (each turns itself back
++//! off); the waypoint keys do the same where they are registered.
++use super::common::{dist, lock};
++use crate::json::Value;
++use crate::module::*;
++use crate::modules::render::common as shapes;
++use mod_api::{ClientHost, Text, WorldDepth, WorldLine, WorldText};
++use std::sync::Mutex;
++
++/// Key mapping ids.
++const ADD_KEY: &str = "waypoint_add";
++const REMOVE_KEY: &str = "waypoint_remove";
++
++/// Waypoints kept at most, and drawn at most.
++const MAX_SAVED: usize = 512;
++const MAX_DRAWN: usize = 96;
++/// Labels farther than this are drawn this far along the line to them.
++const LABEL_NEAR: f64 = 24.0;
++/// The name the death waypoint has.
++const DEATH_NAME: &str = "Death";
++/// Colours new waypoints cycle through (`0xRRGGBB`).
++const PALETTE: [u32; 8] =
++    [0xFF5555, 0xFFAA00, 0xFFFF55, 0x55FF55, 0x55FFFF, 0x5599FF, 0xAA55FF, 0xFF55FF];
++
++static DEATH: Setting = Setting::bool("death", "Death waypoint", true);
++static BEAM: Setting = Setting::bool("beam", "Beam", true);
++static LABELS: Setting = Setting::bool("labels", "Name and distance label", true);
++static MAX_DISTANCE: Setting =
++    Setting::num("max_distance", "Max distance (blocks)", 2000.0, 50.0, 10000.0, 50.0);
++static ADD: Setting = Setting::bool("add", "Add waypoint here", false);
++static REMOVE: Setting = Setting::bool("remove", "Remove nearest", false);
++static LIST: Setting = Setting::bool("list", "List in chat", false);
++static DEF: Def = Def::new(
++    "waypoints",
++    "Waypoints",
++    "Save places and see them in the world.",
++    Cat::Utility,
++    &[&ADD, &REMOVE, &LIST, &DEATH, &BEAM, &LABELS, &MAX_DISTANCE],
++);
++
++// ---- The saved list ----
++
++struct Waypoint {
++    /// `server:<address>` or `world:<save folder>`.
++    world: String,
++    /// The dimension's id.
++    dim: String,
++    pos: [i32; 3],
++    color: u32,
++    name: String,
++}
++
++/// Every world's waypoints. Never held across `config::save` (which reads it).
++static STORE: Mutex<Vec<Waypoint>> = Mutex::new(Vec::new());
++
++/// The waypoints' pairs for the settings file.
++pub fn pairs(out: &mut Vec<(String, Value)>) {
++    for (i, w) in lock(&STORE).iter().enumerate() {
++        let [x, y, z] = w.pos;
++        let text = format!("{x}\t{y}\t{z}\t{:06X}\t{}\t{}\t{}", w.color, w.dim, w.world, w.name);
++        out.push((format!("waypoint.{i}"), Value::Str(text)));
++    }
++}
++
++/// Forgets them (before the file is read).
++pub fn reset() {
++    lock(&STORE).clear();
++}
++
++/// Takes one pair of the file; false for a key that isn't a readable waypoint.
++pub fn take(key: &str, v: &Value) -> bool {
++    if !key.starts_with("waypoint.") {
++        return false;
++    }
++    let Some(w) = v.as_str().and_then(decode) else {
++        return false;
++    };
++    lock(&STORE).push(w);
++    true
++}
++
++fn decode(text: &str) -> Option<Waypoint> {
++    let mut fields = text.splitn(7, '\t');
++    let mut number = || -> Option<i32> { fields.next()?.parse().ok() };
++    let pos = [number()?, number()?, number()?];
++    let color = u32::from_str_radix(fields.next()?, 16).ok()? & 0x00FF_FFFF;
++    let dim = fields.next()?.to_owned();
++    let world = fields.next()?.to_owned();
++    let name = fields.next()?.to_owned();
++    Some(Waypoint { world, dim, pos, color, name })
++}
++
++// ---- Where the player is ----
++
++struct Here {
++    world: String,
++    dim: String,
++    pos: [f64; 3],
++}
++
++impl Here {
++    fn block(&self) -> [i32; 3] {
++        self.pos.map(|c| c.floor() as i32)
++    }
++
++    fn holds(&self, w: &Waypoint) -> bool {
++        w.world == self.world && w.dim == self.dim
++    }
++}
++
++fn here(host: &dyn ClientHost) -> Option<Here> {
++    let player = host.local_player()?.entity();
++    let session = host.client_session();
++    let level = session.client_level()?;
++    let server = session.client_server()?;
++    let world = if server.integrated_local {
++        format!("world:{}", server.save_folder.or(server.name).unwrap_or_default())
++    } else {
++        match server.address {
++            Some(a) if !a.is_empty() => format!("server:{}", a.to_ascii_lowercase()),
++            _ => String::from("unknown"),
++        }
++    };
++    Some(Here {
++        world: world.replace('\t', " "),
++        dim: level.dimension().id(host).unwrap_or_default(),
++        pos: player.position(host)?,
++    })
++}
++
++fn centre(pos: [i32; 3]) -> [f64; 3] {
++    let [x, y, z] = pos.map(f64::from);
++    [x + 0.5, y + 0.5, z + 0.5]
++}
++
++// ---- Actions (each returns the chat line to show) ----
++
++fn add_here(here: &Here) -> String {
++    let [x, y, z] = here.block();
++    let name = {
++        let mut list = lock(&STORE);
++        if list.len() >= MAX_SAVED {
++            return String::from("[Waypoints] The list is full");
++        }
++        let n = list.iter().filter(|w| w.world == here.world).count();
++        let name = format!("Waypoint {}", n + 1);
++        list.push(Waypoint {
++            world: here.world.clone(),
++            dim: here.dim.clone(),
++            pos: [x, y, z],
++            color: PALETTE[n % PALETTE.len()],
++            name: name.clone(),
++        });
++        name
++    };
++    crate::config::save();
++    format!("[Waypoints] \"{name}\" saved at {x}, {y}, {z}")
++}
++
++/// Keeps only the latest death in each dimension.
++fn add_death(here: &Here) {
++    {
++        let mut list = lock(&STORE);
++        list.retain(|w| !(here.holds(w) && w.name == DEATH_NAME));
++        if list.len() >= MAX_SAVED {
++            return;
++        }
++        list.push(Waypoint {
++            world: here.world.clone(),
++            dim: here.dim.clone(),
++            pos: here.block(),
++            color: PALETTE[0],
++            name: String::from(DEATH_NAME),
++        });
++    }
++    crate::config::save();
++}
++
++fn remove_nearest(here: &Here) -> String {
++    let removed = {
++        let mut list = lock(&STORE);
++        let nearest = list
++            .iter()
++            .enumerate()
++            .filter(|(_, w)| here.holds(w))
++            .min_by(|a, b| {
++                dist(centre(a.1.pos), here.pos).total_cmp(&dist(centre(b.1.pos), here.pos))
++            })
++            .map(|(i, _)| i);
++        nearest.map(|i| list.remove(i).name)
++    };
++    match removed {
++        Some(name) => {
++            crate::config::save();
++            format!("[Waypoints] \"{name}\" removed")
++        }
++        None => String::from("[Waypoints] None to remove in this dimension"),
++    }
++}
++
++/// This world's waypoints, a line each.
++fn listing(here: &Here) -> Vec<String> {
++    let mut lines = Vec::new();
++    for w in lock(&STORE).iter().filter(|w| w.world == here.world).take(40) {
++        let [x, y, z] = w.pos;
++        lines.push(if w.dim == here.dim {
++            let d = dist(centre(w.pos), here.pos);
++            format!("[Waypoints] {}: {x}, {y}, {z} ({d:.0} m)", w.name)
++        } else {
++            format!("[Waypoints] {}: {x}, {y}, {z} in {}", w.name, w.dim)
++        });
++    }
++    if lines.is_empty() {
++        lines.push(String::from("[Waypoints] None saved here"));
++    }
++    lines
++}
++
++// ---- The module ----
++
++struct View {
++    /// Health above zero was seen since the last death (a join can read zero first).
++    alive: bool,
++    lines: Vec<WorldLine>,
++    /// Each label and the spot it belongs to.
++    labels: Vec<([f64; 3], WorldText)>,
++}
++
++impl View {
++    fn clear(&mut self) {
++        self.lines.clear();
++        self.labels.clear();
++    }
++}
++
++pub struct Waypoints {
++    view: Mutex<View>,
++}
++pub static WAYPOINTS: Waypoints =
++    Waypoints { view: Mutex::new(View { alive: false, lines: Vec::new(), labels: Vec::new() }) };
++
++/// A switch used as a button: true once, turning it back off.
++fn button(s: &Setting) -> bool {
++    let on = s.on();
++    if on {
++        s.set(0.0);
++    }
++    on
++}
++
++/// Takes the key's waiting presses; true if there were any.
++fn pressed(host: &mut dyn ClientHost, key: &str) -> bool {
++    let mut any = false;
++    for _ in 0..8 {
++        if !host.consume_click(crate::ID, key) {
++            break;
++        }
++        any = true;
++    }
++    any
++}
++
++/// True on the tick the player dies.
++fn died(host: &dyn ClientHost, alive: &mut bool) -> bool {
++    let Some(player) = host.local_player() else {
++        *alive = false;
++        return false;
++    };
++    let Some(health) = host.client_living_snapshot(player.entity()).and_then(|s| s.health) else {
++        return false;
++    };
++    if health > 0.0 {
++        *alive = true;
++        false
++    } else {
++        std::mem::take(alive)
++    }
++}
++
++/// The boxes, beams and labels of this dimension's waypoints in range.
++fn build(here: &Here, view: &mut View) {
++    view.clear();
++    let max = f64::from(MAX_DISTANCE.get());
++    let mut drawn = 0;
++    for w in lock(&STORE).iter().filter(|w| here.holds(w)) {
++        let middle = centre(w.pos);
++        let d = dist(middle, here.pos);
++        if d > max {
++            continue;
++        }
++        if drawn >= MAX_DRAWN {
++            break;
++        }
++        drawn += 1;
++        let [x, y, z] = w.pos.map(f64::from);
++        let solid = 0xFF00_0000 | w.color;
++        shapes::box_lines(&mut view.lines, [x, y, z], [x + 1.0, y + 1.0, z + 1.0], solid);
++        if BEAM.on() {
++            shapes::box_lines(
++                &mut view.lines,
++                [x + 0.38, y + 1.0, z + 0.38],
++                [x + 0.62, y + 256.0, z + 0.62],
++                0xAA00_0000 | w.color,
++            );
++        }
++        if LABELS.on() {
++            let at = [middle[0], y + 1.9, middle[2]];
++            let text = format!("{} ({d:.0} m)", w.name);
++            view.labels.push((
++                at,
++                WorldText::new(at, text, solid, WorldDepth::ThroughWalls)
++                    .scale_with_distance()
++                    .background(),
++            ));
++        }
++    }
++}
++
++/// `at`, pulled to within [`LABEL_NEAR`] of the camera so it stays readable at any range.
++fn pulled(camera: [f64; 3], at: [f64; 3]) -> [f64; 3] {
++    let d = dist(camera, at);
++    if d <= LABEL_NEAR {
++        return at;
++    }
++    let f = LABEL_NEAR / d;
++    [
++        camera[0] + (at[0] - camera[0]) * f,
++        camera[1] + (at[1] - camera[1]) * f,
++        camera[2] + (at[2] - camera[2]) * f,
++    ]
++}
++
++impl Module for Waypoints {
++    fn def(&self) -> &'static Def {
++        &DEF
++    }
++
++    /// Presses made while the module was off do nothing.
++    fn enable(&self, host: &mut dyn ClientHost) {
++        ADD.set_quiet(0.0);
++        REMOVE.set_quiet(0.0);
++        LIST.set_quiet(0.0);
++        let _ = pressed(host, ADD_KEY);
++        let _ = pressed(host, REMOVE_KEY);
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        let mut view = lock(&self.view);
++        view.alive = false;
++        view.clear();
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        // `|`, not `||`: the switch and the key are both taken.
++        let add = button(&ADD) | pressed(host, ADD_KEY);
++        let remove = button(&REMOVE) | pressed(host, REMOVE_KEY);
++        let list = button(&LIST);
++        let Some(here) = here(&*host) else {
++            let mut view = lock(&self.view);
++            view.alive = false;
++            view.clear();
++            return;
++        };
++        let death = died(&*host, &mut lock(&self.view).alive);
++        if death && DEATH.on() {
++            add_death(&here);
++        }
++        if add {
++            let _ = host.chat_line(Text::literal(add_here(&here)));
++        }
++        if remove {
++            let _ = host.chat_line(Text::literal(remove_nearest(&here)));
++        }
++        if list {
++            for line in listing(&here) {
++                let _ = host.chat_line(Text::literal(line));
++            }
++        }
++        build(&here, &mut lock(&self.view));
++    }
++
++    fn render_level_stage(&self, _host: &dyn ClientHost, event: &mut RenderLevelStageEvent) {
++        if !shapes::world_stage(event) {
++            return;
++        }
++        let camera = event.view.camera;
++        let mut guard = lock(&self.view);
++        let view = &mut *guard;
++        shapes::submit(event, &view.lines);
++        for (at, label) in &mut view.labels {
++            label.at = pulled(camera, *at);
++            if event.draw.text(label).is_err() {
++                break;
++            }
 +        }
 +    }
 +}
@@ -11277,6 +12464,95 @@ index 0000000..b745281
 +        host.reset_local_fall_distance();
 +    }
 +}
+diff --git a/extras/mods/ultimate/src/modules/movement/disabler.rs b/extras/mods/ultimate/src/modules/movement/disabler.rs
+new file mode 100644
+index 0000000..3fdf09f
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/movement/disabler.rs
+@@ -0,0 +1,83 @@
++//! Disabler: holds the replies to the server's ping packets (`pong`) back for a set time and
++//! sends them in order. Nothing is forged or lost: the queue is sent when the module stops.
++//! KeepAlive replies are answered on the network thread, out of a module's reach.
++use super::common::lock;
++use crate::module::*;
++use crate::net;
++use mod_api::ClientHost;
++use std::collections::VecDeque;
++use std::sync::Mutex;
++use std::time::{Duration, Instant};
++
++static PONG_DELAY: Setting = Setting::num("pongdelay", "Delay ping (Pong) replies (ms, 0 = off)", 150.0, 0.0, 2000.0, 25.0);
++static DEF: Def = Def::new(
++    "disabler",
++    "Disabler",
++    "Delays your ping replies to blur the connection's timing.",
++    Cat::Movement,
++    &[&PONG_DELAY],
++);
++
++/// Replies held: when each is due, and its body. Oldest first.
++static QUEUE: Mutex<VecDeque<(Instant, Vec<u8>)>> = Mutex::new(VecDeque::new());
++const MAX_HELD: usize = 4096;
++
++/// Sends the replies that are due (all of them with `all`), stopping at the first that isn't.
++fn release(queue: &mut VecDeque<(Instant, Vec<u8>)>, all: bool) {
++    let now = Instant::now();
++    while queue.front().is_some_and(|held| all || held.0 <= now) {
++        if let Some((_, body)) = queue.pop_front() {
++            net::send("pong", body);
++        }
++    }
++}
++
++pub struct Disabler;
++pub static DISABLER_MODULE: Disabler = Disabler;
++
++impl Module for Disabler {
++    fn def(&self) -> &'static Def {
++        &DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        release(&mut lock(&QUEUE), true);
++    }
++
++    fn wants_packets(&self) -> (bool, bool) {
++        (true, true)
++    }
++
++    fn packet_out(&self, name: &str, body: &[u8]) -> Verdict {
++        if name != "pong" {
++            return Verdict::Pass;
++        }
++        let Ok(mut queue) = QUEUE.try_lock() else {
++            return Verdict::Pass;
++        };
++        let delay = PONG_DELAY.get() as u64;
++        // With replies still waiting even an undelayed one queues behind them.
++        if (delay == 0 && queue.is_empty()) || queue.len() >= MAX_HELD {
++            return Verdict::Pass;
++        }
++        queue.push_back((Instant::now() + Duration::from_millis(delay), body.to_vec()));
++        Verdict::Drop
++    }
++
++    fn packet_in(&self, name: &str, _body: &[u8]) -> Verdict {
++        if let Ok(mut queue) = QUEUE.try_lock() {
++            match name {
++                // A new server: the old one's replies mean nothing to it.
++                "login" => queue.clear(),
++                // A new world, or leaving the play phase: send what is waiting first.
++                "respawn" | "start_configuration" => release(&mut queue, true),
++                _ => {}
++            }
++        }
++        Verdict::Pass
++    }
++
++    fn client_tick_post(&self, _host: &mut dyn ClientHost) {
++        release(&mut lock(&QUEUE), false);
++    }
++}
 diff --git a/extras/mods/ultimate/src/modules/movement/flight.rs b/extras/mods/ultimate/src/modules/movement/flight.rs
 new file mode 100644
 index 0000000..75285e2
@@ -12001,25 +13277,31 @@ index 0000000..5aa61e6
 +}
 diff --git a/extras/mods/ultimate/src/modules/movement/mod.rs b/extras/mods/ultimate/src/modules/movement/mod.rs
 new file mode 100644
-index 0000000..2fe3c75
+index 0000000..431a968
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/movement/mod.rs
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,72 @@
 +//! The Movement modules (Anarchy). Hooks run in `LIST` order, which matters:
 +//! - `AntiHunger` and `NoFall` come first: they report a different on-ground flag for one tick
 +//!   and put it back in their own `client_tick_post`, before the others read it.
 +//! - `AutoWalk`, `Sneak` and `InventoryMove` change the input before the modules that record it.
++//! - `PacketFly` comes before `AntiRubberband`: it must see a teleport the other drops.
 +//! - `NoJumpDelay` comes last: the others record the jump key as the player holds it.
 +use crate::module::Module;
 +
 +mod aoba;
 +mod auto;
 +mod common;
++mod disabler;
 +mod flight;
 +mod jumps;
++mod phase;
++mod packet_fly;
++mod rubberband;
 +mod speed;
 +mod surface;
 +mod tools;
++mod vehicle;
 +
 +pub static LIST: &[&dyn Module] = &[
 +    &aoba::ANTI_HUNGER_MODULE,
@@ -12061,8 +13343,1670 @@ index 0000000..2fe3c75
 +    &auto::ANTI_AFK_MODULE,
 +    &tools::CLICK_TP_MODULE,
 +    &tools::AUTO_MLG_MODULE,
++    &packet_fly::PACKET_FLY_MODULE,
++    &rubberband::ANTI_RUBBERBAND_MODULE,
++    &disabler::DISABLER_MODULE,
++    &phase::NOCLIP_MODULE,
++    &phase::NO_WEB_MODULE,
++    &vehicle::BOAT_FLY_MODULE,
++    &vehicle::ENTITY_SPEED_MODULE,
++    &vehicle::ENTITY_CONTROL_MODULE,
 +    &auto::NO_JUMP_DELAY_MODULE,
 +];
+diff --git a/extras/mods/ultimate/src/modules/movement/packet_fly.rs b/extras/mods/ultimate/src/modules/movement/packet_fly.rs
+new file mode 100644
+index 0000000..245b084
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/movement/packet_fly.rs
+@@ -0,0 +1,729 @@
++//! PacketFly: flight driven by the position packets themselves. The game's movement packets are
++//! dropped and the module sends its own, one per tick window, inside the vanilla server's limits:
++//! 10 blocks a packet (17.32 gliding), no blocks entered, and a small sink (or a ground flag)
++//! before the floating kick. An auto-tuner lowers the budget on a jittery link or after setbacks.
++use super::common::*;
++use super::rubberband;
++use crate::module::*;
++use crate::net;
++use mod_api::{ClientHost, ModToast, Text};
++use std::collections::VecDeque;
++use std::sync::Mutex;
++use std::sync::atomic::{AtomicBool, Ordering};
++
++static MODE: Setting = Setting::choice("mode", "Mode", 0, &["Precise", "Stealth", "Turbo", "Elevator", "Blink"]);
++static SPEED: Setting = Setting::num("speed", "Speed (blocks/s)", 25.0, 2.0, 200.0, 1.0);
++static VERTICAL: Setting = Setting::num("vertical", "Vertical speed (blocks/s)", 12.0, 1.0, 200.0, 1.0);
++static PACKETS: Setting = Setting::num("packets", "Turbo: packets per tick", 1.0, 1.0, 4.0, 1.0);
++static MARGIN: Setting = Setting::num("margin", "Use at most (% of the per-packet limit)", 85.0, 40.0, 99.0, 1.0);
++static AUTO: Setting = Setting::bool("auto", "Auto-tune the budget to your connection", true);
++static TUNE_FLOOR: Setting = Setting::num("tunefloor", "Auto: never go below (% of limit)", 25.0, 10.0, 95.0, 5.0);
++static TUNE_CUT: Setting = Setting::num("tunecut", "Auto: cut to (%) after a setback", 60.0, 20.0, 90.0, 5.0);
++static TUNE_CREEP: Setting = Setting::num("tunecreep", "Auto: creep back (% per window)", 2.0, 0.5, 10.0, 0.5);
++static TUNE_WINDOW: Setting = Setting::num("tunewindow", "Auto: clean window (ticks)", 40.0, 10.0, 200.0, 10.0);
++static TUNE_JITTER: Setting = Setting::num("tunejitter", "Auto: jitter reserve (ticks at most)", 3.0, 0.0, 6.0, 0.5);
++static TUNE_LEARN_MIN: Setting = Setting::num("tunelearnmin", "Auto: learn above (blocks/tick)", 0.5, 0.0, 5.0, 0.25);
++static COLLIDE: Setting = Setting::bool("collide", "Stop at walls", true);
++static ANTI_KICK: Setting = Setting::choice("antikick", "Anti-kick", 0, &["Sink", "Ground spoof", "Off"]);
++static KICK_EVERY: Setting = Setting::num("kickevery", "Anti-kick every (ticks)", 60.0, 10.0, 75.0, 5.0);
++static NO_FALL: Setting = Setting::bool("nofall", "No fall damage", true);
++static MAX_DRIFT: Setting = Setting::num("maxdrift", "Blink: hold at most (blocks)", 24.0, 2.0, 128.0, 1.0);
++static BLINK_TICKS: Setting = Setting::num("blinkticks", "Blink: hold at most (ticks)", 40.0, 5.0, 70.0, 5.0);
++static VOID_GUARD: Setting = Setting::bool("voidguard", "Never go below the world", true);
++static DEBUG: Setting = Setting::bool("debug", "Readout in chat once a second", false);
++static DEF: Def = Def::new(
++    "packet_fly",
++    "PacketFly",
++    "Flight driven by position packets instead of velocity.",
++    Cat::Movement,
++    &[
++        &MODE, &SPEED, &VERTICAL, &PACKETS, &MARGIN, &AUTO, &TUNE_FLOOR, &TUNE_CUT, &TUNE_CREEP,
++        &TUNE_WINDOW, &TUNE_JITTER, &TUNE_LEARN_MIN, &COLLIDE, &ANTI_KICK, &KICK_EVERY, &NO_FALL,
++        &MAX_DRIFT, &BLINK_TICKS, &VOID_GUARD, &DEBUG,
++    ],
++);
++
++const STEALTH: usize = 1;
++const TURBO: usize = 2;
++const ELEVATOR: usize = 3;
++const BLINK: usize = 4;
++
++const MOVE_LIMIT: f64 = 10.0;
++/// The server's limit while gliding: the root of 300.
++const ELYTRA_LIMIT: f64 = 17.32;
++const COLLISION_SLACK: f64 = 0.0625;
++const SINK_PER_TICK: f64 = 0.03125;
++const FLOAT_TICKS: u32 = 80;
++const GROUND_PROBE: f64 = 0.55;
++const SWEEP_STEP: f64 = 0.25;
++const MAX_BURST: u32 = 40;
++const MAX_BACKLOG: usize = 512;
++const DEAD_ZONE: f64 = 1.0e-6;
++/// Ticks to full speed from a standstill.
++const RAMP_TICKS: f64 = 10.0;
++/// Stealth caps in blocks a tick, about creative flight.
++const STEALTH_HORIZONTAL: f64 = 0.54;
++const STEALTH_VERTICAL: f64 = 0.30;
++/// Blink stops holding this many ticks before the floating kick.
++const KICK_SAFETY: u32 = 10;
++
++/// The module decides what the server is told: the game's movement packets are dropped.
++static OWNING: AtomicBool = AtomicBool::new(false);
++/// AntiRubberband asked PacketFly to switch itself off.
++static PAUSE: AtomicBool = AtomicBool::new(false);
++
++/// What the packet hooks and the ticks share.
++struct Link {
++    /// The player's position at the end of the last tick (relative teleports count from it).
++    pos: [f64; 3],
++    /// Where the server just put us.
++    correction: Option<[f64; 3]>,
++    /// A login or respawn: the flight's positions belong to another world.
++    reset: bool,
++}
++
++static LINK: Mutex<Link> = Mutex::new(Link { pos: [0.0; 3], correction: None, reset: false });
++
++/// Decides how much of the per-packet allowance to ask for: a ceiling from the connection's
++/// jitter times a factor that setbacks cut and clean windows creep back.
++struct Tuner {
++    floor: f64,
++    decrease: f64,
++    increase: f64,
++    calm_window: u32,
++    max_bunched: f64,
++    learn_min: f64,
++    learned: f64,
++    ceiling: f64,
++    calm: u32,
++}
++
++impl Tuner {
++    const fn new() -> Self {
++        Self {
++            floor: 0.25,
++            decrease: 0.6,
++            increase: 0.02,
++            calm_window: 40,
++            max_bunched: 3.0,
++            learn_min: 0.5,
++            learned: 1.0,
++            ceiling: 1.0,
++            calm: 0,
++        }
++    }
++
++    fn configure(&mut self) {
++        self.floor = (f64::from(TUNE_FLOOR.get()) / 100.0).clamp(0.05, 1.0);
++        self.decrease = (f64::from(TUNE_CUT.get()) / 100.0).clamp(0.1, 0.95);
++        self.increase = (f64::from(TUNE_CREEP.get()) / 100.0).clamp(0.001, 0.5);
++        self.calm_window = (TUNE_WINDOW.get() as u32).max(1);
++        self.max_bunched = f64::from(TUNE_JITTER.get()).clamp(0.0, 20.0);
++        self.learn_min = f64::from(TUNE_LEARN_MIN.get()).max(0.0);
++        self.learned = self.learned.max(self.floor);
++    }
++
++    fn clamp(&self, v: f64) -> f64 {
++        v.min(1.0).max(self.floor)
++    }
++
++    fn on_tick(&mut self, limit: f64, per_tick: f64, jitter_ms: f64) {
++        let bunched = (jitter_ms.max(0.0) / 50.0).min(self.max_bunched);
++        let reserve = bunched * per_tick.max(0.0);
++        self.ceiling = self.clamp((limit - reserve) / limit);
++        self.calm += 1;
++        if self.calm >= self.calm_window {
++            self.calm = 0;
++            self.learned = (self.learned + self.increase).min(1.0);
++        }
++    }
++
++    /// A correction while barely moving says nothing about our speed.
++    fn on_setback(&mut self, distance: f64, per_tick: f64, limit: f64) {
++        if per_tick < self.learn_min {
++            return;
++        }
++        let cut = if distance > limit { self.decrease * 0.67 } else { self.decrease };
++        self.learned = (self.learned * cut).max(self.floor);
++        self.calm = 0;
++    }
++
++    /// The fraction of the allowance to use now.
++    fn margin(&self) -> f64 {
++        let cap = f64::from(MARGIN.get()) / 100.0;
++        if AUTO.on() { self.clamp(cap).min(self.ceiling * self.learned).max(self.floor) } else { cap }
++    }
++}
++
++/// The flight, touched by the tick hooks only.
++struct Flight {
++    /// The position flown; None before the first tick.
++    fly: Option<[f64; 3]>,
++    /// Where the server thinks we are.
++    server: [f64; 3],
++    /// A mirror of the server's floating counter.
++    float_ticks: u32,
++    floating: bool,
++    /// Positions Blink holds back, oldest first.
++    backlog: VecDeque<[f64; 3]>,
++    holding: bool,
++    hold_ticks: u32,
++    ramp: f64,
++    /// Blocks a second of the last step.
++    speed: f64,
++    sent: u32,
++    setbacks: u32,
++    tuner: Tuner,
++    ticks: u32,
++    ping: u32,
++    jitter: f64,
++    /// This module switched noclip on.
++    noclip: bool,
++}
++
++impl Flight {
++    const fn new() -> Self {
++        Self {
++            fly: None,
++            server: [0.0; 3],
++            float_ticks: 0,
++            floating: false,
++            backlog: VecDeque::new(),
++            holding: false,
++            hold_ticks: 0,
++            ramp: 0.0,
++            speed: 0.0,
++            sent: 0,
++            setbacks: 0,
++            tuner: Tuner::new(),
++            ticks: 0,
++            ping: 0,
++            jitter: 0.0,
++            noclip: false,
++        }
++    }
++}
++
++static FLIGHT: Mutex<Flight> = Mutex::new(Flight::new());
++
++/// Switches PacketFly off at its next tick; false when it isn't running.
++pub fn pause() -> bool {
++    let live = DEF.live();
++    if live {
++        PAUSE.store(true, Ordering::Relaxed);
++    }
++    live
++}
++
++// ---- Geometry ----
++
++fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
++    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
++    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
++}
++
++fn lerp(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
++    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
++}
++
++/// The player's box with its feet at `at`.
++fn box_at(host: &mut dyn ClientHost, me: &Me, at: [f64; 3]) -> Option<Aabb> {
++    let b = me.entity.bounding_box(host)?;
++    Some(shift(b, [at[0] - me.pos[0], at[1] - me.pos[1], at[2] - me.pos[2]]))
++}
++
++/// The last clear point from `from` towards `to` (`to` itself with collision off).
++fn sweep(host: &mut dyn ClientHost, me: &Me, from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
++    let len = dist(from, to);
++    if !COLLIDE.on() || len < 1.0e-7 {
++        return to;
++    }
++    let Some(here) = me.entity.bounding_box(host) else {
++        return to;
++    };
++    let steps = (len / SWEEP_STEP).ceil().min(1024.0) as u32;
++    let mut last = from;
++    for i in 1..=steps {
++        let at = lerp(from, to, f64::from(i) / f64::from(steps));
++        let b = shift(here, [at[0] - me.pos[0], at[1] - me.pos[1], at[2] - me.pos[2]]);
++        if collides(host, b) {
++            return last;
++        }
++        last = at;
++    }
++    to
++}
++
++/// Whether the server's floating clock runs at `at` (assuming it forbids flight).
++fn float_clock_runs(host: &mut dyn ClientHost, me: &Me, at: [f64; 3]) -> bool {
++    if host.local_player().and_then(|p| p.may_fly(host)) == Some(true) {
++        return false;
++    }
++    if effect_amplifier(host, me.entity, "minecraft:levitation").is_some() {
++        return false;
++    }
++    let Some(mut b) = box_at(host, me, at) else {
++        return false;
++    };
++    for i in 0..3 {
++        b[0][i] -= COLLISION_SLACK;
++        b[1][i] += COLLISION_SLACK;
++    }
++    b[0][1] -= GROUND_PROBE;
++    !collides(host, b)
++}
++
++fn must_clear_float(host: &mut dyn ClientHost, me: &Me, f: &Flight, at: [f64; 3]) -> bool {
++    f.float_ticks >= (KICK_EVERY.get() as u32).min(FLOAT_TICKS - 5) && float_clock_runs(host, me, at)
++}
++
++fn budget(gliding: bool, margin: f64) -> f64 {
++    let limit = if gliding { ELYTRA_LIMIT } else { MOVE_LIMIT };
++    (limit * margin.clamp(0.05, 1.0)).max(0.05)
++}
++
++// ---- Sending ----
++
++/// Opens a new position window on the server: needed before a second position in one tick.
++fn tick_end() {
++    net::send("client_tick_end", Vec::new());
++}
++
++fn send(host: &mut dyn ClientHost, me: &Me, f: &mut Flight, at: [f64; 3], on_ground: bool) {
++    let [yaw, pitch] = net::spoofed().unwrap_or([me.yaw, me.pitch]);
++    let flags = net::move_flags(on_ground, false);
++    net::send("move_player_pos_rot", net::move_pos_rot(at, yaw, pitch, flags));
++    let dy = at[1] - f.server[1];
++    f.server = at;
++    f.sent += 1;
++    f.floating = !on_ground && dy >= -SINK_PER_TICK && float_clock_runs(host, me, at);
++}
++
++/// The ground flag a position carries: claimed to clear fall damage or the floating clock.
++fn ground_flag(host: &mut dyn ClientHost, me: &Me, f: &Flight, to: [f64; 3], from: [f64; 3]) -> bool {
++    if NO_FALL.on() && to[1] < from[1] {
++        return true;
++    }
++    if ANTI_KICK.index() == 1 && must_clear_float(host, me, f, to) {
++        return true;
++    }
++    me.on_ground
++}
++
++fn turbo_packets() -> u32 {
++    if MODE.index() == TURBO { (PACKETS.get() as u32).max(1) } else { 1 }
++}
++
++/// Reports this tick's position, as one packet or several.
++fn emit(host: &mut dyn ClientHost, me: &Me, f: &mut Flight, target: [f64; 3], budget: f64) {
++    let from = f.server;
++    let steps = ((dist(from, target) / budget).ceil() as u32).min(turbo_packets()).max(1);
++    let mut previous = from;
++    for i in 1..=steps {
++        let at = if i == steps { target } else { lerp(from, target, f64::from(i) / f64::from(steps)) };
++        if i > 1 {
++            tick_end();
++        }
++        let ground = ground_flag(host, me, f, at, previous);
++        send(host, me, f, at, ground);
++        previous = at;
++    }
++}
++
++/// Walks the server's position along the held-back path, one budgeted step per packet.
++fn catch_up(host: &mut dyn ClientHost, me: &Me, f: &mut Flight, fly: [f64; 3], budget: f64) {
++    for i in 0..turbo_packets() {
++        let base = f.server;
++        let waypoint = f.backlog.pop_front();
++        let held = waypoint.is_some();
++        let goal = waypoint.unwrap_or(fly);
++        let d = dist(base, goal);
++        if d < DEAD_ZONE {
++            if !held {
++                break;
++            }
++            continue;
++        }
++        let mut next = goal;
++        if d > budget {
++            next = lerp(base, goal, budget / d);
++            if f.backlog.len() < MAX_BACKLOG {
++                f.backlog.push_front(goal);
++            }
++        }
++        if i > 0 {
++            tick_end();
++        }
++        let ground = ground_flag(host, me, f, next, base);
++        send(host, me, f, next, ground);
++    }
++    if MODE.index() == BLINK && f.backlog.is_empty() && dist(f.server, fly) < 1.0 {
++        f.holding = true;
++    }
++}
++
++/// Blink: send nothing, remember the path, stop before any limit.
++fn hold(f: &mut Flight, fly: [f64; 3]) {
++    if f.backlog.len() < MAX_BACKLOG {
++        f.backlog.push_back(fly);
++    }
++    f.hold_ticks += 1;
++    if dist(f.server, fly) >= f64::from(MAX_DRIFT.get())
++        || f.hold_ticks >= BLINK_TICKS.get() as u32
++        || f.float_ticks >= FLOAT_TICKS - KICK_SAFETY
++    {
++        f.holding = false;
++        f.hold_ticks = 0;
++    }
++}
++
++/// Walks the server to `target` in one burst, a tick window per step (leaving Blink).
++fn burst_to(host: &mut dyn ClientHost, me: &Me, f: &mut Flight, target: [f64; 3], budget: f64) {
++    for i in 0..MAX_BURST {
++        let from = f.server;
++        let d = dist(from, target);
++        if d < 1.0e-4 {
++            return;
++        }
++        let next = if d <= budget { target } else { lerp(from, target, budget / d) };
++        let reached = sweep(host, me, from, next);
++        if dist(reached, from) < 1.0e-7 {
++            return;
++        }
++        if i > 0 {
++            tick_end();
++        }
++        send(host, me, f, reached, me.on_ground);
++    }
++}
++
++// ---- The controller ----
++
++/// Where the flight is at the end of this tick.
++fn integrate(host: &mut dyn ClientHost, me: &Me, f: &mut Flight, fly: [f64; 3], budget: f64) -> [f64; 3] {
++    let input = keys();
++    let mode = MODE.index();
++    let governor = rubberband::speed_factor();
++    let speed = f64::from(SPEED.get()) / 20.0;
++    let vertical = f64::from(VERTICAL.get()) / 20.0;
++    let (mut horizontal, mut climb) = if mode == TURBO {
++        (budget * governor, budget * governor)
++    } else if mode == STEALTH {
++        (
++            (speed.min(STEALTH_HORIZONTAL) * governor).min(budget),
++            (vertical.min(STEALTH_VERTICAL) * governor).min(budget),
++        )
++    } else {
++        ((speed * governor).min(budget), (vertical * governor).min(budget))
++    };
++    if mode == ELEVATOR {
++        horizontal = 0.0;
++    }
++    let moving = input.moving() || input.jump() || input.sneak();
++    f.ramp = match (mode == STEALTH, moving) {
++        (true, true) => (f.ramp + 1.0 / (2.0 * RAMP_TICKS)).min(1.0),
++        (true, false) => (f.ramp - 1.0 / RAMP_TICKS).max(0.0),
++        (false, true) => (f.ramp + 1.0 / RAMP_TICKS).min(1.0),
++        (false, false) => 0.0,
++    };
++    horizontal *= f.ramp;
++    climb *= f.ramp;
++
++    let [x, z] = input.direction(me.yaw).unwrap_or([0.0, 0.0]);
++    let up = f64::from(i8::from(input.jump()) - i8::from(input.sneak()));
++    let mut step = [x * horizontal, up * climb, z * horizontal];
++    if ANTI_KICK.index() == 0 && step[1] >= 0.0 && must_clear_float(host, me, f, fly) {
++        step[1] = -(SINK_PER_TICK + 0.01);
++    }
++    let n = f64::from(turbo_packets());
++    let mut wanted = [fly[0] + step[0] * n, fly[1] + step[1] * n, fly[2] + step[2] * n];
++    if VOID_GUARD.on()
++        && let Some(level) = host.client_session().client_level()
++        && let Some((min_y, _)) = level.height(host)
++    {
++        wanted[1] = wanted[1].max(f64::from(min_y) + 1.0);
++    }
++    sweep(host, me, fly, wanted)
++}
++
++/// Puts the player on the flight position and takes its momentum away.
++fn place(host: &mut dyn ClientHost, me: &Me, at: [f64; 3]) {
++    let d = [at[0] - me.pos[0], at[1] - me.pos[1], at[2] - me.pos[2]];
++    if d.iter().all(|v| v.abs() <= 64.0) {
++        let _ = host.move_local_player_by(d);
++    } else {
++        let _ = host.set_local_player_position(at);
++    }
++    host.set_local_player_velocity([0.0; 3]);
++    if NO_FALL.on() {
++        host.reset_local_fall_distance();
++    }
++}
++
++/// Samples the latency twice a second and keeps a smoothed jitter figure.
++fn sample_connection(host: &mut dyn ClientHost, f: &mut Flight) {
++    f.ticks = f.ticks.wrapping_add(1);
++    if f.ticks % 10 != 1 {
++        return;
++    }
++    let Some(ms) = host.client_session().client_latency() else {
++        return;
++    };
++    if f.ping > 0 {
++        f.jitter = f.jitter * 0.7 + f64::from(ms.abs_diff(f.ping)) * 0.3;
++    }
++    f.ping = ms;
++}
++
++/// The server moved us: measure the next packets from where it has us.
++fn corrected(f: &mut Flight, target: [f64; 3]) {
++    let moved = dist(target, f.server);
++    f.server = target;
++    f.float_ticks = 0;
++    f.floating = false;
++    f.backlog.clear();
++    // A far teleport: fly on from there.
++    if f.fly.is_some_and(|fly| dist(fly, target) > 64.0) {
++        f.fly = Some(target);
++    }
++    if moved > 0.5 {
++        f.setbacks += 1;
++        let per_tick = f.speed / 20.0;
++        f.tuner.on_setback(moved, per_tick, MOVE_LIMIT);
++    }
++}
++
++fn drive(host: &mut dyn ClientHost, me: &Me, f: &mut Flight, correction: Option<[f64; 3]>) {
++    let fly = match f.fly {
++        Some(p) => p,
++        None => {
++            f.fly = Some(me.pos);
++            f.server = me.pos;
++            f.float_ticks = 0;
++            f.floating = false;
++            f.backlog.clear();
++            me.pos
++        }
++    };
++    f.sent = 0;
++    sample_connection(host, f);
++    if let Some(target) = correction {
++        corrected(f, target);
++    }
++    // Where this tick's flight starts (a far teleport moved it).
++    let fly = f.fly.unwrap_or(fly);
++    f.tuner.configure();
++    let per_tick = f.speed / 20.0;
++    f.tuner.on_tick(MOVE_LIMIT, per_tick, f.jitter);
++    // The server counts a floating tick whether or not a packet arrived.
++    f.float_ticks = if f.floating { f.float_ticks + 1 } else { 0 };
++
++    let budget = budget(host.local_is_fall_flying(), f.tuner.margin());
++    let blink = MODE.index() == BLINK;
++    if !blink {
++        f.holding = false;
++    } else if !f.holding && f.backlog.is_empty() && dist(f.server, fly) < 1.0 {
++        f.holding = true;
++        f.hold_ticks = 0;
++    }
++    let next = integrate(host, me, f, fly, budget);
++    f.speed = dist(fly, next) * 20.0;
++    if blink && f.holding {
++        hold(f, next);
++    } else if !f.backlog.is_empty() || dist(f.server, fly) > budget {
++        catch_up(host, me, f, next, budget);
++    } else {
++        emit(host, me, f, next, budget);
++    }
++    f.fly = Some(next);
++    place(host, me, next);
++}
++
++fn set_noclip(f: &mut Flight, on: bool) {
++    if on || f.noclip {
++        ultimate_hooks::movement::set_noclip(on);
++        f.noclip = on;
++    }
++}
++
++/// The player as it is, paused or not.
++fn body(host: &mut dyn ClientHost) -> Option<Me> {
++    let entity = host.local_player()?.entity();
++    let [yaw, pitch] = host.local_rotation()?;
++    let pos = entity.position(host)?;
++    let vel = entity.velocity(host)?;
++    Some(Me { entity, pos, vel, yaw, pitch, on_ground: host.local_is_on_ground() })
++}
++
++/// Riding, sleeping or dead: the game reports the player itself.
++fn held_still(host: &mut dyn ClientHost, me: &Me) -> bool {
++    if riding(host, me.entity) {
++        return true;
++    }
++    if host.client_living_snapshot(me.entity).and_then(|l| l.health).is_some_and(|h| h <= 0.0) {
++        return true;
++    }
++    let Some(living) = host.living(me.entity) else {
++        return false;
++    };
++    living.is_sleeping(host) == Some(true)
++}
++
++fn take_flight() -> Flight {
++    std::mem::replace(&mut *lock(&FLIGHT), Flight::new())
++}
++
++pub struct PacketFly;
++pub static PACKET_FLY_MODULE: PacketFly = PacketFly;
++
++impl Module for PacketFly {
++    fn def(&self) -> &'static Def {
++        &DEF
++    }
++
++    fn enable(&self, host: &mut dyn ClientHost) {
++        let mut f = Flight::new();
++        f.holding = MODE.index() == BLINK;
++        *lock(&FLIGHT) = f;
++        PAUSE.store(false, Ordering::Relaxed);
++        let me = body(host);
++        {
++            let mut link = lock(&LINK);
++            link.correction = None;
++            link.reset = false;
++            if let Some(me) = &me {
++                link.pos = me.pos;
++            }
++        }
++        let owning = match me {
++            Some(me) => !held_still(host, &me),
++            None => false,
++        };
++        OWNING.store(owning, Ordering::Relaxed);
++    }
++
++    /// Hands position reporting back to the game, after telling the server where we are.
++    fn disable(&self, host: &mut dyn ClientHost) {
++        OWNING.store(false, Ordering::Relaxed);
++        let mut f = take_flight();
++        set_noclip(&mut f, false);
++        let stale = lock(&LINK).reset;
++        if stale || f.fly.is_none() {
++            return;
++        }
++        let Some(me) = body(host) else { return };
++        let budget = budget(host.local_is_fall_flying(), f.tuner.margin());
++        // The last tick's report used this window.
++        tick_end();
++        if !f.backlog.is_empty() || dist(f.server, me.pos) > 0.5 {
++            burst_to(host, &me, &mut f, me.pos, budget);
++            tick_end();
++        }
++        send(host, &me, &mut f, me.pos, me.on_ground);
++        // The game's own report comes next.
++        tick_end();
++    }
++
++    fn wants_movement_input(&self) -> bool {
++        true
++    }
++
++    fn movement_input(&self, _host: &dyn ClientHost, event: &mut MovementInputEvent) {
++        record(event);
++    }
++
++    fn wants_packets(&self) -> (bool, bool) {
++        (true, true)
++    }
++
++    fn packet_out(&self, name: &str, _body: &[u8]) -> Verdict {
++        if OWNING.load(Ordering::Relaxed) && name.starts_with("move_player_") {
++            Verdict::Drop
++        } else {
++            Verdict::Pass
++        }
++    }
++
++    fn packet_in(&self, name: &str, body: &[u8]) -> Verdict {
++        match name {
++            "player_position" => {
++                if let Some(t) = net::read_teleport(body)
++                    && let Ok(mut link) = LINK.try_lock()
++                {
++                    let target = rubberband::resolve(t.pos, t.relatives, link.pos);
++                    link.correction = Some(target);
++                }
++            }
++            "login" | "respawn" => {
++                OWNING.store(false, Ordering::Relaxed);
++                if let Ok(mut link) = LINK.try_lock() {
++                    link.reset = true;
++                    link.correction = None;
++                }
++            }
++            _ => {}
++        }
++        Verdict::Pass
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        if PAUSE.swap(false, Ordering::Relaxed) {
++            DEF.set_enabled(false);
++            let toast = ModToast::new(Text::literal("PacketFly paused"))
++                .description(Text::literal("The server keeps pinning you in place."))
++                .display_time(5_000)
++                .token("ultimate_client.packet_fly");
++            let _ = host.add_toast(toast);
++            return;
++        }
++        if host.is_paused() {
++            return;
++        }
++        let me = match me(host) {
++            Some(me) if !held_still(host, &me) => me,
++            _ => {
++                OWNING.store(false, Ordering::Relaxed);
++                let mut f = take_flight();
++                set_noclip(&mut f, false);
++                f.fly = None;
++                f.backlog.clear();
++                *lock(&FLIGHT) = f;
++                return;
++            }
++        };
++        let (correction, reset) = {
++            let mut link = lock(&LINK);
++            (link.correction.take(), std::mem::take(&mut link.reset))
++        };
++        let mut f = take_flight();
++        if reset {
++            f.fly = None;
++        }
++        set_noclip(&mut f, !COLLIDE.on());
++        OWNING.store(true, Ordering::Relaxed);
++        drive(host, &me, &mut f, correction);
++        if let Some(fly) = f.fly {
++            lock(&LINK).pos = fly;
++        }
++        if DEBUG.on() && f.ticks % 20 == 0 {
++            let margin = f.tuner.margin();
++            let line = format!(
++                "PacketFly {}  {:.0} b/s  budget {:.1} b ({:.0}%)  ping {}/{:.0} ms  packets {}  float {}/{}  drift {:.1}  held {}  setbacks {}",
++                MODE.choice_name(),
++                f.speed,
++                budget(host.local_is_fall_flying(), margin),
++                margin * 100.0,
++                f.ping,
++                f.jitter,
++                f.sent,
++                f.float_ticks,
++                FLOAT_TICKS,
++                f.fly.map_or(0.0, |p| dist(f.server, p)),
++                f.backlog.len(),
++                f.setbacks,
++            );
++            let _ = host.chat_line(Text::literal(line));
++        }
++        *lock(&FLIGHT) = f;
++    }
++}
+diff --git a/extras/mods/ultimate/src/modules/movement/phase.rs b/extras/mods/ultimate/src/modules/movement/phase.rs
+new file mode 100644
+index 0000000..1f414da
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/movement/phase.rs
+@@ -0,0 +1,185 @@
++// Ported from Aoba Hacked Client (GPL-3.0-or-later), https://github.com/coltonk9043/Aoba-Client
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! Noclip (no collision, the movement keys drive the player) and NoWeb (no slowdown in cobwebs
++//! and bushes). Both set an engine switch.
++use super::common::*;
++use crate::module::*;
++use crate::net;
++use mod_api::ClientHost;
++
++// ---- Noclip ----
++
++static SPEED: Setting = Setting::num("speed", "Speed (blocks/s)", 40.0, 2.0, 300.0, 1.0);
++static SPRINT: Setting = Setting::num("sprint", "Sprint key multiplier", 1.5, 0.1, 15.0, 0.1);
++static VERTICAL: Setting = Setting::num("vertical", "Up/down speed multiplier", 1.0, 0.0, 5.0, 0.1);
++static GROUND: Setting = Setting::bool("onground", "On-ground packet", true);
++static DISTANCE: Setting = Setting::num("packetdistance", "Packet distance threshold", 10.0, 1.0, 100.0, 1.0);
++static OFFSET: Setting = Setting::num("packetoffset", "Packet count offset", 1.0, 1.0, 10.0, 1.0);
++static YAW_OFFSET: Setting = Setting::num("yawoffset", "Yaw offset (right direction)", 90.0, 0.0, 360.0, 1.0);
++static MAX_PACKETS: Setting = Setting::num("maxpackets", "Max packets per update", 5.0, 1.0, 40.0, 1.0);
++static NOCLIP_DEF: Def = Def::new(
++    "noclip",
++    "Noclip",
++    "Move through blocks (other servers may pull you back).",
++    Cat::Movement,
++    &[&SPEED, &SPRINT, &VERTICAL, &GROUND, &DISTANCE, &OFFSET, &YAW_OFFSET, &MAX_PACKETS],
++);
++static NOCLIP_REPORT: GroundReport = GroundReport::unsaid();
++
++/// The sign of a component of the keys' direction.
++fn axis(v: f64) -> f64 {
++    if v > 0.1 {
++        1.0
++    } else if v < -0.1 {
++        -1.0
++    } else {
++        0.0
++    }
++}
++
++/// The status packets ahead of a long move (none at the default speed).
++fn extra_packets(distance: f64) {
++    let count = (distance / f64::from(DISTANCE.get())).ceil() as i32 - OFFSET.get() as i32;
++    for _ in 0..count.min(MAX_PACKETS.get() as i32) {
++        let flags = net::move_flags(GROUND.on(), false);
++        let (name, body) = net::write_move(None, None, flags);
++        net::send(name, body);
++    }
++}
++
++pub struct Noclip;
++pub static NOCLIP_MODULE: Noclip = Noclip;
++
++impl Module for Noclip {
++    fn def(&self) -> &'static Def {
++        &NOCLIP_DEF
++    }
++
++    fn enable(&self, _host: &mut dyn ClientHost) {
++        ultimate_hooks::movement::set_noclip(true);
++    }
++
++    fn disable(&self, host: &mut dyn ClientHost) {
++        ultimate_hooks::movement::set_noclip(false);
++        host.set_local_player_velocity([0.0; 3]);
++    }
++
++    fn wants_movement_input(&self) -> bool {
++        true
++    }
++
++    fn movement_input(&self, _host: &dyn ClientHost, event: &mut MovementInputEvent) {
++        record(event);
++    }
++
++    /// Drives this tick's move, before the game makes it.
++    fn client_tick_pre(&self, host: &mut dyn ClientHost) {
++        let Some(me) = me(host) else { return };
++        // Riding, the vehicle moves you: the switch is off until you get out.
++        if riding(host, me.entity) {
++            ultimate_hooks::movement::set_noclip(false);
++            return;
++        }
++        ultimate_hooks::movement::set_noclip(true);
++        host.set_local_player_on_ground(false);
++        host.reset_local_fall_distance();
++
++        let input = keys();
++        // At yaw 0 the direction is (left, forward).
++        let [side, forward] = match input.direction(0.0) {
++            Some(d) => [axis(d[0]), axis(d[1])],
++            None => [0.0, 0.0],
++        };
++        let up = if input.jump() { 1.0 } else { 0.0 } - if input.sneak() { 1.0 } else { 0.0 };
++        let sprinting = matches!(host.mapping_physical_down("key.sprint"), Ok(Some(true)));
++        let boost = if sprinting { f64::from(SPRINT.get()) } else { 1.0 };
++        let speed = f64::from(SPEED.get()) / 20.0 * boost;
++        let yaw = f64::from(me.yaw).to_radians();
++        let right = f64::from(me.yaw + YAW_OFFSET.get()).to_radians();
++        let x = -yaw.sin() * forward + right.sin() * side;
++        let z = yaw.cos() * forward - right.cos() * side;
++        let len = (x * x + z * z).sqrt();
++        let k = if len > 1e-6 { speed / len } else { 0.0 };
++        let velocity = [x * k, up * speed * f64::from(VERTICAL.get()), z * k];
++        host.set_local_player_velocity(velocity);
++        let [vx, vy, vz] = velocity;
++        extra_packets((vx * vx + vy * vy + vz * vz).sqrt());
++    }
++
++    fn local_player_moved(&self, host: &mut dyn ClientHost, _event: &mut LocalPlayerMovedEvent) {
++        if GROUND.on() {
++            NOCLIP_REPORT.say(host, true);
++        }
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        NOCLIP_REPORT.restore(host);
++    }
++}
++
++// ---- NoWeb ----
++
++static COBWEB: Setting = Setting::bool("cobweb", "Cobwebs", true);
++static BERRIES: Setting = Setting::bool("berries", "Sweet berry bushes", true);
++static POWDER: Setting = Setting::bool("powder", "Powder snow", false);
++static NO_WEB_DEF: Def = Def::new(
++    "no_web",
++    "NoWeb",
++    "No slowdown in cobwebs and bushes.",
++    Cat::Movement,
++    &[&COBWEB, &BERRIES, &POWDER],
++);
++
++/// The engine's switch covers all three, so it goes off while you touch one you left on.
++fn in_a_kept_block(host: &mut dyn ClientHost) -> bool {
++    if COBWEB.on() && BERRIES.on() && POWDER.on() {
++        return false;
++    }
++    let Some(player) = host.local_player() else {
++        return false;
++    };
++    let Some(b) = player.entity().bounding_box(host) else {
++        return false;
++    };
++    let (lo, hi) = (cell(b[0]), cell(b[1]));
++    if hi[0] - lo[0] > 2 || hi[1] - lo[1] > 3 || hi[2] - lo[2] > 2 {
++        return false;
++    }
++    for x in lo[0]..=hi[0] {
++        for y in lo[1]..=hi[1] {
++            for z in lo[2]..=hi[2] {
++                let Some(name) = block_name(host, [x, y, z]) else {
++                    continue;
++                };
++                if !COBWEB.on() && name.starts_with("minecraft:cobweb")
++                    || !BERRIES.on() && name.starts_with("minecraft:sweet_berry_bush")
++                    || !POWDER.on() && name.starts_with("minecraft:powder_snow")
++                {
++                    return true;
++                }
++            }
++        }
++    }
++    false
++}
++
++pub struct NoWeb;
++pub static NO_WEB_MODULE: NoWeb = NoWeb;
++
++impl Module for NoWeb {
++    fn def(&self) -> &'static Def {
++        &NO_WEB_DEF
++    }
++
++    fn enable(&self, host: &mut dyn ClientHost) {
++        ultimate_hooks::movement::set_no_web(!in_a_kept_block(host));
++    }
++
++    fn client_tick_pre(&self, host: &mut dyn ClientHost) {
++        ultimate_hooks::movement::set_no_web(!in_a_kept_block(host));
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        ultimate_hooks::movement::set_no_web(false);
++    }
++}
+diff --git a/extras/mods/ultimate/src/modules/movement/rubberband.rs b/extras/mods/ultimate/src/modules/movement/rubberband.rs
+new file mode 100644
+index 0000000..dc945fd
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/movement/rubberband.rs
+@@ -0,0 +1,722 @@
++//! AntiRubberband: decides for each server position correction whether the client snaps to it.
++//! An ignored one never reaches the game and is acknowledged with the server's own target.
++//! Teleports always apply, and so does anything that would leave a desync. It also records
++//! setbacks, blames the movement module most likely behind them and can show that on the HUD.
++use super::common::*;
++use super::packet_fly;
++use crate::hud::module_box;
++use crate::module::*;
++use crate::net;
++use mod_api::{
++    ClientHost, Corner, Corners, CrosshairTarget, DrawContext, Flow, InteractionKey, ModToast, Text,
++};
++use std::collections::VecDeque;
++use std::fmt::Write as _;
++use std::sync::atomic::{AtomicI32, Ordering};
++use std::sync::{Mutex, OnceLock};
++use std::time::Instant;
++
++static IGNORE_ALL: Setting = Setting::bool("ignoreall", "Ignore all setbacks (teleports apply)", true);
++static TOAST: Setting = Setting::bool("toast", "Toast on every setback", false);
++static HUD: Setting = Setting::bool("hud", "Setback HUD", false);
++static RESYNC_GAP: Setting = Setting::num("resyncgap", "Resync when the server is this far (blocks)", 8.0, 2.0, 64.0, 1.0);
++static STUCK_GAP: Setting = Setting::num("stuckgap", "Also resync if stuck over (blocks)", 2.0, 0.5, 16.0, 0.5);
++static STUCK_TIME: Setting = Setting::num("stuckseconds", "...for this long (seconds)", 2.0, 0.5, 10.0, 0.5);
++static RESYNC_BREAK: Setting = Setting::bool("resyncbreak", "Resync before breaking while desynced", true);
++static MAX_DISTANCE: Setting = Setting::num("maxdist", "Ignore corrections up to (blocks)", 8.0, 1.0, 64.0, 1.0);
++static MAX_DRIFT: Setting = Setting::num("maxdrift", "Resync when this far from server (blocks)", 6.0, 1.0, 32.0, 0.5);
++static AUTO_TUNE: Setting = Setting::bool("autotune", "Auto-tune PacketFly speed after setbacks", true);
++static PAUSE_FLY: Setting = Setting::bool("pausefly", "Turn PacketFly off when pinned", false);
++static TOAST_GAP: Setting = Setting::num("toastgap", "Toast at most every (s)", 5.0, 1.0, 60.0, 1.0);
++static DEF: Def = Def::new(
++    "anti_rubberband",
++    "AntiRubberband",
++    "Ignore the server's small position corrections.",
++    Cat::Movement,
++    &[
++        &IGNORE_ALL, &TOAST, &HUD, &RESYNC_GAP, &STUCK_GAP, &STUCK_TIME, &RESYNC_BREAK,
++        &MAX_DISTANCE, &MAX_DRIFT, &AUTO_TUNE, &PAUSE_FLY, &TOAST_GAP,
++    ],
++);
++
++const SEC: u64 = 1_000_000_000;
++
++/// Monotonic nanoseconds, offset so that 0 reads as "long ago".
++fn now() -> u64 {
++    static START: OnceLock<Instant> = OnceLock::new();
++    3600 * SEC + START.get_or_init(Instant::now).elapsed().as_nanos() as u64
++}
++
++/// A teleport's absolute target: relative axes (bits 1, 2, 4) count from `base`.
++pub fn resolve(pos: [f64; 3], relatives: i32, base: [f64; 3]) -> [f64; 3] {
++    let pick = |i: usize| if relatives & (1 << i) != 0 { base[i] + pos[i] } else { pos[i] };
++    [pick(0), pick(1), pick(2)]
++}
++
++fn dist_sq(a: [f64; 3], b: [f64; 3]) -> f64 {
++    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
++    d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
++}
++
++// ---- The decision ----
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Kind {
++    Nudge,
++    Setback,
++    Hold,
++    Teleport,
++}
++
++#[derive(Clone, Copy)]
++struct Decision {
++    kind: Kind,
++    dist: f64,
++    delta: [f64; 3],
++    ignore: bool,
++    /// Applied because the client was too far off or stuck: worth a notice.
++    resynced: bool,
++}
++
++/// Positions kept, one per tick.
++const HISTORY: usize = 200;
++const SETTLE_TICKS: usize = 20;
++const HOLD_APPLY: u32 = 3;
++const MAX_IGNORE_STREAK: u32 = 60;
++const NUDGE_DIST: f64 = 0.3;
++const NEAR: f64 = 1.5;
++const SAME_SPOT: f64 = 0.5;
++const HOLD_MIN_DIST: f64 = 1.0;
++const RECENT: u64 = 5 * SEC;
++const STREAK_GAP: u64 = SEC;
++const GOV_MIN: f64 = 0.25;
++const GOV_BETA: f64 = 0.7;
++const GOV_STEP: f64 = 0.005;
++const GOV_EPOCH: u64 = SEC / 2;
++const GOV_QUIET: u64 = 3 * SEC / 2;
++/// Blocks a second above which a setback says something about our speed.
++const FAST: f64 = 4.0;
++
++struct Core {
++    history: [[f64; 3]; HISTORY],
++    head: usize,
++    size: usize,
++    /// The previous correction's target and time, and how often it repeated.
++    target: Option<[f64; 3]>,
++    target_at: u64,
++    repeats: u32,
++    streak: u32,
++    last_correction: u64,
++    gap_since: u64,
++    /// The speed governor (cut on setbacks, creeping back).
++    factor: f64,
++    last_setback: u64,
++    last_decrease: u64,
++}
++
++impl Core {
++    const fn new() -> Self {
++        Self {
++            history: [[0.0; 3]; HISTORY],
++            head: 0,
++            size: 0,
++            target: None,
++            target_at: 0,
++            repeats: 0,
++            streak: 0,
++            last_correction: 0,
++            gap_since: 0,
++            factor: 1.0,
++            last_setback: 0,
++            last_decrease: 0,
++        }
++    }
++
++    fn reset(&mut self) {
++        *self = Core::new();
++    }
++
++    fn clear_history(&mut self) {
++        self.head = 0;
++        self.size = 0;
++    }
++
++    /// The position `back` ticks ago (0 is the newest).
++    fn at(&self, back: usize) -> [f64; 3] {
++        self.history[(self.head + 2 * HISTORY - 1 - back) % HISTORY]
++    }
++
++    fn on_tick(&mut self, now: u64, pos: [f64; 3]) {
++        self.history[self.head] = pos;
++        self.head = (self.head + 1) % HISTORY;
++        self.size = (self.size + 1).min(HISTORY);
++        if !AUTO_TUNE.on() {
++            self.factor = 1.0;
++        } else if self.factor < 1.0 && now.saturating_sub(self.last_setback) > GOV_QUIET {
++            self.factor = (self.factor + GOV_STEP).min(1.0);
++        }
++    }
++
++    fn moving_fast(&self) -> bool {
++        self.size >= 4 && dist_sq(self.at(0), self.at(3)).sqrt() / 3.0 * 20.0 > FAST
++    }
++
++    fn near_history(&self, target: [f64; 3], here: [f64; 3]) -> bool {
++        dist_sq(target, here) <= NEAR * NEAR
++            || (0..self.size).any(|i| dist_sq(target, self.at(i)) <= NEAR * NEAR)
++    }
++
++    fn apply(&mut self, kind: Kind, dist: f64, delta: [f64; 3], resynced: bool) -> Decision {
++        if kind == Kind::Teleport {
++            self.clear_history();
++        }
++        Decision { kind, dist, delta, ignore: false, resynced }
++    }
++
++    fn decide(&mut self, now: u64, here: [f64; 3], target: [f64; 3], forced: bool) -> Decision {
++        let d = dist_sq(here, target).sqrt();
++        let delta = [target[0] - here[0], target[1] - here[1], target[2] - here[2]];
++        let recent = self.target.is_some() && now.saturating_sub(self.target_at) < RECENT;
++        let same_sq = match self.target {
++            Some(last) if recent => dist_sq(target, last),
++            _ => f64::MAX,
++        };
++        let max_dist = f64::from(MAX_DISTANCE.get());
++        let kind = if forced {
++            Kind::Teleport
++        } else if d < NUDGE_DIST {
++            Kind::Nudge
++        } else if same_sq < SAME_SPOT * SAME_SPOT {
++            Kind::Hold
++        } else if d > max_dist {
++            Kind::Teleport
++        } else if self.near_history(target, here) || same_sq <= NEAR * NEAR {
++            Kind::Setback
++        } else {
++            Kind::Teleport
++        };
++
++        self.repeats = if kind == Kind::Hold { self.repeats + 1 } else { 1 };
++        let quiet = self.last_correction == 0 || now.saturating_sub(self.last_correction) > STREAK_GAP;
++        if !recent || quiet {
++            self.streak = 0;
++        }
++        if d <= f64::from(STUCK_GAP.get()) {
++            self.gap_since = 0;
++        } else if quiet || self.gap_since == 0 {
++            self.gap_since = now;
++        }
++        self.target = Some(target);
++        self.target_at = now;
++        self.last_correction = now;
++
++        // A desync never lasts: the server rejects breaks and hits from elsewhere.
++        if kind != Kind::Teleport {
++            let stuck_after = (f64::from(STUCK_TIME.get()) * 1e9) as u64;
++            let stuck = self.gap_since != 0 && now.saturating_sub(self.gap_since) > stuck_after;
++            if d > f64::from(RESYNC_GAP.get()) || stuck {
++                self.streak = 0;
++                self.gap_since = 0;
++                self.clear_history();
++                return self.apply(kind, d, delta, true);
++            }
++        }
++        let ignored = Decision { kind, dist: d, delta, ignore: true, resynced: false };
++        if IGNORE_ALL.on() && kind != Kind::Teleport {
++            return ignored;
++        }
++        if kind == Kind::Teleport {
++            return self.apply(kind, d, delta, false);
++        }
++        if kind != Kind::Nudge && self.moving_fast() {
++            self.last_setback = now;
++            if AUTO_TUNE.on() && now.saturating_sub(self.last_decrease) > GOV_EPOCH {
++                self.factor = (self.factor * GOV_BETA).max(GOV_MIN);
++                self.last_decrease = now;
++            }
++        }
++        // Just joined or resynced: apply everything while the server settles us.
++        if self.size < SETTLE_TICKS {
++            return self.apply(kind, d, delta, false);
++        }
++        let limit = f64::from(MAX_DRIFT.get()).min(max_dist);
++        let held = kind == Kind::Hold && self.repeats >= HOLD_APPLY && d > HOLD_MIN_DIST;
++        if d > limit || held || self.streak >= MAX_IGNORE_STREAK {
++            if kind == Kind::Hold {
++                self.repeats = 0;
++            }
++            self.streak = 0;
++            self.clear_history();
++            return self.apply(kind, d, delta, false);
++        }
++        self.streak += 1;
++        ignored
++    }
++}
++
++// ---- The detector ----
++
++/// Modules outside Movement that still change where you are or how you move.
++const EXTRA: &[&str] = &[
++    "criticals", "target_strafe", "velocity", "disabler", "wtap", "auto_crit", "kill_aura",
++    "scaffold", "tower", "auto_walk", "click_tp", "reach",
++];
++const KEEP: u64 = 300 * SEC;
++const MAX_EVENTS: usize = 600;
++
++struct Event {
++    at: u64,
++    dist: f64,
++    delta: [f64; 3],
++    /// The movement modules on at the time, with their weight as a suspect.
++    active: Vec<(&'static str, f64)>,
++}
++
++struct Log {
++    events: VecDeque<Event>,
++    /// When each running module was first seen on (by id).
++    since: Vec<(&'static str, u64)>,
++}
++
++fn movers() -> impl Iterator<Item = &'static Def> {
++    crate::modules::all().iter().map(|m| m.def()).filter(|d| {
++        d.id != "anti_rubberband" && (d.cat == Cat::Movement || EXTRA.contains(&d.id))
++    })
++}
++
++impl Log {
++    const fn new() -> Self {
++        Self { events: VecDeque::new(), since: Vec::new() }
++    }
++
++    fn track(&mut self, now: u64) {
++        for def in movers() {
++            let at = self.since.iter().position(|s| s.0 == def.id);
++            match (def.live(), at) {
++                (true, None) => self.since.push((def.id, now)),
++                (false, Some(i)) => {
++                    self.since.swap_remove(i);
++                }
++                _ => {}
++            }
++        }
++    }
++
++    /// A module just switched on is blamed more than one long on.
++    fn record(&mut self, now: u64, dist: f64, delta: [f64; 3]) {
++        let active: Vec<(&'static str, f64)> = movers()
++            .filter(|d| d.live())
++            .map(|d| {
++                let since = self.since.iter().find(|s| s.0 == d.id);
++                let age = since.map_or(600.0, |s| now.saturating_sub(s.1) as f64 / 1e9);
++                (d.name, 0.5 + 2.5 * (-age / 15.0).exp())
++            })
++            .collect();
++        self.events.push_back(Event { at: now, dist, delta, active });
++        while self.events.len() > MAX_EVENTS
++            || self.events.front().is_some_and(|e| now.saturating_sub(e.at) > KEEP)
++        {
++            self.events.pop_front();
++        }
++    }
++
++    /// The HUD's lines.
++    fn write(&self, now: u64, factor: f64, out: &mut String) {
++        out.clear();
++        let minute = self.events.iter().filter(|e| now.saturating_sub(e.at) <= 60 * SEC).count();
++        let _ = write!(out, "Setbacks (1 min): {minute}");
++        if let Some(e) = self.events.back() {
++            let age = now.saturating_sub(e.at) / SEC;
++            let _ = write!(out, "\nLast: {:.2} b {}, {age} s ago", e.dist, direction(e.delta));
++        }
++        if factor < 0.999 {
++            let _ = write!(out, "\nSpeed: {:.0}%", factor * 100.0);
++        }
++        // (name, setbacks, summed weight) over the last five minutes.
++        let mut top: Vec<(&str, u32, f64)> = Vec::new();
++        for e in self.events.iter().filter(|e| now.saturating_sub(e.at) <= KEEP) {
++            for &(name, weight) in &e.active {
++                match top.iter_mut().find(|t| t.0 == name) {
++                    Some(t) => {
++                        t.1 += 1;
++                        t.2 += weight;
++                    }
++                    None => top.push((name, 1, weight)),
++                }
++            }
++        }
++        top.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.total_cmp(&a.2)));
++        if top.is_empty() {
++            out.push_str("\nNo culprits");
++        }
++        for (i, t) in top.iter().take(3).enumerate() {
++            let _ = write!(out, "\n{}. {} x{}", i + 1, t.0, t.1);
++        }
++    }
++}
++
++/// Which way the server pulled.
++fn direction([x, y, z]: [f64; 3]) -> &'static str {
++    if y.abs() > x.abs().max(z.abs()) {
++        if y > 0.0 { "up" } else { "down" }
++    } else if x.abs() > z.abs() {
++        if x > 0.0 { "east" } else { "west" }
++    } else if z > 0.0 {
++        "south"
++    } else {
++        "north"
++    }
++}
++
++// ---- The module ----
++
++/// The player as the packet hooks see it, from the last tick.
++#[derive(Clone, Copy)]
++struct Body {
++    pos: [f64; 3],
++    yaw: f32,
++    pitch: f32,
++    /// Riding or dead: corrections always apply.
++    forced: bool,
++}
++
++struct State {
++    core: Core,
++    log: Log,
++    me: Option<Body>,
++    /// A login or respawn: the next correction applies.
++    fresh: bool,
++    /// Where the server last put us, ignored or not.
++    server: Option<[f64; 3]>,
++    /// When a correction was last ignored (0: none since the last resync).
++    ignored_at: u64,
++    notice: bool,
++    noticed_at: u64,
++    toast: Option<(String, String)>,
++    toasted_at: u64,
++    hold_window: u64,
++    holds: u32,
++    void_ticks: u32,
++    ticks: u32,
++}
++
++static STATE: Mutex<State> = Mutex::new(State {
++    core: Core::new(),
++    log: Log::new(),
++    me: None,
++    fresh: false,
++    server: None,
++    ignored_at: 0,
++    notice: false,
++    noticed_at: 0,
++    toast: None,
++    toasted_at: 0,
++    hold_window: 0,
++    holds: 0,
++    void_ticks: 0,
++    ticks: 0,
++});
++static HUD_TEXT: Mutex<String> = Mutex::new(String::new());
++/// The local player's network id, from `login` or its own `player_command`.
++static OWN_ID: AtomicI32 = AtomicI32::new(i32::MIN);
++
++/// PacketFly's speed multiplier: below 1 after setbacks, with auto-tune on.
++pub fn speed_factor() -> f64 {
++    if DEF.live() && AUTO_TUNE.on() { lock(&STATE).core.factor } else { 1.0 }
++}
++
++impl State {
++    fn judge(&mut self, me: Body, target: [f64; 3]) -> Decision {
++        let now = now();
++        let forced = std::mem::take(&mut self.fresh) || me.forced;
++        self.server = Some(target);
++        let d = self.core.decide(now, me.pos, target, forced);
++        if d.kind != Kind::Teleport && d.kind != Kind::Nudge {
++            self.log.record(now, d.dist, d.delta);
++            let gap = (f64::from(TOAST_GAP.get()) * 1e9) as u64;
++            if TOAST.on() && now.saturating_sub(self.toasted_at) >= gap {
++                self.toasted_at = now;
++                let title = format!("Rubberband {:.2} blocks {}", d.dist, direction(d.delta));
++                let culprit = self
++                    .log
++                    .events
++                    .back()
++                    .and_then(|e| e.active.iter().max_by(|a, b| a.1.total_cmp(&b.1)))
++                    .map_or_else(|| "No movement module was on".to_owned(), |c| format!("Likely: {}", c.0));
++                self.toast = Some((title, culprit));
++            }
++        }
++        // Pinned: dozens of holds in a few seconds while PacketFly fights the server.
++        if d.kind == Kind::Hold {
++            if now.saturating_sub(self.hold_window) > 3 * SEC {
++                self.hold_window = now;
++                self.holds = 0;
++            }
++            self.holds += 1;
++            if self.holds >= 24 && PAUSE_FLY.on() {
++                self.holds = 0;
++                packet_fly::pause();
++            }
++        }
++        if d.ignore {
++            self.ignored_at = now;
++        } else {
++            if d.resynced {
++                self.notice = true;
++                self.ignored_at = 0;
++            }
++            if let Some(body) = self.me.as_mut() {
++                body.pos = target;
++            }
++        }
++        d
++    }
++}
++
++/// `player_position`: an ignored one is acknowledged here instead of by the game.
++fn teleport(body: &[u8]) -> Verdict {
++    let Some(t) = net::read_teleport(body) else {
++        return Verdict::Pass;
++    };
++    let Ok(mut s) = STATE.try_lock() else {
++        return Verdict::Pass;
++    };
++    let Some(me) = s.me else {
++        return Verdict::Pass;
++    };
++    let target = resolve(t.pos, t.relatives, me.pos);
++    if !s.judge(me, target).ignore {
++        return Verdict::Pass;
++    }
++    let yaw = if t.relatives & 8 != 0 { me.yaw + t.yaw } else { t.yaw };
++    let pitch = if t.relatives & 16 != 0 { me.pitch + t.pitch } else { t.pitch };
++    net::accept_teleport(t.id, target, yaw, pitch.clamp(-90.0, 90.0));
++    Verdict::Drop
++}
++
++/// `teleport_entity` aimed at the local player (it takes no acknowledgement).
++fn entity_teleport(body: &[u8]) -> Verdict {
++    let mut r = net::R::new(body);
++    if r.varint() != Some(OWN_ID.load(Ordering::Relaxed)) {
++        return Verdict::Pass;
++    }
++    let (Some(x), Some(y), Some(z)) = (r.f64(), r.f64(), r.f64()) else {
++        return Verdict::Pass;
++    };
++    // The delta, yaw and pitch come before the relative flags.
++    let (Some(_), Some(_), Some(_), Some(_), Some(_)) = (r.f64(), r.f64(), r.f64(), r.f32(), r.f32())
++    else {
++        return Verdict::Pass;
++    };
++    let Some(relatives) = r.i32() else {
++        return Verdict::Pass;
++    };
++    let Ok(mut s) = STATE.try_lock() else {
++        return Verdict::Pass;
++    };
++    let Some(me) = s.me else {
++        return Verdict::Pass;
++    };
++    let target = resolve([x, y, z], relatives, me.pos);
++    if s.judge(me, target).ignore { Verdict::Drop } else { Verdict::Pass }
++}
++
++fn toast(host: &mut dyn ClientHost, title: String, description: &str) {
++    let toast = ModToast::new(Text::literal(title))
++        .description(Text::literal(description))
++        .display_time(4_000)
++        .token("ultimate_client.rubberband");
++    let _ = host.add_toast(toast);
++}
++
++fn read_body(host: &mut dyn ClientHost, me: &Me) -> Body {
++    let dead = host.client_living_snapshot(me.entity).and_then(|l| l.health).is_some_and(|h| h <= 0.0);
++    let forced = dead || riding(host, me.entity);
++    Body { pos: me.pos, yaw: me.yaw, pitch: me.pitch, forced }
++}
++
++/// Ignoring corrections can drift somewhere the server never sent: no chunk under the player.
++fn over_void(host: &mut dyn ClientHost, pos: [f64; 3]) -> bool {
++    if !IGNORE_ALL.on() {
++        return false;
++    }
++    let session = host.client_session();
++    if session.client_server().is_some_and(|s| s.integrated_local) {
++        return false;
++    }
++    let Some(level) = session.client_level() else {
++        return false;
++    };
++    let Some((min_y, height)) = level.height(host) else {
++        return false;
++    };
++    let mut at = cell(pos);
++    at[1] = at[1].clamp(min_y, min_y + height - 1);
++    level.block_state(host, at).is_none()
++}
++
++pub struct AntiRubberband;
++pub static ANTI_RUBBERBAND_MODULE: AntiRubberband = AntiRubberband;
++
++impl Module for AntiRubberband {
++    fn def(&self) -> &'static Def {
++        &DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        {
++            let mut s = lock(&STATE);
++            s.core.reset();
++            s.log.since.clear();
++            s.me = None;
++            s.server = None;
++            s.ignored_at = 0;
++            s.notice = false;
++            s.toast = None;
++            s.void_ticks = 0;
++        }
++        lock(&HUD_TEXT).clear();
++    }
++
++    fn wants_packets(&self) -> (bool, bool) {
++        (true, true)
++    }
++
++    fn packet_out(&self, name: &str, body: &[u8]) -> Verdict {
++        if name == "player_command"
++            && let Some(id) = net::R::new(body).varint()
++        {
++            OWN_ID.store(id, Ordering::Relaxed);
++        }
++        Verdict::Pass
++    }
++
++    fn packet_in(&self, name: &str, body: &[u8]) -> Verdict {
++        match name {
++            "player_position" => teleport(body),
++            "teleport_entity" => entity_teleport(body),
++            "login" => {
++                if let Some(id) = net::R::new(body).i32() {
++                    OWN_ID.store(id, Ordering::Relaxed);
++                }
++                // Another server: its setbacks are not the last one's.
++                if let Ok(mut s) = STATE.try_lock() {
++                    s.core.reset();
++                    s.log.events.clear();
++                    s.log.since.clear();
++                    s.fresh = true;
++                    s.server = None;
++                    s.ignored_at = 0;
++                }
++                Verdict::Pass
++            }
++            "respawn" => {
++                if let Ok(mut s) = STATE.try_lock() {
++                    s.core.clear_history();
++                    s.fresh = true;
++                    s.server = None;
++                    s.ignored_at = 0;
++                }
++                Verdict::Pass
++            }
++            _ => Verdict::Pass,
++        }
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        if host.is_paused() {
++            return;
++        }
++        let Some(me) = me(host) else {
++            let mut s = lock(&STATE);
++            s.me = None;
++            s.server = None;
++            s.core.clear_history();
++            return;
++        };
++        let body = read_body(host, &me);
++        let lost = over_void(host, me.pos);
++        let (back, shown, notice) = {
++            let mut s = lock(&STATE);
++            let now = now();
++            s.me = Some(body);
++            s.log.track(now);
++            s.core.on_tick(now, me.pos);
++            s.void_ticks = if lost && s.server.is_some() { s.void_ticks + 1 } else { 0 };
++            let back = if s.void_ticks >= 10 {
++                s.void_ticks = 0;
++                s.core.clear_history();
++                s.server
++            } else {
++                None
++            };
++            let notice = std::mem::take(&mut s.notice) && now.saturating_sub(s.noticed_at) >= 3 * SEC;
++            if notice {
++                s.noticed_at = now;
++            }
++            s.ticks = s.ticks.wrapping_add(1);
++            if HUD.on() && s.ticks % 10 == 0 {
++                let factor = if AUTO_TUNE.on() { s.core.factor } else { 1.0 };
++                s.log.write(now, factor, &mut lock(&HUD_TEXT));
++            }
++            (back, s.toast.take(), notice)
++        };
++        // A target too far or not loaded is refused: take the next correction instead.
++        if let Some(target) = back
++            && !host.set_local_player_position(target)
++        {
++            lock(&STATE).fresh = true;
++        }
++        if let Some((title, culprit)) = shown {
++            toast(host, title, &culprit);
++        }
++        if notice {
++            toast(host, "Resynced with server".to_owned(), "AntiRubberband took the server's position.");
++        }
++    }
++
++    /// Breaking a block while the server has us elsewhere: go there first and drop the click.
++    fn interaction_key_mapping_triggered(
++        &self,
++        host: &mut dyn ClientHost,
++        event: &mut InteractionKeyMappingTriggeredEvent,
++    ) -> Flow {
++        if !RESYNC_BREAK.on()
++            || event.key != InteractionKey::Attack
++            || !matches!(host.crosshair_target(), Some(CrosshairTarget::Block { .. }))
++        {
++            return Flow::Continue;
++        }
++        let Some(me) = me(host) else {
++            return Flow::Continue;
++        };
++        let target = {
++            let s = lock(&STATE);
++            let recent = s.ignored_at != 0 && now().saturating_sub(s.ignored_at) <= 3 * SEC / 2;
++            s.server.filter(|t| recent && dist_sq(*t, me.pos) > 1.5 * 1.5)
++        };
++        let Some(target) = target else {
++            return Flow::Continue;
++        };
++        if !host.set_local_player_position(target) {
++            return Flow::Continue;
++        }
++        host.set_local_player_velocity([0.0; 3]);
++        {
++            let mut s = lock(&STATE);
++            s.core.clear_history();
++            s.ignored_at = 0;
++            s.notice = true;
++        }
++        event.swing_hand = false;
++        Flow::Cancel
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {
++        if !HUD.on() {
++            return;
++        }
++        let text = lock(&HUD_TEXT);
++        module_box(host, draw, corners, Corner::BottomLeft, "anti_rubberband", &text);
++    }
++}
 diff --git a/extras/mods/ultimate/src/modules/movement/speed.rs b/extras/mods/ultimate/src/modules/movement/speed.rs
 new file mode 100644
 index 0000000..82e7377
@@ -12844,6 +15788,193 @@ index 0000000..2381408
 +            None => throw(host, &me),
 +        };
 +        *lock(&CLUTCH) = next;
++    }
++}
+diff --git a/extras/mods/ultimate/src/modules/movement/vehicle.rs b/extras/mods/ultimate/src/modules/movement/vehicle.rs
+new file mode 100644
+index 0000000..9cd2a4d
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/movement/vehicle.rs
+@@ -0,0 +1,181 @@
++// Ported from Aoba Hacked Client (GPL-3.0-or-later), https://github.com/coltonk9043/Aoba-Client
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! BoatFly, EntitySpeed and EntityControl. They share one engine switch for the vehicle you
++//! drive: [`apply`] works it out again from whichever of the three are live.
++use super::common::*;
++use super::rubberband;
++use crate::module::*;
++use mod_api::ClientHost;
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
++
++static BOAT_SPEED: Setting = Setting::num("speed", "Horizontal speed (blocks/s)", 12.0, 1.0, 60.0, 1.0);
++static BOAT_VERTICAL: Setting = Setting::num("vertical", "Vertical speed (blocks/s)", 6.0, 1.0, 30.0, 1.0);
++static ANTI_KICK: Setting = Setting::bool("antikick", "Anti-kick (small dip every second)", true);
++static BOAT_DEF: Def = Def::new(
++    "boat_fly",
++    "BoatFly",
++    "Fly the boat you are in: jump up, sneak down.",
++    Cat::Movement,
++    &[&BOAT_SPEED, &BOAT_VERTICAL, &ANTI_KICK],
++);
++
++static SPEED: Setting = Setting::num("speed", "Speed (blocks/s)", 14.0, 2.0, 60.0, 1.0);
++static BOATS: Setting = Setting::bool("boats", "Boats", true);
++static MOUNTS: Setting = Setting::bool("mounts", "Horses, pigs, striders, camels...", true);
++static SPEED_DEF: Def = Def::new(
++    "entity_speed",
++    "EntitySpeed",
++    "Ride boats and mounts faster.",
++    Cat::Movement,
++    &[&SPEED, &BOATS, &MOUNTS],
++);
++
++static CONTROL_DEF: Def = Def::new(
++    "entity_control",
++    "EntityControl",
++    "Steer horses and camels without a saddle.",
++    Cat::Movement,
++    &[],
++);
++
++/// BoatFly lets gravity act this tick.
++static DIP: AtomicBool = AtomicBool::new(false);
++static TICKS: AtomicU32 = AtomicU32::new(0);
++
++#[derive(Clone, Copy, PartialEq)]
++enum Ride {
++    Boat,
++    Horse,
++    Other,
++}
++
++fn ride(host: &dyn ClientHost) -> Option<Ride> {
++    let vehicle = host.local_player()?.entity().vehicle(host)?;
++    let id = vehicle.kind(host)?.id(host);
++    let name = id.strip_prefix("minecraft:").unwrap_or(&id);
++    if name.ends_with("_boat") || name.ends_with("_raft") {
++        return Some(Ride::Boat);
++    }
++    if name.ends_with("minecart") {
++        return None;
++    }
++    let horse = matches!(
++        name,
++        "horse"
++            | "donkey"
++            | "mule"
++            | "skeleton_horse"
++            | "zombie_horse"
++            | "camel"
++            | "camel_husk"
++            | "llama"
++            | "trader_llama"
++    );
++    Some(if horse { Ride::Horse } else { Ride::Other })
++}
++
++/// Sets the vehicle switch for the live modules, the vehicle and the keys as they are now.
++fn apply(host: &dyn ClientHost) {
++    let (mut speed, mut fly, mut control) = (0.0f32, 0.0f32, false);
++    if let Some(ride) = ride(host) {
++        let boat = ride == Ride::Boat;
++        let forward = keys().forward();
++        if boat && BOAT_DEF.live() {
++            if forward {
++                speed = BOAT_SPEED.get() / 20.0;
++            }
++            if !DIP.load(Relaxed) {
++                fly = BOAT_VERTICAL.get() / 20.0;
++            }
++        } else if SPEED_DEF.live() && forward && (if boat { BOATS.on() } else { MOUNTS.on() }) {
++            speed = SPEED.get() / 20.0;
++        }
++        // AntiRubberband slows both after setbacks.
++        speed *= rubberband::speed_factor() as f32;
++        control = ride == Ride::Horse && CONTROL_DEF.live();
++    }
++    ultimate_hooks::movement::set_vehicle(speed, fly, control);
++}
++
++pub struct BoatFly;
++pub static BOAT_FLY_MODULE: BoatFly = BoatFly;
++
++impl Module for BoatFly {
++    fn def(&self) -> &'static Def {
++        &BOAT_DEF
++    }
++
++    fn enable(&self, host: &mut dyn ClientHost) {
++        apply(host);
++    }
++
++    fn disable(&self, host: &mut dyn ClientHost) {
++        DIP.store(false, Relaxed);
++        apply(host);
++    }
++
++    fn wants_movement_input(&self) -> bool {
++        true
++    }
++
++    fn movement_input(&self, _host: &dyn ClientHost, event: &mut MovementInputEvent) {
++        record(event);
++    }
++
++    fn client_tick_pre(&self, host: &mut dyn ClientHost) {
++        // A server kicks a vehicle that hovers for about four seconds.
++        let tick = TICKS.fetch_add(1, Relaxed);
++        DIP.store(ANTI_KICK.on() && tick % 20 == 19, Relaxed);
++        apply(host);
++    }
++}
++
++pub struct EntitySpeed;
++pub static ENTITY_SPEED_MODULE: EntitySpeed = EntitySpeed;
++
++impl Module for EntitySpeed {
++    fn def(&self) -> &'static Def {
++        &SPEED_DEF
++    }
++
++    fn enable(&self, host: &mut dyn ClientHost) {
++        apply(host);
++    }
++
++    fn disable(&self, host: &mut dyn ClientHost) {
++        apply(host);
++    }
++
++    fn wants_movement_input(&self) -> bool {
++        true
++    }
++
++    fn movement_input(&self, _host: &dyn ClientHost, event: &mut MovementInputEvent) {
++        record(event);
++    }
++
++    fn client_tick_pre(&self, host: &mut dyn ClientHost) {
++        apply(host);
++    }
++}
++
++pub struct EntityControl;
++pub static ENTITY_CONTROL_MODULE: EntityControl = EntityControl;
++
++impl Module for EntityControl {
++    fn def(&self) -> &'static Def {
++        &CONTROL_DEF
++    }
++
++    fn enable(&self, host: &mut dyn ClientHost) {
++        apply(host);
++    }
++
++    fn disable(&self, host: &mut dyn ClientHost) {
++        apply(host);
++    }
++
++    fn client_tick_pre(&self, host: &mut dyn ClientHost) {
++        apply(host);
 +    }
 +}
 diff --git a/extras/mods/ultimate/src/modules/render/antiinvis.rs b/extras/mods/ultimate/src/modules/render/antiinvis.rs
@@ -14564,25 +17695,282 @@ index 0000000..5722060
 +        let _ = module_box(host, draw, corners, Corner::TopRight, "hack_list", &text);
 +    }
 +}
+diff --git a/extras/mods/ultimate/src/modules/render/leg_look.rs b/extras/mods/ultimate/src/modules/render/leg_look.rs
+new file mode 100644
+index 0000000..417684b
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/render/leg_look.rs
+@@ -0,0 +1,248 @@
++//! Leg Look: keep moving the mouse down past straight down to look (and shoot) between your legs
++//! at what is behind you.
++//!
++//! The game only knows pitch -90..90, so a pitch past 90 is kept as the same direction the normal
++//! way (yaw + 180, pitch 180 - v), and the camera is posed the other way round, which draws the
++//! view upside down.
++use super::common::lock;
++use crate::hud::module_box;
++use crate::module::*;
++use mod_api::{ClientHost, Corner, Corners, DrawContext, Flow};
++use std::sync::Mutex;
++use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++
++const KEYS: [&str; 8] = [
++    "",
++    "key.keyboard.v",
++    "key.keyboard.g",
++    "key.keyboard.h",
++    "key.keyboard.y",
++    "key.keyboard.u",
++    "key.mouse.4",
++    "key.mouse.5",
++];
++const KEY_NAMES: &[&str] = &["Off", "V", "G", "H", "Y", "U", "Mouse 4", "Mouse 5"];
++
++static PAST_DOWN: Setting = Setting::bool("look_past_down", "Look past straight down with the mouse", true);
++static MAX_BEHIND: Setting = Setting::num("max_behind", "How far behind (degrees)", 45.0, 10.0, 90.0, 1.0);
++static PEEK_ANGLE: Setting = Setting::num("peek_angle", "Peek / look-behind angle (degrees)", 30.0, 10.0, 90.0, 1.0);
++static SENSITIVITY: Setting = Setting::num("flipped_sensitivity", "Mouse speed while flipped (%)", 100.0, 25.0, 200.0, 5.0);
++static SWAP: Setting = Setting::bool("swap_movement", "Swap W/S and A/D while flipped", true);
++static SHOW_HUD: Setting = Setting::bool("show_hud", "\"Looking behind\" label", true);
++static PEEK_KEY: Setting = Setting::choice("peek_key", "Peek key (hold)", 0, KEY_NAMES);
++static BACK_KEY: Setting = Setting::choice("lookback_key", "Look behind key (press)", 0, KEY_NAMES);
++static DEF: Def = Def::new(
++    "leg_look",
++    "Leg Look",
++    "Move the mouse past straight down to look between your legs.",
++    Cat::Render,
++    &[
++        &PAST_DOWN, &MAX_BEHIND, &PEEK_ANGLE, &SENSITIVITY, &SWAP, &SHOW_HUD, &PEEK_KEY, &BACK_KEY,
++    ],
++);
++
++struct State {
++    /// Looking between your legs.
++    flipped: bool,
++    peeking: bool,
++    /// The look-behind key was pressed: stay behind until it is pressed again.
++    look_back: bool,
++    back_down: bool,
++    /// Looked back up out of a peek: wait for the key to be let go before peeking again.
++    peek_blocked: bool,
++    /// The view before a peek.
++    saved: [f32; 2],
++}
++
++impl State {
++    const fn forgotten() -> Self {
++        Self {
++            flipped: false,
++            peeking: false,
++            look_back: false,
++            back_down: false,
++            peek_blocked: false,
++            saved: [0.0; 2],
++        }
++    }
++}
++
++pub struct LegLook {
++    state: Mutex<State>,
++    /// Another camera has the view (Freecam, POV): leave it alone.
++    away: AtomicBool,
++}
++
++pub static LEG_LOOK: LegLook = LegLook {
++    state: Mutex::new(State::forgotten()),
++    away: AtomicBool::new(false),
++};
++
++fn key_held(host: &dyn ClientHost, setting: &Setting) -> bool {
++    let key = KEYS.get(setting.index()).copied().unwrap_or("");
++    !key.is_empty() && host.is_key_down(key)
++}
++
++fn other_camera() -> bool {
++    ["freecam", "pov"]
++        .iter()
++        .any(|id| crate::module::find(id).is_some_and(|m| m.def().live()))
++}
++
++impl LegLook {
++    fn flipped(&self) -> bool {
++        !self.away.load(Relaxed) && lock(&self.state).flipped
++    }
++}
++
++impl Module for LegLook {
++    fn def(&self) -> &'static Def {
++        &DEF
++    }
++
++    fn enable(&self, _host: &mut dyn ClientHost) {
++        *lock(&self.state) = State::forgotten();
++    }
++
++    /// Leaves the flip. Straight down looks the same either way, so this is seamless.
++    fn disable(&self, host: &mut dyn ClientHost) {
++        let old = std::mem::replace(&mut *lock(&self.state), State::forgotten());
++        if old.peeking {
++            let _ = host.set_local_rotation(old.saved[0], old.saved[1]);
++        } else if old.flipped {
++            if let Some([yaw, _]) = host.local_rotation() {
++                let _ = host.set_local_rotation(yaw + 180.0, 90.0);
++            }
++        }
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        let alive = host.local_player().is_some_and(|p| {
++            host.client_living_snapshot(p.entity())
++                .and_then(|s| s.health)
++                .is_none_or(|h| h > 0.0)
++        });
++        let rotation = host.local_rotation();
++        let (true, Some([yaw, pitch])) = (alive, rotation) else {
++            *lock(&self.state) = State::forgotten();
++            return;
++        };
++        let away = other_camera();
++        self.away.store(away, Relaxed);
++        if away {
++            return;
++        }
++        let playing = host.playing();
++        let back = playing && key_held(host, &BACK_KEY);
++        let peek = playing && key_held(host, &PEEK_KEY);
++        let view = {
++            let mut s = lock(&self.state);
++            if back && !s.back_down {
++                s.look_back = !s.look_back;
++                s.peek_blocked = false;
++            }
++            s.back_down = back;
++            let wants_peek = s.look_back || peek;
++            if !wants_peek {
++                s.peek_blocked = false;
++            }
++            if wants_peek && !s.peeking && !s.peek_blocked {
++                s.peeking = true;
++                s.saved = [yaw, pitch];
++                if s.flipped {
++                    None
++                } else {
++                    s.flipped = true;
++                    Some([yaw + 180.0, 90.0 - PEEK_ANGLE.get()])
++                }
++            } else if !wants_peek && s.peeking {
++                s.peeking = false;
++                s.flipped = false;
++                Some(s.saved)
++            } else {
++                None
++            }
++        };
++        if let Some([yaw, pitch]) = view {
++            let _ = host.set_local_rotation(yaw, pitch);
++        }
++    }
++
++    /// Rewrites the mouse's turn so that pitch goes on past straight down.
++    fn player_turn(&self, host: &dyn ClientHost, event: &mut PlayerTurnEvent) -> Flow {
++        if self.away.load(Relaxed) {
++            return Flow::Continue;
++        }
++        let Some([_, real]) = host.local_rotation() else {
++            return Flow::Continue;
++        };
++        let mut s = lock(&self.state);
++        let cross = PAST_DOWN.on();
++        if !s.flipped && !cross {
++            return Flow::Continue;
++        }
++        let sensitivity = if s.flipped { SENSITIVITY.get() / 100.0 } else { 1.0 };
++        let pitch_step = (event.yo * 0.15) as f32 * sensitivity;
++        let yaw_step = (event.xo * 0.15) as f32 * sensitivity;
++        let current = if s.flipped { 180.0 - real } else { real };
++        let limit = MAX_BEHIND
++            .get()
++            .max(if s.peeking { PEEK_ANGLE.get() } else { 0.0 });
++        let mut next = (current + pitch_step).clamp(-90.0, current.max(90.0 + limit));
++        // No going deeper with the mouse switched off.
++        if !cross && !s.peeking && next > current {
++            next = current;
++        }
++        let flipped = next > 90.0;
++        let pitch = if flipped { 180.0 - next } else { next };
++        // Upside down, screen-right is your real left.
++        let mut yaw = if s.flipped { -yaw_step } else { yaw_step };
++        if flipped != s.flipped {
++            yaw += 180.0;
++        }
++        s.flipped = flipped;
++        if !flipped && s.peeking {
++            // Looked back up out of a peek: keep this view.
++            s.peeking = false;
++            s.peek_blocked = true;
++            s.look_back = false;
++        }
++        event.xo = f64::from(yaw) / 0.15;
++        event.yo = f64::from(pitch - real) / 0.15;
++        Flow::Continue
++    }
++
++    /// The same direction with the pitch over the top: the view is upside down.
++    fn camera_pose(&self, host: &dyn ClientHost, event: &mut CameraPoseEvent) {
++        if self.flipped() && host.camera_type().is_first_person() {
++            event.yaw += 180.0;
++            event.pitch = 180.0 - event.pitch;
++        }
++    }
++
++    fn wants_movement_input(&self) -> bool {
++        true
++    }
++
++    /// Your real facing is turned around, so the movement keys are swapped.
++    fn movement_input(&self, _host: &dyn ClientHost, event: &mut MovementInputEvent) {
++        if SWAP.on() && self.flipped() {
++            std::mem::swap(&mut event.forward_key, &mut event.backward_key);
++            std::mem::swap(&mut event.left_key, &mut event.right_key);
++            event.forward = -event.forward;
++            event.strafe = -event.strafe;
++        }
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {
++        if !SHOW_HUD.on() || !self.flipped() {
++            return;
++        }
++        let text = if lock(&self.state).peeking {
++            "Peeking behind"
++        } else {
++            "Looking behind"
++        };
++        module_box(host, draw, corners, Corner::TopLeft, "leg_look", text);
++    }
++}
 diff --git a/extras/mods/ultimate/src/modules/render/mod.rs b/extras/mods/ultimate/src/modules/render/mod.rs
 new file mode 100644
-index 0000000..06f1eb4
+index 0000000..7d41c62
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/render/mod.rs
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,50 @@
 +//! The Render area (Anarchy): what you see through walls, the camera, and what is left undrawn.
 +use crate::module::Module;
 +
 +mod antiinvis;
 +mod blocks;
 +mod camera;
-+mod common;
++pub(crate) mod common;
 +mod esp;
 +mod info;
++mod leg_look;
++mod new_chunks;
 +mod norender;
 +mod pov;
 +mod trails;
 +mod viewmodel;
++mod xray;
 +
 +pub static LIST: &[&dyn Module] = &[
 +    // The camera modules come first: Tracers starts its lines from the view they set.
@@ -14612,7 +18000,148 @@ index 0000000..06f1eb4
 +    &info::DEATH_COORDS,
 +    &info::LIGHT_LEVEL,
 +    &info::HACK_LIST,
++    &new_chunks::NEW_CHUNKS,
++    &xray::XRAY,
++    // After the cameras: it turns over the view they leave.
++    &leg_look::LEG_LOOK,
 +];
+diff --git a/extras/mods/ultimate/src/modules/render/new_chunks.rs b/extras/mods/ultimate/src/modules/render/new_chunks.rs
+new file mode 100644
+index 0000000..95c2933
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/render/new_chunks.rs
+@@ -0,0 +1,131 @@
++//! NewChunks: outlines loaded chunks at your feet, marking those that held falling fluid when
++//! first seen (freshly generated ground tends to; settled ground does not). A guess, not a
++//! guarantee.
++use super::common::{self, lock, me};
++use crate::module::*;
++use mod_api::{ClientHost, LevelRef, WorldLine};
++use std::collections::BTreeMap;
++use std::sync::Mutex;
++
++/// Chunks remembered before the memory is started over.
++const MAX_SEEN: usize = 20_000;
++
++const COLOR_NAMES: &[&str] = &["Red", "Gold", "Yellow", "Green", "Aqua", "Blue", "Pink", "White"];
++const COLORS: [u32; 8] = [
++    0xFFFF_5555,
++    0xFFFF_AA00,
++    0xFFFF_FF55,
++    0xFF55_FF55,
++    0xFF55_FFFF,
++    0xFF55_55FF,
++    0xFFFF_55FF,
++    0xFFFF_FFFF,
++];
++
++static RANGE: Setting = Setting::num("range", "Draw range (chunks)", 8.0, 2.0, 16.0, 1.0);
++static PER_TICK: Setting = Setting::num("pertick", "Chunks scanned per tick", 1.0, 1.0, 4.0, 1.0);
++static NEW_COLOR: Setting = Setting::choice("newcolor", "New chunk colour", 0, COLOR_NAMES);
++static OLD_COLOR: Setting = Setting::choice("oldcolor", "Old chunk colour", 3, COLOR_NAMES);
++static DEF: Def = Def::new(
++    "new_chunks",
++    "NewChunks",
++    "Marks chunks that look newly generated.",
++    Cat::Render,
++    &[&RANGE, &PER_TICK, &NEW_COLOR, &OLD_COLOR],
++);
++
++struct Seen {
++    level: Option<LevelRef>,
++    /// Chunk position to whether it looked new.
++    chunks: BTreeMap<[i32; 2], bool>,
++    lines: Vec<WorldLine>,
++}
++
++pub struct NewChunks {
++    state: Mutex<Seen>,
++}
++pub static NEW_CHUNKS: NewChunks =
++    NewChunks { state: Mutex::new(Seen { level: None, chunks: BTreeMap::new(), lines: Vec::new() }) };
++
++/// A water or lava state that is falling (block levels 8 to 15).
++fn falling(state: &str) -> bool {
++    state
++        .strip_prefix("minecraft:water[level=")
++        .or_else(|| state.strip_prefix("minecraft:lava[level="))
++        .and_then(|rest| rest.strip_suffix(']'))
++        .and_then(|level| level.parse::<u8>().ok())
++        .is_some_and(|level| level >= 8)
++}
++
++/// Looks at up to the budget of chunks not seen yet and rebuilds the outlines.
++fn scan(host: &dyn ClientHost, st: &mut Seen) {
++    st.lines.clear();
++    let Some((me, level)) = me(host) else {
++        st.chunks.clear();
++        return;
++    };
++    let Some(p) = me.position(host) else { return };
++    if st.level != Some(level) || st.chunks.len() > MAX_SEEN {
++        st.level = Some(level);
++        st.chunks.clear();
++    }
++    let (cx, cz) = ((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4);
++    let r = RANGE.get() as i32;
++    let y = p[1] + 0.05;
++    let new_color = COLORS[NEW_COLOR.index() % COLORS.len()];
++    let old_color = COLORS[OLD_COLOR.index() % COLORS.len()];
++    let mut budget = PER_TICK.get() as u32;
++    for x in cx - r..=cx + r {
++        for z in cz - r..=cz + r {
++            let new = match st.chunks.get(&[x, z]) {
++                Some(&new) => new,
++                None => {
++                    if budget == 0 {
++                        continue;
++                    }
++                    // None while the chunk isn't loaded.
++                    let Some(sections) = host.chunk(level, [x, z]).and_then(|c| c.sections(host))
++                    else {
++                        continue;
++                    };
++                    budget -= 1;
++                    let new = sections
++                        .iter()
++                        .any(|s| s.fluid_cells > 0 && s.block_palette.iter().any(|b| falling(b)));
++                    st.chunks.insert([x, z], new);
++                    new
++                }
++            };
++            let color = if new { new_color } else { old_color };
++            let (x0, z0) = (f64::from(x) * 16.0, f64::from(z) * 16.0);
++            let (x1, z1) = (x0 + 16.0, z0 + 16.0);
++            common::line(&mut st.lines, [x0, y, z0], [x1, y, z0], color, 1.5);
++            common::line(&mut st.lines, [x1, y, z0], [x1, y, z1], color, 1.5);
++            common::line(&mut st.lines, [x1, y, z1], [x0, y, z1], color, 1.5);
++            common::line(&mut st.lines, [x0, y, z1], [x0, y, z0], color, 1.5);
++        }
++    }
++}
++
++impl Module for NewChunks {
++    fn def(&self) -> &'static Def {
++        &DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        let mut st = lock(&self.state);
++        st.level = None;
++        st.chunks.clear();
++        st.lines.clear();
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        scan(&*host, &mut lock(&self.state));
++    }
++
++    fn render_level_stage(&self, _host: &dyn ClientHost, event: &mut RenderLevelStageEvent) {
++        if common::world_stage(event) {
++            common::submit(event, &lock(&self.state).lines);
++        }
++    }
++}
 diff --git a/extras/mods/ultimate/src/modules/render/norender.rs b/extras/mods/ultimate/src/modules/render/norender.rs
 new file mode 100644
 index 0000000..0cfc3c1
@@ -15524,6 +19053,325 @@ index 0000000..e8819d1
 +        Flow::Continue
 +    }
 +}
+diff --git a/extras/mods/ultimate/src/modules/render/xray.rs b/extras/mods/ultimate/src/modules/render/xray.rs
+new file mode 100644
+index 0000000..b31bdbd
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/render/xray.rs
+@@ -0,0 +1,188 @@
++// Ported from Aoba Hacked Client (GPL-3.0-or-later), https://github.com/coltonk9043/Aoba-Client
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! X-Ray: the chunk mesher draws only the listed blocks (an engine switch), with fullbright.
++use super::common::lock;
++use crate::module::*;
++use mod_api::{ClientHost, LevelRef};
++use std::sync::Mutex;
++
++/// Aoba's default block list.
++const AOBA_BLOCKS: &str = "emerald_ore,emerald_block,diamond_ore,diamond_block,gold_ore,gold_block,\
++iron_ore,iron_block,coal_ore,coal_block,redstone_block,redstone_ore,lapis_ore,lapis_block,nether_quartz_ore,\
++mossy_cobblestone,stone_bricks,oak_planks,deepslate_emerald_ore,deepslate_diamond_ore,deepslate_gold_ore,\
++deepslate_iron_ore,deepslate_coal_ore,ancient_debris";
++
++const STORAGE: [&str; 22] = [
++    "chest",
++    "trapped_chest",
++    "ender_chest",
++    "barrel",
++    "spawner",
++    "shulker_box",
++    "white_shulker_box",
++    "orange_shulker_box",
++    "magenta_shulker_box",
++    "light_blue_shulker_box",
++    "yellow_shulker_box",
++    "lime_shulker_box",
++    "pink_shulker_box",
++    "gray_shulker_box",
++    "light_gray_shulker_box",
++    "cyan_shulker_box",
++    "purple_shulker_box",
++    "blue_shulker_box",
++    "brown_shulker_box",
++    "green_shulker_box",
++    "red_shulker_box",
++    "black_shulker_box",
++];
++
++static PRESET: Setting = Setting::choice("blocks", "Blocks", 0, &["Ores", "Ores + storage", "Aoba list"]);
++static COAL: Setting = Setting::bool("coal", "Coal", true);
++static IRON: Setting = Setting::bool("iron", "Iron", true);
++static COPPER: Setting = Setting::bool("copper", "Copper", true);
++static GOLD: Setting = Setting::bool("gold", "Gold", true);
++static REDSTONE: Setting = Setting::bool("redstone", "Redstone", true);
++static LAPIS: Setting = Setting::bool("lapis", "Lapis", true);
++static DIAMOND: Setting = Setting::bool("diamond", "Diamond", true);
++static EMERALD: Setting = Setting::bool("emerald", "Emerald", true);
++static QUARTZ: Setting = Setting::bool("quartz", "Nether quartz", true);
++static DEBRIS: Setting = Setting::bool("debris", "Ancient debris", true);
++static LAVA: Setting = Setting::bool("lava", "Show lava", true);
++static FULLBRIGHT: Setting = Setting::bool("fullbright", "Fullbright", true);
++static DEF: Def = Def::new(
++    "xray",
++    "X-Ray",
++    "Only show ores (and lava); everything else is invisible.",
++    Cat::Render,
++    &[
++        &PRESET, &COAL, &IRON, &COPPER, &GOLD, &REDSTONE, &LAPIS, &DIAMOND, &EMERALD, &QUARTZ,
++        &DEBRIS, &LAVA, &FULLBRIGHT,
++    ],
++);
++
++/// The blocks of each ore switch.
++static ORES: [(&Setting, &[&str]); 10] = [
++    (&COAL, &["coal_ore", "deepslate_coal_ore"]),
++    (&IRON, &["iron_ore", "deepslate_iron_ore"]),
++    (&COPPER, &["copper_ore", "deepslate_copper_ore"]),
++    (&GOLD, &["gold_ore", "deepslate_gold_ore", "nether_gold_ore"]),
++    (&REDSTONE, &["redstone_ore", "deepslate_redstone_ore"]),
++    (&LAPIS, &["lapis_ore", "deepslate_lapis_ore"]),
++    (&DIAMOND, &["diamond_ore", "deepslate_diamond_ore"]),
++    (&EMERALD, &["emerald_ore", "deepslate_emerald_ore"]),
++    (&QUARTZ, &["nether_quartz_ore"]),
++    (&DEBRIS, &["ancient_debris"]),
++];
++
++/// The list the settings ask for.
++fn shown() -> Vec<String> {
++    let mut list = Vec::new();
++    if PRESET.index() == 2 {
++        list.extend(AOBA_BLOCKS.split(',').map(str::to_owned));
++    } else {
++        for (switch, blocks) in &ORES {
++            if switch.on() {
++                list.extend(blocks.iter().map(|b| (*b).to_owned()));
++            }
++        }
++        if PRESET.index() == 1 {
++            list.extend(STORAGE.iter().map(|b| (*b).to_owned()));
++        }
++    }
++    if LAVA.on() {
++        list.push("lava".to_owned());
++    }
++    list
++}
++
++/// One number that changes with the list.
++fn signature() -> u32 {
++    let mut bits = PRESET.index() as u32;
++    for (i, (switch, _)) in ORES.iter().enumerate() {
++        bits |= u32::from(switch.on()) << (2 + i);
++    }
++    bits | u32::from(LAVA.on()) << 12
++}
++
++struct State {
++    /// The list in use.
++    list: Option<u32>,
++    level: Option<LevelRef>,
++    /// Fullbright as it was before this module turned it on.
++    fullbright: Option<bool>,
++}
++
++pub struct XRay {
++    state: Mutex<State>,
++}
++
++pub static XRAY: XRay = XRay {
++    state: Mutex::new(State {
++        list: None,
++        level: None,
++        fullbright: None,
++    }),
++};
++
++impl XRay {
++    /// Hands the engine the list again when it, or the world, changed, and follows the
++    /// fullbright setting.
++    fn update(&self, host: &mut dyn ClientHost) {
++        let list = signature();
++        let level = host.client_session().client_level();
++        let (new_list, new_level, before) = {
++            let mut s = lock(&self.state);
++            let changed = (s.list != Some(list), s.level != level);
++            s.list = Some(list);
++            s.level = level;
++            (changed.0, changed.1, s.fullbright)
++        };
++        if new_list {
++            ultimate_hooks::render::set_xray(Some(shown()));
++        }
++        if new_list || new_level {
++            host.refresh_render_visibility();
++        }
++        match (FULLBRIGHT.on(), before) {
++            (true, None) => {
++                let was = host.fullbright();
++                let _ = host.set_fullbright(true);
++                lock(&self.state).fullbright = Some(was);
++            }
++            (false, Some(was)) => {
++                let _ = host.set_fullbright(was);
++                lock(&self.state).fullbright = None;
++            }
++            _ => {}
++        }
++    }
++}
++
++impl Module for XRay {
++    fn def(&self) -> &'static Def {
++        &DEF
++    }
++
++    fn enable(&self, host: &mut dyn ClientHost) {
++        self.update(host);
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        self.update(host);
++    }
++
++    fn disable(&self, host: &mut dyn ClientHost) {
++        let before = {
++            let mut s = lock(&self.state);
++            s.list = None;
++            s.level = None;
++            s.fullbright.take()
++        };
++        ultimate_hooks::render::set_xray(None);
++        host.refresh_render_visibility();
++        if let Some(was) = before {
++            let _ = host.set_fullbright(was);
++        }
++    }
++}
+diff --git a/extras/mods/ultimate/src/modules/world/carry.rs b/extras/mods/ultimate/src/modules/world/carry.rs
+new file mode 100644
+index 0000000..b8a3fb5
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/world/carry.rs
+@@ -0,0 +1,119 @@
++// Ported from Aoba Hacked Client (GPL-3.0-or-later), https://github.com/coltonk9043/Aoba-Client
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! XCarry (the server never hears that you closed your inventory, so the crafting grid holds
++//! four more stacks) and AutoRespawn.
++use crate::module::*;
++use crate::net::{self, R, W};
++use mod_api::ClientHost;
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
++
++// ---- XCarry ----
++
++static RELEASE: Setting = Setting::bool("release", "Close the inventory when switched off", true);
++static XCARRY_DEF: Def = Def::new(
++    "xcarry",
++    "XCarry",
++    "Keep items in your crafting grid as four extra slots.",
++    Cat::World,
++    &[&RELEASE],
++);
++
++/// `packet_out` has no host and takes no lock.
++pub struct XCarry {
++    /// A close of the inventory was swallowed.
++    held: AtomicBool,
++}
++
++pub static XCARRY: XCarry = XCarry {
++    held: AtomicBool::new(false),
++};
++
++/// The player's own inventory is the menu in use (not a chest or a crafting table).
++fn in_inventory(host: &dyn ClientHost) -> bool {
++    let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else {
++        return false;
++    };
++    menu.kind(host) == Some(None) && menu.slot_count(host) == Some(46)
++}
++
++impl Module for XCarry {
++    fn def(&self) -> &'static Def {
++        &XCARRY_DEF
++    }
++
++    fn disable(&self, host: &mut dyn ClientHost) {
++        if self.held.swap(false, Relaxed) && RELEASE.on() && in_inventory(host) {
++            net::send("container_close", W::new().varint(0).done());
++        }
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        // Out of the world there is nothing left to give back.
++        if host.local_player().is_none() {
++            self.held.store(false, Relaxed);
++        }
++    }
++
++    fn wants_packets(&self) -> (bool, bool) {
++        (true, false)
++    }
++
++    fn packet_out(&self, name: &str, body: &[u8]) -> Verdict {
++        // Container 0 is the player's own inventory.
++        if name == "container_close" && R::new(body).varint() == Some(0) {
++            self.held.store(true, Relaxed);
++            return Verdict::Drop;
++        }
++        Verdict::Pass
++    }
++}
++
++// ---- AutoRespawn ----
++
++static DELAY: Setting = Setting::num("delay", "Delay (ticks)", 10.0, 0.0, 60.0, 1.0);
++static RESPAWN_DEF: Def = Def::new(
++    "auto_respawn",
++    "AutoRespawn",
++    "Respawn automatically after dying.",
++    Cat::World,
++    &[&DELAY],
++);
++
++pub struct AutoRespawn {
++    /// Ticks spent dead.
++    wait: AtomicU32,
++}
++
++pub static AUTO_RESPAWN: AutoRespawn = AutoRespawn {
++    wait: AtomicU32::new(0),
++};
++
++fn dead(host: &dyn ClientHost) -> bool {
++    host.local_player()
++        .and_then(|p| host.client_living_snapshot(p.entity()))
++        .and_then(|s| s.health)
++        .is_some_and(|h| h <= 0.0)
++}
++
++impl Module for AutoRespawn {
++    fn def(&self) -> &'static Def {
++        &RESPAWN_DEF
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        self.wait.store(0, Relaxed);
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {
++        if !dead(host) {
++            self.wait.store(0, Relaxed);
++            return;
++        }
++        let waited = self.wait.fetch_add(1, Relaxed) + 1;
++        if waited > DELAY.get() as u32 {
++            // The server ignores a respawn request from a player who is alive.
++            self.wait.store(0, Relaxed);
++            net::send("client_command", W::new().varint(0).done());
++        }
++    }
++}
 diff --git a/extras/mods/ultimate/src/modules/world/consume.rs b/extras/mods/ultimate/src/modules/world/consume.rs
 new file mode 100644
 index 0000000..d70048b
@@ -16332,6 +20180,49 @@ index 0000000..2ae48fe
 +        let mut s = util::lock(&FISH);
 +        s.reel = None;
 +        s.reeled = None;
++    }
++}
+diff --git a/extras/mods/ultimate/src/modules/world/fast_break.rs b/extras/mods/ultimate/src/modules/world/fast_break.rs
+new file mode 100644
+index 0000000..1f44e0e
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/world/fast_break.rs
+@@ -0,0 +1,37 @@
++// Ported from Aoba Hacked Client (GPL-3.0-or-later), https://github.com/coltonk9043/Aoba-Client
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! FastBreak: no wait between blocks, and optionally faster digging (Aoba's multiplier). Sets an
++//! engine switch.
++use crate::module::*;
++use mod_api::ClientHost;
++
++static NO_DELAY: Setting = Setting::bool("nodelay", "No delay between blocks", true);
++static SPEED: Setting = Setting::num("multiplier", "Dig speed multiplier", 1.0, 1.0, 10.0, 0.05);
++static DEF: Def = Def::new(
++    "fast_break",
++    "FastBreak",
++    "No delay between breaking blocks, and faster digging.",
++    Cat::World,
++    &[&NO_DELAY, &SPEED],
++);
++
++pub struct FastBreak;
++pub static FAST_BREAK: FastBreak = FastBreak;
++
++impl Module for FastBreak {
++    fn def(&self) -> &'static Def {
++        &DEF
++    }
++
++    fn enable(&self, _host: &mut dyn ClientHost) {
++        ultimate_hooks::world::set_fast_break(NO_DELAY.on(), SPEED.get());
++    }
++
++    fn client_tick_pre(&self, _host: &mut dyn ClientHost) {
++        ultimate_hooks::world::set_fast_break(NO_DELAY.on(), SPEED.get());
++    }
++
++    fn disable(&self, _host: &mut dyn ClientHost) {
++        ultimate_hooks::world::set_fast_break(false, 1.0);
 +    }
 +}
 diff --git a/extras/mods/ultimate/src/modules/world/inventory.rs b/extras/mods/ultimate/src/modules/world/inventory.rs
@@ -17461,14 +21352,16 @@ index 0000000..c85c039
 +}
 diff --git a/extras/mods/ultimate/src/modules/world/mod.rs b/extras/mods/ultimate/src/modules/world/mod.rs
 new file mode 100644
-index 0000000..b026316
+index 0000000..259e355
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/world/mod.rs
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,54 @@
 +//! World modules (Anarchy group): digging, placing, animals, eating and inventory helpers.
 +
++mod carry;
 +mod consume;
 +mod entities;
++mod fast_break;
 +mod inventory;
 +mod mining;
 +mod ominous;
@@ -17513,6 +21406,9 @@ index 0000000..b026316
 +    &placing::SPAWN_PROOFER,
 +    &tile_breaker::TILE_BREAKER,
 +    &placing::TOWER_MODULE,
++    &fast_break::FAST_BREAK,
++    &carry::XCARRY,
++    &carry::AUTO_RESPAWN,
 +];
 diff --git a/extras/mods/ultimate/src/modules/world/ominous.rs b/extras/mods/ultimate/src/modules/world/ominous.rs
 new file mode 100644
@@ -19343,6 +23239,306 @@ index 0000000..08757da
 +    }
 +    found.sort_by(|a, b| a.0.total_cmp(&b.0));
 +    found.into_iter().map(|(_, p)| p).collect()
++}
+diff --git a/extras/mods/ultimate/src/net.rs b/extras/mods/ultimate/src/net.rs
+new file mode 100644
+index 0000000..e5539b4
+--- /dev/null
++++ b/extras/mods/ultimate/src/net.rs
+@@ -0,0 +1,294 @@
++//! Packets: the live modules' filters over what the game sends and receives, and the client's
++//! own packets. The engine hands play packets to the filters registered here
++//! (`horizon_ultimate_hooks::net`, read at the points `ultimate-hooks-network.patch` adds)
++//! while a live module asks for them ([`crate::module::Module::wants_packets`]).
++//!
++//! A packet is its name (`move_player_pos`, the protocol's name without `minecraft:`) and its
++//! body, the bytes after the id in the protocol's wire format: [`W`] writes one and [`R`] reads
++//! one. Modules see a packet in the live list's order; a module that replaces the body hands
++//! the next one the new body, and the first that drops it ends the walk.
++//!
++//! [`send`] queues a packet of the client's own: the engine sends it as it is (no mod hears it)
++//! before the next packet the game sends, and at the latest at the end of the client tick.
++use crate::module::{self, Module, Verdict};
++use std::sync::Mutex;
++use ultimate_hooks::net as hooks;
++
++/// Registers the filters with the engine (once, at start).
++pub fn install() {
++    hooks::set_filters(outbound, inbound);
++}
++
++/// What the live modules ask for: (outbound, inbound).
++static WANTED: Mutex<(bool, bool)> = Mutex::new((false, false));
++/// The rotation the server is told instead of the player's ([`spoof_rotation`]).
++static SPOOF: Mutex<Option<[f32; 2]>> = Mutex::new(None);
++
++/// Turns the engine's offers on or off (from [`module::refresh`]).
++pub fn set_active(outbound: bool, inbound: bool) {
++    *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = (outbound, inbound);
++    apply();
++}
++
++fn apply() {
++    let (outbound, inbound) = *WANTED.lock().unwrap_or_else(|e| e.into_inner());
++    let spoof = SPOOF.lock().unwrap_or_else(|e| e.into_inner()).is_some();
++    hooks::set_active(outbound || spoof, inbound);
++    if !outbound && !inbound && !spoof {
++        hooks::clear();
++    }
++}
++
++/// Silent rotation: every movement packet the game sends tells the server `rot` (yaw, pitch)
++/// instead of where the player looks, until called with None. The view never turns. A change
++/// is sent at once (one `move_player_rot`), so the server has it before the next attack or use.
++pub fn spoof_rotation(rot: Option<[f32; 2]>, on_ground: bool) {
++    let changed = {
++        let mut spoof = SPOOF.lock().unwrap_or_else(|e| e.into_inner());
++        let changed = *spoof != rot;
++        *spoof = rot;
++        changed
++    };
++    if changed {
++        if let Some(r) = rot {
++            send("move_player_rot", move_rot(r[0], r[1], move_flags(on_ground, false)));
++        }
++        apply();
++    }
++}
++
++/// The silent rotation in force, if any.
++pub fn spoofed() -> Option<[f32; 2]> {
++    *SPOOF.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// Queues a serverbound play packet of the client's own.
++pub fn send(name: &str, body: Vec<u8>) {
++    hooks::send(name, body);
++}
++
++fn outbound(name: &str, body: &[u8]) -> Verdict {
++    let verdict = walk(name, body, |m, n, b| {
++        if m.wants_packets().0 { m.packet_out(n, b) } else { Verdict::Pass }
++    });
++    let Some(rot) = spoofed() else {
++        return verdict;
++    };
++    let body = match &verdict {
++        Verdict::Drop => return verdict,
++        Verdict::Replace(b) => b.as_slice(),
++        Verdict::Pass => body,
++    };
++    // Only the rotation changes: a packet without one keeps its type (the server keeps the
++    // spoofed rotation the last packet gave it).
++    match read_move(name, body) {
++        Some((pos, Some(_), flags)) => {
++            let (_, rebuilt) = write_move(pos, Some(rot), flags);
++            Verdict::Replace(rebuilt)
++        }
++        _ => verdict,
++    }
++}
++
++fn inbound(name: &str, body: &[u8]) -> Verdict {
++    walk(name, body, |m, n, b| {
++        if m.wants_packets().1 { m.packet_in(n, b) } else { Verdict::Pass }
++    })
++}
++
++fn walk(
++    name: &str,
++    body: &[u8],
++    mut f: impl FnMut(&'static dyn Module, &str, &[u8]) -> Verdict,
++) -> Verdict {
++    let mut replaced: Option<Vec<u8>> = None;
++    let mut dropped = false;
++    module::each(|m| {
++        if dropped {
++            return;
++        }
++        match f(m, name, replaced.as_deref().unwrap_or(body)) {
++            Verdict::Pass => {}
++            Verdict::Drop => dropped = true,
++            Verdict::Replace(b) => replaced = Some(b),
++        }
++    });
++    if dropped {
++        Verdict::Drop
++    } else if let Some(b) = replaced {
++        Verdict::Replace(b)
++    } else {
++        Verdict::Pass
++    }
++}
++
++/// Writes a packet body (big-endian, as the protocol is).
++#[derive(Default)]
++pub struct W(pub Vec<u8>);
++
++impl W {
++    pub fn new() -> Self {
++        Self(Vec::new())
++    }
++    pub fn varint(mut self, v: i32) -> Self {
++        let mut v = v as u32;
++        loop {
++            if v & !0x7f == 0 {
++                self.0.push(v as u8);
++                return self;
++            }
++            self.0.push((v & 0x7f | 0x80) as u8);
++            v >>= 7;
++        }
++    }
++    pub fn u8(mut self, v: u8) -> Self {
++        self.0.push(v);
++        self
++    }
++    pub fn bool(self, v: bool) -> Self {
++        self.u8(v as u8)
++    }
++    pub fn i64(mut self, v: i64) -> Self {
++        self.0.extend_from_slice(&v.to_be_bytes());
++        self
++    }
++    pub fn f32(mut self, v: f32) -> Self {
++        self.0.extend_from_slice(&v.to_be_bytes());
++        self
++    }
++    pub fn f64(mut self, v: f64) -> Self {
++        self.0.extend_from_slice(&v.to_be_bytes());
++        self
++    }
++    /// A block position packed into one long (`BlockPos.asLong`).
++    pub fn pos(self, p: [i32; 3]) -> Self {
++        let v = ((p[0] as i64 & 0x3ff_ffff) << 38) | ((p[2] as i64 & 0x3ff_ffff) << 12) | (p[1] as i64 & 0xfff);
++        self.i64(v)
++    }
++    pub fn done(self) -> Vec<u8> {
++        self.0
++    }
++}
++
++/// Reads a packet body. Every read is `None` past the end.
++pub struct R<'a> {
++    b: &'a [u8],
++    at: usize,
++}
++
++impl<'a> R<'a> {
++    pub fn new(b: &'a [u8]) -> Self {
++        Self { b, at: 0 }
++    }
++    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
++        let end = self.at.checked_add(n)?;
++        let s = self.b.get(self.at..end)?;
++        self.at = end;
++        Some(s)
++    }
++    pub fn varint(&mut self) -> Option<i32> {
++        let mut v: u32 = 0;
++        for i in 0..5 {
++            let byte = *self.take(1)?.first()?;
++            v |= ((byte & 0x7f) as u32) << (7 * i);
++            if byte & 0x80 == 0 {
++                return Some(v as i32);
++            }
++        }
++        None
++    }
++    pub fn u8(&mut self) -> Option<u8> {
++        self.take(1)?.first().copied()
++    }
++    pub fn i32(&mut self) -> Option<i32> {
++        Some(i32::from_be_bytes(self.take(4)?.try_into().ok()?))
++    }
++    pub fn f32(&mut self) -> Option<f32> {
++        Some(f32::from_be_bytes(self.take(4)?.try_into().ok()?))
++    }
++    pub fn f64(&mut self) -> Option<f64> {
++        Some(f64::from_be_bytes(self.take(8)?.try_into().ok()?))
++    }
++}
++
++/// The movement packets' flags byte (`ServerboundMovePlayerPacket`): 1 on ground, 2 horizontal
++/// collision.
++pub fn move_flags(on_ground: bool, horizontal_collision: bool) -> u8 {
++    on_ground as u8 | (horizontal_collision as u8) << 1
++}
++
++/// `move_player_pos`: position and flags.
++pub fn move_pos(p: [f64; 3], flags: u8) -> Vec<u8> {
++    W::new().f64(p[0]).f64(p[1]).f64(p[2]).u8(flags).done()
++}
++
++/// `move_player_pos_rot`: position, yaw, pitch and flags.
++pub fn move_pos_rot(p: [f64; 3], yaw: f32, pitch: f32, flags: u8) -> Vec<u8> {
++    W::new().f64(p[0]).f64(p[1]).f64(p[2]).f32(yaw).f32(pitch).u8(flags).done()
++}
++
++/// `move_player_rot`: yaw, pitch and flags.
++pub fn move_rot(yaw: f32, pitch: f32, flags: u8) -> Vec<u8> {
++    W::new().f32(yaw).f32(pitch).u8(flags).done()
++}
++
++/// A movement packet's parts: position (when it has one), rotation (when it has one), flags.
++pub fn read_move(name: &str, body: &[u8]) -> Option<(Option<[f64; 3]>, Option<[f32; 2]>, u8)> {
++    let mut r = R::new(body);
++    match name {
++        "move_player_pos" => Some((Some([r.f64()?, r.f64()?, r.f64()?]), None, r.u8()?)),
++        "move_player_pos_rot" => {
++            let p = [r.f64()?, r.f64()?, r.f64()?];
++            Some((Some(p), Some([r.f32()?, r.f32()?]), r.u8()?))
++        }
++        "move_player_rot" => Some((None, Some([r.f32()?, r.f32()?]), r.u8()?)),
++        "move_player_status_only" => Some((None, None, r.u8()?)),
++        _ => None,
++    }
++}
++
++/// A movement packet rebuilt from its parts (the inverse of [`read_move`]).
++pub fn write_move(pos: Option<[f64; 3]>, rot: Option<[f32; 2]>, flags: u8) -> (&'static str, Vec<u8>) {
++    match (pos, rot) {
++        (Some(p), Some(r)) => ("move_player_pos_rot", move_pos_rot(p, r[0], r[1], flags)),
++        (Some(p), None) => ("move_player_pos", move_pos(p, flags)),
++        (None, Some(r)) => ("move_player_rot", move_rot(r[0], r[1], flags)),
++        (None, None) => ("move_player_status_only", W::new().u8(flags).done()),
++    }
++}
++
++/// `player_position` (the server's teleport): its id, position, yaw, pitch and relative flags
++/// (its delta is skipped).
++pub struct Teleport {
++    pub id: i32,
++    pub pos: [f64; 3],
++    pub yaw: f32,
++    pub pitch: f32,
++    pub relatives: i32,
++}
++
++pub fn read_teleport(body: &[u8]) -> Option<Teleport> {
++    let mut r = R::new(body);
++    Some(Teleport {
++        id: r.varint()?,
++        pos: [r.f64()?, r.f64()?, r.f64()?],
++        yaw: {
++            // The delta, unused.
++            r.f64()?;
++            r.f64()?;
++            r.f64()?;
++            r.f32()?
++        },
++        pitch: r.f32()?,
++        relatives: r.i32()?,
++    })
++}
++
++/// `accept_teleportation` for teleport `id` at `pos` facing `yaw`/`pitch` (this protocol sends
++/// the position the client took back with the id).
++pub fn accept_teleport(id: i32, pos: [f64; 3], yaw: f32, pitch: f32) {
++    send(
++        "accept_teleportation",
++        W::new().varint(id).f64(pos[0]).f64(pos[1]).f64(pos[2]).f32(yaw).f32(pitch).done(),
++    );
 +}
 diff --git a/extras/mods/ultimate/src/state.rs b/extras/mods/ultimate/src/state.rs
 new file mode 100644

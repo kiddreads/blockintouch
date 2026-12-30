@@ -1,0 +1,2342 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 6f617be..dad0a39 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,6 +12,8 @@ members = [
+     "crates/horizon-game",
+     "crates/horizon-official",
+     "extras/mods/inventory",
++    # Blockintouch: Ultimate Client, built into the iOS game (horizon-patch/ultimate.patch).
++    "extras/mods/ultimate",
+     "crates/horizon-heartbeat",
+     "crates/horizon-name-tag",
+     "crates/horizon-modrinth",
+diff --git a/extras/mods/ultimate/Cargo.toml b/extras/mods/ultimate/Cargo.toml
+new file mode 100644
+index 0000000..e7172f1
+--- /dev/null
++++ b/extras/mods/ultimate/Cargo.toml
+@@ -0,0 +1,14 @@
++[package]
++name = "horizon-ultimate"
++version = "0.1.0"
++edition.workspace = true
++license.workspace = true
++rust-version.workspace = true
++description = "Blockintouch: Ultimate Client's HUDs, crosshair and zoom, built into the game as a client mod, with a pause-menu page"
++
++[dependencies]
++mod_api = { package = "horizon-mod-api", path = "../../../crates/horizon-mod-api" }
++horizon-hooks = { path = "../../../crates/horizon-hooks" }
++
++[lints]
++workspace = true
+diff --git a/extras/mods/ultimate/assets/lang/en_us.json b/extras/mods/ultimate/assets/lang/en_us.json
+new file mode 100644
+index 0000000..9992df9
+--- /dev/null
++++ b/extras/mods/ultimate/assets/lang/en_us.json
+@@ -0,0 +1,67 @@
++{
++  "ultimate.title": "Ultimate Client",
++  "key.ultimate_client.zoom": "Zoom (Ultimate Client)",
++  "ultimate.header.hud": "HUD",
++  "ultimate.header.style": "HUD style",
++  "ultimate.header.crosshair": "Crosshair",
++  "ultimate.header.zoom": "Zoom",
++  "ultimate.place.off": "Off",
++  "ultimate.place.top_left": "Top left",
++  "ultimate.place.top_right": "Top right",
++  "ultimate.place.bottom_left": "Bottom left",
++  "ultimate.place.bottom_right": "Bottom right",
++  "ultimate.hud.place.tooltip": "Tap to turn it on and move it round the corners; Off hides it.",
++  "ultimate.hud.fps": "FPS",
++  "ultimate.hud.coordinates": "Coordinates",
++  "ultimate.hud.direction": "Direction (compass)",
++  "ultimate.hud.cps": "CPS",
++  "ultimate.hud.ping": "Ping",
++  "ultimate.hud.server_address": "Server address",
++  "ultimate.hud.speed": "Speed",
++  "ultimate.hud.combo": "Combo counter",
++  "ultimate.hud.combo.tooltip": "Attacks on a mob or player in a row; back to 0 when you're hurt or after 3 seconds.",
++  "ultimate.hud.saturation": "Saturation",
++  "ultimate.hud.day_counter": "Day counter",
++  "ultimate.hud.clock": "Clock",
++  "ultimate.hud.session_time": "Session time",
++  "ultimate.hud.armor_status": "Armor status",
++  "ultimate.hud.held_item_counter": "Held item counter",
++  "ultimate.hud.arrow_counter": "Arrow counter",
++  "ultimate.hud.cooldown_bar": "Cooldown bar",
++  "ultimate.style.glass": "Liquid Glass",
++  "ultimate.style.glass.tooltip": "Frosted panels: up to four boxes a frame blur what's behind them, the rest are tinted.",
++  "ultimate.style.opacity": "Background",
++  "ultimate.style.text_color": "Text colour",
++  "ultimate.style.shadow": "Text shadow",
++  "ultimate.crosshair.enabled": "Custom crosshair",
++  "ultimate.crosshair.shape": "Shape",
++  "ultimate.crosshair.size": "Size",
++  "ultimate.crosshair.gap": "Gap",
++  "ultimate.crosshair.thickness": "Thickness",
++  "ultimate.crosshair.color": "Colour",
++  "ultimate.crosshair.outline": "Outline",
++  "ultimate.crosshair.dot": "Centre dot",
++  "ultimate.shape.cross": "Cross",
++  "ultimate.shape.circle": "Circle",
++  "ultimate.shape.dot": "Dot",
++  "ultimate.shape.t": "T",
++  "ultimate.zoom.enabled": "Zoom",
++  "ultimate.zoom.level": "Zoom level",
++  "ultimate.zoom.smooth": "Smooth zoom",
++  "ultimate.zoom.scroll": "Scroll changes level",
++  "ultimate.zoom.sensitivity": "Slower turning while zoomed",
++  "ultimate.zoom.toggle": "Tap to toggle",
++  "ultimate.zoom.toggle.tooltip": "A press zooms in and the next zooms out, instead of holding the key or button.",
++  "ultimate.zoom.touch_button": "Zoom touch button",
++  "ultimate.zoom.touch_button.tooltip": "A Zoom button in the touch controls. Takes effect the next time the game starts.",
++  "ultimate.color.white": "White",
++  "ultimate.color.grey": "Grey",
++  "ultimate.color.yellow": "Yellow",
++  "ultimate.color.gold": "Gold",
++  "ultimate.color.green": "Green",
++  "ultimate.color.aqua": "Aqua",
++  "ultimate.color.blue": "Blue",
++  "ultimate.color.pink": "Pink",
++  "ultimate.color.red": "Red",
++  "ultimate.color.black": "Black"
++}
+diff --git a/extras/mods/ultimate/horizon-mod.toml b/extras/mods/ultimate/horizon-mod.toml
+new file mode 100644
+index 0000000..751d461
+--- /dev/null
++++ b/extras/mods/ultimate/horizon-mod.toml
+@@ -0,0 +1,10 @@
++id = "ultimate_client"
++name = "Ultimate Client"
++version = "0.1.0"
++description = "Ultimate Client's HUDs, crosshair and zoom (Blockintouch). Settings: pause menu, Ultimate Client."
++authors = ["Blockintouch"]
++api = "0.2"
++side = "client"
++builtin = true
++default_enabled = true
++capabilities = ["registries"]
+diff --git a/extras/mods/ultimate/src/config.rs b/extras/mods/ultimate/src/config.rs
+new file mode 100644
+index 0000000..a494771
+--- /dev/null
++++ b/extras/mods/ultimate/src/config.rs
+@@ -0,0 +1,526 @@
++//! The settings: `ultimate-client.json` in the game folder, which Blockintouch's Horizon Setup also
++//! edits before a launch. Every feature is off by default. The values live in one `Settings`
++//! (plain data, copied out in a few nanoseconds by the hooks that draw); the file is read once and
++//! written only when the player changes something.
++use crate::json::{self, Value};
++use std::path::PathBuf;
++use std::sync::atomic::{AtomicU8, Ordering};
++use std::sync::{Mutex, Once};
++
++/// The settings file, in the game folder.
++pub const FILE: &str = "ultimate-client.json";
++
++/// Where a HUD sits: nowhere (off) or a corner.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Place {
++    Off,
++    TopLeft,
++    TopRight,
++    BottomLeft,
++    BottomRight,
++}
++
++impl Place {
++    pub const ALL: [Self; 5] = [
++        Self::Off,
++        Self::TopLeft,
++        Self::TopRight,
++        Self::BottomLeft,
++        Self::BottomRight,
++    ];
++
++    pub fn name(self) -> &'static str {
++        match self {
++            Self::Off => "off",
++            Self::TopLeft => "top_left",
++            Self::TopRight => "top_right",
++            Self::BottomLeft => "bottom_left",
++            Self::BottomRight => "bottom_right",
++        }
++    }
++
++    pub fn key(self) -> &'static str {
++        match self {
++            Self::Off => "ultimate.place.off",
++            Self::TopLeft => "ultimate.place.top_left",
++            Self::TopRight => "ultimate.place.top_right",
++            Self::BottomLeft => "ultimate.place.bottom_left",
++            Self::BottomRight => "ultimate.place.bottom_right",
++        }
++    }
++
++    fn from_value(v: &Value) -> Option<Self> {
++        if let Some(on) = v.as_bool()
++            && v.as_str().is_none()
++        {
++            return Some(if on { Self::TopLeft } else { Self::Off });
++        }
++        let s = v.as_str()?;
++        Self::ALL.into_iter().find(|p| p.name() == s)
++    }
++
++    /// The next place in the cycle (`back`: the one before).
++    pub fn step(self, back: bool) -> Self {
++        let i = Self::ALL.iter().position(|p| *p == self).unwrap_or(0);
++        let n = Self::ALL.len();
++        Self::ALL[if back { (i + n - 1) % n } else { (i + 1) % n }]
++    }
++}
++
++/// The HUDs that sit in a corner, in the order they stack.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Hud {
++    Fps,
++    Coords,
++    Cps,
++    Ping,
++    Server,
++    Speed,
++    Combo,
++    Saturation,
++    Day,
++    Clock,
++    Session,
++    Armor,
++    Held,
++    Arrows,
++}
++
++pub const HUD_COUNT: usize = 14;
++
++impl Hud {
++    pub const ALL: [Self; HUD_COUNT] = [
++        Self::Fps,
++        Self::Coords,
++        Self::Cps,
++        Self::Ping,
++        Self::Server,
++        Self::Speed,
++        Self::Combo,
++        Self::Saturation,
++        Self::Day,
++        Self::Clock,
++        Self::Session,
++        Self::Armor,
++        Self::Held,
++        Self::Arrows,
++    ];
++
++    pub fn index(self) -> usize {
++        self as usize
++    }
++
++    /// Its key in the file.
++    pub fn name(self) -> &'static str {
++        match self {
++            Self::Fps => "fps",
++            Self::Coords => "coordinates",
++            Self::Cps => "cps",
++            Self::Ping => "ping",
++            Self::Server => "server_address",
++            Self::Speed => "speed",
++            Self::Combo => "combo",
++            Self::Saturation => "saturation",
++            Self::Day => "day_counter",
++            Self::Clock => "clock",
++            Self::Session => "session_time",
++            Self::Armor => "armor_status",
++            Self::Held => "held_item_counter",
++            Self::Arrows => "arrow_counter",
++        }
++    }
++
++    /// Its label: a translation key.
++    pub fn label(self) -> &'static str {
++        match self {
++            Self::Fps => "ultimate.hud.fps",
++            Self::Coords => "ultimate.hud.coordinates",
++            Self::Cps => "ultimate.hud.cps",
++            Self::Ping => "ultimate.hud.ping",
++            Self::Server => "ultimate.hud.server_address",
++            Self::Speed => "ultimate.hud.speed",
++            Self::Combo => "ultimate.hud.combo",
++            Self::Saturation => "ultimate.hud.saturation",
++            Self::Day => "ultimate.hud.day_counter",
++            Self::Clock => "ultimate.hud.clock",
++            Self::Session => "ultimate.hud.session_time",
++            Self::Armor => "ultimate.hud.armor_status",
++            Self::Held => "ultimate.hud.held_item_counter",
++            Self::Arrows => "ultimate.hud.arrow_counter",
++        }
++    }
++
++    /// Where it goes when switched on from the menu's first step.
++    pub fn home(self) -> Place {
++        match self {
++            Self::Day | Self::Clock | Self::Session => Place::TopRight,
++            Self::Armor | Self::Held | Self::Arrows => Place::BottomRight,
++            _ => Place::TopLeft,
++        }
++    }
++}
++
++/// Text colours the HUDs and the crosshair can take (`0xAARRGGBB`), and their names.
++pub const COLORS: [(u32, &str); 10] = [
++    (0xFFFF_FFFF, "ultimate.color.white"),
++    (0xFFAA_AAAA, "ultimate.color.grey"),
++    (0xFFFF_FF55, "ultimate.color.yellow"),
++    (0xFFFF_AA00, "ultimate.color.gold"),
++    (0xFF55_FF55, "ultimate.color.green"),
++    (0xFF55_FFFF, "ultimate.color.aqua"),
++    (0xFF55_55FF, "ultimate.color.blue"),
++    (0xFFFF_55FF, "ultimate.color.pink"),
++    (0xFFFF_5555, "ultimate.color.red"),
++    (0xFF00_0000, "ultimate.color.black"),
++];
++
++/// Crosshair shapes.
++pub const SHAPES: [(&str, &str); 4] = [
++    ("cross", "ultimate.shape.cross"),
++    ("circle", "ultimate.shape.circle"),
++    ("dot", "ultimate.shape.dot"),
++    ("t", "ultimate.shape.t"),
++];
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Crosshair {
++    pub enabled: bool,
++    pub shape: u8,
++    pub size: u8,
++    pub gap: u8,
++    pub thickness: u8,
++    pub color: u8,
++    pub outline: bool,
++    pub dot: bool,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Zoom {
++    pub enabled: bool,
++    /// The starting zoom, 1.5 to 30.
++    pub level: f32,
++    pub smooth: bool,
++    pub scroll: bool,
++    pub sensitivity: bool,
++    /// A press zooms in and the next zooms out, instead of holding the key: for touch.
++    pub toggle: bool,
++    /// Whether the touch layout gets a Zoom button.
++    pub button: bool,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Settings {
++    pub huds: [Place; HUD_COUNT],
++    /// The compass strip at the top centre.
++    pub direction: bool,
++    /// The attack cooldown bar under the crosshair.
++    pub cooldown: bool,
++    /// HUD background opacity, 0 to 100 percent.
++    pub opacity: u8,
++    pub text_color: u8,
++    pub shadow: bool,
++    /// Liquid Glass: frosted HUD panels (the frame's first four boxes blur what is behind them).
++    pub glass: bool,
++    pub crosshair: Crosshair,
++    pub zoom: Zoom,
++    /// Minutes east of UTC for the clock (Blockintouch writes the device's at each launch).
++    pub utc_offset: i32,
++}
++
++impl Default for Settings {
++    fn default() -> Self {
++        Self {
++            huds: [Place::Off; HUD_COUNT],
++            direction: false,
++            cooldown: false,
++            opacity: 47,
++            text_color: 0,
++            shadow: true,
++            glass: false,
++            crosshair: Crosshair {
++                enabled: false,
++                shape: 0,
++                size: 5,
++                gap: 2,
++                thickness: 1,
++                color: 0,
++                outline: true,
++                dot: false,
++            },
++            zoom: Zoom {
++                enabled: false,
++                level: 4.0,
++                smooth: true,
++                scroll: true,
++                sensitivity: true,
++                toggle: false,
++                button: true,
++            },
++            utc_offset: 0,
++        }
++    }
++}
++
++impl Settings {
++    pub fn any_hud(&self) -> bool {
++        self.huds.iter().any(|p| *p != Place::Off) || self.direction || self.cooldown
++    }
++
++    pub fn hud(&self, hud: Hud) -> Place {
++        self.huds[hud.index()]
++    }
++
++    fn pairs(&self) -> Vec<(String, Value)> {
++        let mut out: Vec<(String, Value)> = vec![("version".into(), Value::Num(1.0))];
++        let mut put = |k: &str, v: Value| out.push((k.to_owned(), v));
++        for hud in Hud::ALL {
++            put(
++                &format!("hud.{}", hud.name()),
++                Value::Str(self.hud(hud).name().into()),
++            );
++        }
++        put("hud.direction", Value::Bool(self.direction));
++        put("hud.cooldown_bar", Value::Bool(self.cooldown));
++        put("style.opacity", Value::Num(self.opacity.into()));
++        put("style.text_color", Value::Num(self.text_color.into()));
++        put("style.shadow", Value::Bool(self.shadow));
++        put("style.glass", Value::Bool(self.glass));
++        let c = &self.crosshair;
++        put("crosshair.enabled", Value::Bool(c.enabled));
++        put(
++            "crosshair.shape",
++            Value::Str(SHAPES[usize::from(c.shape) % SHAPES.len()].0.into()),
++        );
++        put("crosshair.size", Value::Num(c.size.into()));
++        put("crosshair.gap", Value::Num(c.gap.into()));
++        put("crosshair.thickness", Value::Num(c.thickness.into()));
++        put("crosshair.color", Value::Num(c.color.into()));
++        put("crosshair.outline", Value::Bool(c.outline));
++        put("crosshair.dot", Value::Bool(c.dot));
++        let z = &self.zoom;
++        put("zoom.enabled", Value::Bool(z.enabled));
++        put("zoom.level", Value::Num(f64::from(z.level)));
++        put("zoom.smooth", Value::Bool(z.smooth));
++        put("zoom.scroll", Value::Bool(z.scroll));
++        put("zoom.sensitivity", Value::Bool(z.sensitivity));
++        put("zoom.toggle", Value::Bool(z.toggle));
++        put("zoom.touch_button", Value::Bool(z.button));
++        put("clock.utc_offset", Value::Num(self.utc_offset.into()));
++        out
++    }
++
++    /// Takes one pair of the file; false for a key it doesn't know (kept as it was).
++    fn take(&mut self, key: &str, v: &Value) -> bool {
++        fn num(v: &Value, lo: f64, hi: f64) -> Option<f64> {
++            v.as_f64().map(|n| n.clamp(lo, hi))
++        }
++        if let Some(name) = key.strip_prefix("hud.")
++            && let Some(hud) = Hud::ALL.into_iter().find(|h| h.name() == name)
++        {
++            if let Some(p) = Place::from_value(v) {
++                self.huds[hud.index()] = if p == Place::TopLeft && v.as_str().is_none() {
++                    hud.home()
++                } else {
++                    p
++                };
++            }
++            return true;
++        }
++        let c = &mut self.crosshair;
++        let z = &mut self.zoom;
++        match key {
++            "version" => {}
++            "hud.direction" => self.direction = v.as_bool().unwrap_or(self.direction),
++            "hud.cooldown_bar" => self.cooldown = v.as_bool().unwrap_or(self.cooldown),
++            "style.opacity" => {
++                if let Some(n) = num(v, 0.0, 100.0) {
++                    self.opacity = n as u8;
++                }
++            }
++            "style.text_color" => {
++                if let Some(n) = num(v, 0.0, (COLORS.len() - 1) as f64) {
++                    self.text_color = n as u8;
++                }
++            }
++            "style.shadow" => self.shadow = v.as_bool().unwrap_or(self.shadow),
++            "style.glass" => self.glass = v.as_bool().unwrap_or(self.glass),
++            "crosshair.enabled" => c.enabled = v.as_bool().unwrap_or(c.enabled),
++            "crosshair.shape" => {
++                if let Some(i) = v
++                    .as_str()
++                    .and_then(|s| SHAPES.iter().position(|(n, _)| *n == s))
++                {
++                    c.shape = i as u8;
++                }
++            }
++            "crosshair.size" => {
++                if let Some(n) = num(v, 1.0, 20.0) {
++                    c.size = n as u8;
++                }
++            }
++            "crosshair.gap" => {
++                if let Some(n) = num(v, 0.0, 10.0) {
++                    c.gap = n as u8;
++                }
++            }
++            "crosshair.thickness" => {
++                if let Some(n) = num(v, 1.0, 4.0) {
++                    c.thickness = n as u8;
++                }
++            }
++            "crosshair.color" => {
++                if let Some(n) = num(v, 0.0, (COLORS.len() - 1) as f64) {
++                    c.color = n as u8;
++                }
++            }
++            "crosshair.outline" => c.outline = v.as_bool().unwrap_or(c.outline),
++            "crosshair.dot" => c.dot = v.as_bool().unwrap_or(c.dot),
++            "zoom.enabled" => z.enabled = v.as_bool().unwrap_or(z.enabled),
++            "zoom.level" => {
++                if let Some(n) = num(v, 1.5, 30.0) {
++                    z.level = n as f32;
++                }
++            }
++            "zoom.smooth" => z.smooth = v.as_bool().unwrap_or(z.smooth),
++            "zoom.scroll" => z.scroll = v.as_bool().unwrap_or(z.scroll),
++            "zoom.sensitivity" => z.sensitivity = v.as_bool().unwrap_or(z.sensitivity),
++            "zoom.toggle" => z.toggle = v.as_bool().unwrap_or(z.toggle),
++            "zoom.touch_button" => z.button = v.as_bool().unwrap_or(z.button),
++            "clock.utc_offset" => {
++                if let Some(n) = num(v, -16.0 * 60.0, 16.0 * 60.0) {
++                    self.utc_offset = n as i32;
++                }
++            }
++            _ => return false,
++        }
++        true
++    }
++}
++
++/// What the hooks test before anything else: one load each.
++pub mod active {
++    pub const HUD: u8 = 1;
++    pub const CROSSHAIR: u8 = 2;
++    pub const ZOOM: u8 = 4;
++}
++
++static ACTIVE: AtomicU8 = AtomicU8::new(0);
++static LOAD: Once = Once::new();
++static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
++/// The file's pairs this build doesn't know (a newer build's, Blockintouch's own): written back.
++static OTHERS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
++static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
++
++fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
++    m.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++fn path() -> PathBuf {
++    let dir = lock(&DIR)
++        .clone()
++        .or_else(|| std::env::current_dir().ok())
++        .unwrap_or_default();
++    dir.join(FILE)
++}
++
++fn publish(s: &Settings) {
++    let mut bits = 0;
++    if s.any_hud() {
++        bits |= active::HUD;
++    }
++    if s.crosshair.enabled {
++        bits |= active::CROSSHAIR;
++    }
++    if s.zoom.enabled {
++        bits |= active::ZOOM;
++    }
++    ACTIVE.store(bits, Ordering::Release);
++}
++
++fn load() {
++    let mut s = Settings::default();
++    let mut others = Vec::new();
++    if let Ok(text) = std::fs::read_to_string(path()) {
++        for (key, value) in json::parse(&text) {
++            if !s.take(&key, &value) {
++                others.push((key, value));
++            }
++        }
++    }
++    publish(&s);
++    *lock(&SETTINGS) = Some(s);
++    *lock(&OTHERS) = others;
++}
++
++/// The game folder, when the game says it (before the first read, normally).
++pub fn set_dir(dir: &std::path::Path) {
++    let changed = lock(&DIR).as_deref() != Some(dir);
++    *lock(&DIR) = Some(dir.to_path_buf());
++    if changed && LOAD.is_completed() {
++        load();
++    }
++}
++
++/// Which features are on ([`active`]'s bits).
++pub fn active() -> u8 {
++    LOAD.call_once(load);
++    ACTIVE.load(Ordering::Acquire)
++}
++
++/// A copy of the settings.
++pub fn get() -> Settings {
++    LOAD.call_once(load);
++    let s = *lock(&SETTINGS);
++    s.unwrap_or_default()
++}
++
++/// Changes the settings and saves them.
++pub fn update(change: impl FnOnce(&mut Settings)) {
++    LOAD.call_once(load);
++    let s = {
++        let mut guard = lock(&SETTINGS);
++        let s = guard.get_or_insert_with(Settings::default);
++        change(s);
++        *s
++    };
++    publish(&s);
++    let mut pairs = s.pairs();
++    pairs.extend(lock(&OTHERS).iter().cloned());
++    let text = json::write(&pairs);
++    let path = path();
++    // Written beside it, then moved over it: a crash mid-write never leaves half a file.
++    let tmp = path.with_extension("json.tmp");
++    if std::fs::write(&tmp, text).is_ok() {
++        let _ = std::fs::rename(&tmp, &path);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn every_setting_survives_the_file() {
++        let mut s = Settings::default();
++        s.huds[Hud::Armor.index()] = Place::BottomRight;
++        s.crosshair.enabled = true;
++        s.crosshair.shape = 1;
++        s.zoom.level = 6.5;
++        s.utc_offset = -300;
++        let mut back = Settings::default();
++        for (k, v) in json::parse(&json::write(&s.pairs())) {
++            assert!(back.take(&k, &v), "{k}");
++        }
++        assert_eq!(back, s);
++    }
++
++    #[test]
++    fn a_plain_switch_puts_a_hud_in_its_home_corner() {
++        let mut s = Settings::default();
++        assert!(s.take("hud.clock", &Value::Bool(true)));
++        assert_eq!(s.hud(Hud::Clock), Place::TopRight);
++        assert!(s.take("hud.clock", &Value::Bool(false)));
++        assert_eq!(s.hud(Hud::Clock), Place::Off);
++        assert!(!s.take("anarchy.something", &Value::Bool(true)));
++    }
++}
+diff --git a/extras/mods/ultimate/src/crosshair.rs b/extras/mods/ultimate/src/crosshair.rs
+new file mode 100644
+index 0000000..3e249a8
+--- /dev/null
++++ b/extras/mods/ultimate/src/crosshair.rs
+@@ -0,0 +1,81 @@
++//! The custom crosshair, drawn in place of vanilla's (`minecraft:crosshair`, which it hides): a
++//! cross, a circle, a dot or a T, its arm size, gap, thickness and colour, an outline and a centre
++//! dot. A frame adds at most a dozen quads, or 48 triangles for the circle; nothing is allocated.
++use crate::config::{COLORS, Crosshair};
++use mod_api::{DrawContext, GuiVertex};
++
++const OUTLINE: u32 = 0xFF00_0000;
++const SEGMENTS: usize = 24;
++
++pub fn draw(draw: &mut dyn DrawContext, c: &Crosshair) {
++    let [w, h] = draw.size();
++    let (cx, cy) = ((w / 2.0).floor(), (h / 2.0).floor());
++    let color = COLORS[usize::from(c.color) % COLORS.len()].0;
++    let t = f32::from(c.thickness.max(1));
++    let size = f32::from(c.size.max(1));
++    let gap = f32::from(c.gap);
++    // The thickness centred on the middle pixel.
++    let half = (t / 2.0).floor();
++    let mid = |v: f32| v - half;
++    let mut rects = [[0.0f32; 4]; 5];
++    let mut n = 0;
++    let mut push = |r: [f32; 4]| {
++        rects[n] = r;
++        n += 1;
++    };
++    match c.shape {
++        // Circle
++        1 => {
++            let r_out = gap + size / 2.0 + t / 2.0 + 0.5;
++            let r_in = (r_out - t).max(0.0);
++            if c.outline {
++                ring(draw, cx + 0.5, cy + 0.5, r_in - 1.0, r_out + 1.0, OUTLINE);
++            }
++            ring(draw, cx + 0.5, cy + 0.5, r_in, r_out, color);
++        }
++        // Dot
++        2 => push([mid(cx), mid(cy), t, t]),
++        // Cross and T (no top arm)
++        shape => {
++            let left = [cx - gap - size, mid(cy), size, t];
++            let right = [cx + gap + 1.0, mid(cy), size, t];
++            let top = [mid(cx), cy - gap - size, t, size];
++            let bottom = [mid(cx), cy + gap + 1.0, t, size];
++            push(left);
++            push(right);
++            if shape != 3 {
++                push(top);
++            }
++            push(bottom);
++        }
++    }
++    if c.dot && c.shape != 2 {
++        push([mid(cx), mid(cy), t, t]);
++    }
++    let rects = &rects[..n];
++    if c.outline {
++        for r in rects {
++            draw.fill([r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, r[3] + 2.0], OUTLINE);
++        }
++    }
++    for r in rects {
++        draw.fill(*r, color);
++    }
++}
++
++/// A ring between radii `inner` and `outer`, as triangles.
++fn ring(draw: &mut dyn DrawContext, cx: f32, cy: f32, inner: f32, outer: f32, argb: u32) {
++    let mut tris = [[GuiVertex { pos: [0.0; 2], argb }; 3]; SEGMENTS * 2];
++    let at = |r: f32, i: usize| {
++        let a = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
++        [cx + r * a.cos(), cy + r * a.sin()]
++    };
++    let inner = inner.max(0.0);
++    for i in 0..SEGMENTS {
++        let (o0, o1, i0, i1) = (at(outer, i), at(outer, i + 1), at(inner, i), at(inner, i + 1));
++        let v = |pos| GuiVertex { pos, argb };
++        tris[i * 2] = [v(o0), v(o1), v(i1)];
++        tris[i * 2 + 1] = [v(o0), v(i1), v(i0)];
++    }
++    draw.triangles(&tris);
++}
+diff --git a/extras/mods/ultimate/src/hud.rs b/extras/mods/ultimate/src/hud.rs
+new file mode 100644
+index 0000000..6e1b971
+--- /dev/null
++++ b/extras/mods/ultimate/src/hud.rs
+@@ -0,0 +1,361 @@
++//! The HUDs, drawn after the game's HUD each frame. Each sits in a corner and stacks with the
++//! game's and other mods' boxes (`Corners`), giving way to F3 where it takes a corner. A frame
++//! formats its lines into one reused buffer and draws a few quads per box: no allocation.
++use crate::config::{COLORS, Hud, Place, Settings};
++use crate::state::State;
++use mod_api::{ClientHost, Corner, Corners, DrawContext};
++use std::fmt::Write as _;
++
++const LINE: f32 = 10.0;
++const PAD: f32 = 2.0;
++/// An item icon's side in a box.
++const ICON: f32 = 16.0;
++
++#[derive(Clone, Copy)]
++struct Style {
++    ink: u32,
++    shadow: bool,
++    background: u32,
++    glass: bool,
++}
++
++fn corner(p: Place) -> Option<Corner> {
++    match p {
++        Place::Off => None,
++        Place::TopLeft => Some(Corner::TopLeft),
++        Place::TopRight => Some(Corner::TopRight),
++        Place::BottomLeft => Some(Corner::BottomLeft),
++        Place::BottomRight => Some(Corner::BottomRight),
++    }
++}
++
++/// The box behind a HUD: frosted (Liquid Glass) while the frame has blurs left, else tinted.
++fn panel(draw: &mut dyn DrawContext, rect: [f32; 4], style: Style) {
++    if style.glass && draw.blur_region(rect, 3.0, Some(6.0)) {
++        // A lighter tint over the blur, and a hairline of light along the top edge.
++        let [a, ..] = style.background.to_be_bytes();
++        draw.fill(rect, u32::from(a / 2) << 24 | 0x00_10_10_18);
++        draw.fill([rect[0], rect[1], rect[2], 1.0], 0x40FF_FFFF);
++    } else if style.background >> 24 != 0 {
++        draw.fill(rect, style.background);
++    }
++}
++
++/// A box of `lines` (`\n`-separated) in `place`.
++fn text_box(
++    host: &dyn ClientHost,
++    draw: &mut dyn DrawContext,
++    corners: &mut Corners,
++    place: Place,
++    text: &str,
++    style: Style,
++) {
++    let Some(c) = corner(place) else { return };
++    if !host.native_corner_shown(c) || text.is_empty() {
++        return;
++    }
++    let lines = text.split('\n');
++    let (mut w, mut n) = (0.0f32, 0usize);
++    for l in lines.clone() {
++        w = w.max(draw.text_width(l));
++        n += 1;
++    }
++    let (bw, bh) = (w + PAD * 2.0, LINE * n as f32 + PAD);
++    let (x, y) = corners.place(c, bw, bh);
++    panel(draw, [x, y, bw, bh], style);
++    for (i, l) in lines.enumerate() {
++        draw.text(l, [x + PAD, y + PAD + LINE * i as f32], style.ink, style.shadow);
++    }
++}
++
++/// Vanilla's eight directions from a yaw (`Direction.fromYRot`'s four, with the diagonals).
++fn facing(yaw: f32) -> (&'static str, &'static str) {
++    let d = ((yaw.rem_euclid(360.0) + 22.5) / 45.0) as usize % 8;
++    [
++        ("South", "+Z"),
++        ("South West", "-X +Z"),
++        ("West", "-X"),
++        ("North West", "-X -Z"),
++        ("North", "-Z"),
++        ("North East", "+X -Z"),
++        ("East", "+X"),
++        ("South East", "+X +Z"),
++    ][d]
++}
++
++/// Durability as the item bar colours it, green to red.
++fn durability_color(left: u32, max: u32) -> u32 {
++    let f = if max == 0 {
++        1.0
++    } else {
++        left as f32 / max as f32
++    };
++    let hue = f.clamp(0.0, 1.0) / 3.0;
++    // HSV(hue, 1, 1) to RGB for hues from red (0) to green (1/3).
++    let h6 = hue * 6.0;
++    let x = 1.0 - (h6 % 2.0 - 1.0).abs();
++    let (r, g) = if h6 < 1.0 { (1.0, x) } else { (x, 1.0) };
++    0xFF00_0000 | (((r * 255.0) as u32) << 16) | (((g * 255.0) as u32) << 8)
++}
++
++/// Every HUD that is on, in the stacking order of [`Hud::ALL`].
++pub fn draw(
++    host: &dyn ClientHost,
++    draw: &mut dyn DrawContext,
++    corners: &mut Corners,
++    st: &mut State,
++    s: &Settings,
++) {
++    let alpha = (u32::from(s.opacity) * 255 / 100) << 24;
++    let style = Style {
++        ink: COLORS[usize::from(s.text_color) % COLORS.len()].0,
++        shadow: s.shadow,
++        background: alpha,
++        glass: s.glass,
++    };
++    let mut line = std::mem::take(&mut st.line);
++    let now = st.now();
++    for hud in Hud::ALL {
++        let place = s.hud(hud);
++        if place == Place::Off {
++            continue;
++        }
++        line.clear();
++        match hud {
++            Hud::Fps => {
++                let _ = write!(line, "FPS: {}", st.fps.shown);
++            }
++            Hud::Coords => {
++                let Some(player) = host.local_player() else {
++                    continue;
++                };
++                let entity = player.entity();
++                let (Some(p), Some([yaw, _])) = (entity.position(host), entity.rotation(host))
++                else {
++                    continue;
++                };
++                let (name, axis) = facing(yaw);
++                let _ = write!(
++                    line,
++                    "XYZ: {} {} {}\nFacing: {name} ({axis})",
++                    p[0].floor() as i64,
++                    p[1].floor() as i64,
++                    p[2].floor() as i64
++                );
++            }
++            Hud::Cps => {
++                let _ = write!(
++                    line,
++                    "CPS: {} | {}",
++                    st.cps[0].per_second(now),
++                    st.cps[1].per_second(now)
++                );
++            }
++            Hud::Ping => match (st.ping, &st.server) {
++                (Some(ms), Some(_)) => {
++                    let _ = write!(line, "Ping: {ms} ms");
++                }
++                _ => continue,
++            },
++            Hud::Server => match &st.server {
++                Some(address) => line.push_str(address),
++                None => continue,
++            },
++            Hud::Speed => {
++                let _ = write!(line, "Speed: {:.2} m/s", st.speed);
++            }
++            Hud::Combo => {
++                let _ = write!(line, "Combo: {}", st.combo);
++            }
++            Hud::Saturation => match st.saturation {
++                Some((food, sat)) => {
++                    let _ = write!(line, "Food: {food}  Saturation: {sat:.1}");
++                }
++                None => continue,
++            },
++            Hud::Day => match host.clock() {
++                Some(clock) => {
++                    let _ = write!(line, "Day {}", clock.day_time.div_euclid(24000));
++                }
++                None => continue,
++            },
++            Hud::Clock => {
++                let secs = std::time::SystemTime::now()
++                    .duration_since(std::time::UNIX_EPOCH)
++                    .map(|d| d.as_secs() as i64)
++                    .unwrap_or(0)
++                    + i64::from(s.utc_offset) * 60;
++                let minutes = secs.div_euclid(60).rem_euclid(24 * 60);
++                let _ = write!(line, "{:02}:{:02}", minutes / 60, minutes % 60);
++            }
++            Hud::Session => match st.session_seconds() {
++                Some(t) => {
++                    let _ = write!(line, "Session: {}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60);
++                }
++                None => continue,
++            },
++            Hud::Armor => {
++                armor(host, draw, corners, place, st, style, &mut line);
++                continue;
++            }
++            Hud::Held => {
++                held(host, draw, corners, place, st, style, &mut line);
++                continue;
++            }
++            Hud::Arrows => {
++                let _ = write!(line, "Arrows: {}", st.arrows);
++            }
++        }
++        text_box(host, draw, corners, place, &line, style);
++    }
++    if s.direction {
++        compass(host, draw, style, &mut line);
++    }
++    if s.cooldown {
++        cooldown_bar(host, draw, style);
++    }
++    st.line = line;
++}
++
++/// Each worn piece's icon and its uses left, head first.
++fn armor(
++    host: &dyn ClientHost,
++    draw: &mut dyn DrawContext,
++    corners: &mut Corners,
++    place: Place,
++    st: &State,
++    style: Style,
++    line: &mut String,
++) {
++    let Some(c) = corner(place) else { return };
++    let worn = st.armor.iter().flatten().count();
++    if worn == 0 || !host.native_corner_shown(c) {
++        return;
++    }
++    let mut w = 0.0f32;
++    for piece in st.armor.iter().flatten() {
++        line.clear();
++        if let Some(left) = piece.left {
++            let _ = write!(line, "{left}");
++        }
++        w = w.max(draw.text_width(line));
++    }
++    let (bw, bh) = (ICON + 4.0 + w + PAD * 2.0, (ICON + 1.0) * worn as f32 + PAD);
++    let (x, y) = corners.place(c, bw, bh);
++    panel(draw, [x, y, bw, bh], style);
++    for (i, piece) in st.armor.iter().flatten().enumerate() {
++        let py = y + PAD + (ICON + 1.0) * i as f32;
++        draw.gui_draw_item_with(&piece.stack, [x + PAD, py], Some(""));
++        if let (Some(left), Some(max)) = (piece.left, piece.max) {
++            line.clear();
++            let _ = write!(line, "{left}");
++            draw.text(
++                line,
++                [x + PAD + ICON + 4.0, py + 4.0],
++                durability_color(left, max),
++                style.shadow,
++            );
++        }
++    }
++}
++
++/// The held item's icon and how many of it the inventory holds.
++fn held(
++    host: &dyn ClientHost,
++    draw: &mut dyn DrawContext,
++    corners: &mut Corners,
++    place: Place,
++    st: &State,
++    style: Style,
++    line: &mut String,
++) {
++    let (Some(c), Some((stack, count))) = (corner(place), &st.held) else {
++        return;
++    };
++    if *count <= 1 || !host.native_corner_shown(c) {
++        return;
++    }
++    line.clear();
++    let _ = write!(line, "{count}");
++    let w = draw.text_width(line);
++    let (bw, bh) = (ICON + 4.0 + w + PAD * 2.0, ICON + PAD * 2.0);
++    let (x, y) = corners.place(c, bw, bh);
++    panel(draw, [x, y, bw, bh], style);
++    draw.gui_draw_item_with(stack, [x + PAD, y + PAD], Some(""));
++    draw.text(line, [x + PAD + ICON + 4.0, y + PAD + 4.0], style.ink, style.shadow);
++}
++
++/// A compass strip at the top centre: the eight directions sliding past a centre mark.
++fn compass(host: &dyn ClientHost, draw: &mut dyn DrawContext, style: Style, line: &mut String) {
++    let Some([yaw, _]) = host.local_rotation() else {
++        return;
++    };
++    let [sw, _] = draw.size();
++    let (w, h) = (140.0f32, 22.0f32);
++    let (x, y) = ((sw - w) / 2.0, 2.0);
++    panel(draw, [x, y, w, h], style);
++    // Bearing: 0 north, 90 east (Minecraft's yaw is 0 south, 90 west).
++    let bearing = (yaw + 180.0).rem_euclid(360.0);
++    let span = 75.0f32;
++    let cx = x + w / 2.0;
++    for (i, label) in ["N", "NE", "E", "SE", "S", "SW", "W", "NW"].iter().enumerate() {
++        let a = i as f32 * 45.0;
++        let delta = (a - bearing + 540.0).rem_euclid(360.0) - 180.0;
++        if delta.abs() > span {
++            continue;
++        }
++        let px = cx + delta / span * (w / 2.0 - 8.0);
++        let tw = draw.text_width(label);
++        let ink = if i % 2 == 0 { style.ink } else { 0xFFAA_AAAA };
++        draw.text(label, [px - tw / 2.0, y + 3.0], ink, style.shadow);
++    }
++    for step in -5..=5 {
++        let a = (bearing / 15.0).round() * 15.0 + step as f32 * 15.0;
++        let delta = a - bearing;
++        if delta.abs() > span {
++            continue;
++        }
++        let px = cx + delta / span * (w / 2.0 - 8.0);
++        draw.fill([px, y + 12.0, 1.0, 2.0], 0x80FF_FFFF);
++    }
++    draw.fill([cx - 0.5, y + 1.0, 1.0, 13.0], 0xFFFF_5555);
++    line.clear();
++    let _ = write!(line, "{}°", bearing.round() as i32 % 360);
++    let tw = draw.text_width(line);
++    draw.text(line, [cx - tw / 2.0, y + 14.0], style.ink, style.shadow);
++}
++
++/// The attack cooldown under the crosshair, while it charges.
++fn cooldown_bar(host: &dyn ClientHost, draw: &mut dyn DrawContext, style: Style) {
++    let Some(scale) = host.local_attack_strength_scale(0.0) else {
++        return;
++    };
++    if scale >= 1.0 {
++        return;
++    }
++    let [sw, sh] = draw.size();
++    let w = 40.0f32;
++    let (x, y) = (((sw - w) / 2.0).floor(), (sh / 2.0).floor() + 14.0);
++    draw.fill([x - 1.0, y - 1.0, w + 2.0, 4.0], 0xA000_0000);
++    draw.fill([x, y, w * scale.clamp(0.0, 1.0), 2.0], style.ink & 0x00FF_FFFF | 0xFF00_0000);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn facing_matches_vanilla_yaw() {
++        assert_eq!(facing(0.0).0, "South");
++        assert_eq!(facing(90.0).0, "West");
++        assert_eq!(facing(180.0).0, "North");
++        assert_eq!(facing(-90.0).0, "East");
++        assert_eq!(facing(45.0).0, "South West");
++    }
++
++    #[test]
++    fn durability_runs_green_to_red() {
++        assert_eq!(durability_color(10, 10), 0xFF00_FF00);
++        assert_eq!(durability_color(0, 10), 0xFFFF_0000);
++    }
++}
+diff --git a/extras/mods/ultimate/src/json.rs b/extras/mods/ultimate/src/json.rs
+new file mode 100644
+index 0000000..4ec9778
+--- /dev/null
++++ b/extras/mods/ultimate/src/json.rs
+@@ -0,0 +1,269 @@
++//! A flat JSON object of `"key": value` pairs, as `ultimate-client.json` keeps the settings: a
++//! value is a boolean, a number or a string. Nested values another writer added are skipped on
++//! read. Read and written only when the settings load or change, never per frame.
++use std::fmt::Write as _;
++
++#[derive(Clone, Debug, PartialEq)]
++pub enum Value {
++    Bool(bool),
++    Num(f64),
++    Str(String),
++}
++
++impl Value {
++    pub fn as_bool(&self) -> Option<bool> {
++        match self {
++            Self::Bool(b) => Some(*b),
++            Self::Num(n) => Some(*n != 0.0),
++            Self::Str(s) => match s.as_str() {
++                "true" | "on" => Some(true),
++                "false" | "off" => Some(false),
++                _ => None,
++            },
++        }
++    }
++
++    pub fn as_f64(&self) -> Option<f64> {
++        match self {
++            Self::Num(n) if n.is_finite() => Some(*n),
++            Self::Str(s) => s.trim().parse().ok(),
++            _ => None,
++        }
++    }
++
++    pub fn as_str(&self) -> Option<&str> {
++        match self {
++            Self::Str(s) => Some(s),
++            _ => None,
++        }
++    }
++}
++
++/// The pairs of the object `text` holds, in order. Anything that is not an object reads as none.
++pub fn parse(text: &str) -> Vec<(String, Value)> {
++    let mut p = Parser {
++        s: text.as_bytes(),
++        i: 0,
++    };
++    let mut out = Vec::new();
++    p.ws();
++    if !p.eat(b'{') {
++        return out;
++    }
++    loop {
++        p.ws();
++        if p.eat(b'}') {
++            break;
++        }
++        let Some(key) = p.string() else { break };
++        p.ws();
++        if !p.eat(b':') {
++            break;
++        }
++        p.ws();
++        match p.value() {
++            Some(Some(v)) => out.push((key, v)),
++            Some(None) => {}
++            None => break,
++        }
++        p.ws();
++        if p.eat(b',') {
++            continue;
++        }
++        p.ws();
++        if p.eat(b'}') {
++            break;
++        }
++        break;
++    }
++    out
++}
++
++struct Parser<'a> {
++    s: &'a [u8],
++    i: usize,
++}
++
++impl Parser<'_> {
++    fn peek(&self) -> Option<u8> {
++        self.s.get(self.i).copied()
++    }
++
++    fn eat(&mut self, c: u8) -> bool {
++        if self.peek() == Some(c) {
++            self.i += 1;
++            true
++        } else {
++            false
++        }
++    }
++
++    fn ws(&mut self) {
++        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
++            self.i += 1;
++        }
++    }
++
++    fn string(&mut self) -> Option<String> {
++        if !self.eat(b'"') {
++            return None;
++        }
++        let mut out = Vec::new();
++        loop {
++            let c = self.peek()?;
++            self.i += 1;
++            match c {
++                b'"' => break,
++                b'\\' => {
++                    let e = self.peek()?;
++                    self.i += 1;
++                    match e {
++                        b'n' => out.push(b'\n'),
++                        b't' => out.push(b'\t'),
++                        b'r' => out.push(b'\r'),
++                        b'b' => out.push(8),
++                        b'f' => out.push(12),
++                        b'u' => {
++                            let hex = self.s.get(self.i..self.i + 4)?;
++                            self.i += 4;
++                            let code = u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
++                            let ch = char::from_u32(code).unwrap_or('\u{FFFD}');
++                            let mut buf = [0; 4];
++                            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
++                        }
++                        other => out.push(other),
++                    }
++                }
++                other => out.push(other),
++            }
++        }
++        String::from_utf8(out).ok()
++    }
++
++    /// A value: `Some(None)` for one this file doesn't keep (null, an array, an object).
++    fn value(&mut self) -> Option<Option<Value>> {
++        match self.peek()? {
++            b'"' => self.string().map(|s| Some(Value::Str(s))),
++            b't' => self.word("true").then_some(Some(Value::Bool(true))),
++            b'f' => self.word("false").then_some(Some(Value::Bool(false))),
++            b'n' => self.word("null").then_some(None),
++            b'{' | b'[' => self.skip_nested().then_some(None),
++            _ => {
++                let start = self.i;
++                while matches!(
++                    self.peek(),
++                    Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
++                ) {
++                    self.i += 1;
++                }
++                let text = std::str::from_utf8(&self.s[start..self.i]).ok()?;
++                text.parse().ok().map(|n| Some(Value::Num(n)))
++            }
++        }
++    }
++
++    fn word(&mut self, w: &str) -> bool {
++        if self.s[self.i..].starts_with(w.as_bytes()) {
++            self.i += w.len();
++            true
++        } else {
++            false
++        }
++    }
++
++    fn skip_nested(&mut self) -> bool {
++        let mut depth = 0usize;
++        while let Some(c) = self.peek() {
++            match c {
++                b'"' => {
++                    if self.string().is_none() {
++                        return false;
++                    }
++                    continue;
++                }
++                b'{' | b'[' => depth += 1,
++                b'}' | b']' => {
++                    depth = depth.saturating_sub(1);
++                    if depth == 0 {
++                        self.i += 1;
++                        return true;
++                    }
++                }
++                _ => {}
++            }
++            self.i += 1;
++        }
++        false
++    }
++}
++
++/// Writes `pairs` as a JSON object, one pair a line.
++pub fn write(pairs: &[(String, Value)]) -> String {
++    let mut out = String::from("{\n");
++    for (n, (key, value)) in pairs.iter().enumerate() {
++        out.push_str("  ");
++        quote(&mut out, key);
++        out.push_str(": ");
++        match value {
++            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
++            Value::Num(v) if v.is_finite() => {
++                if v.fract() == 0.0 && v.abs() < 1e15 {
++                    let _ = write!(out, "{}", *v as i64);
++                } else {
++                    let _ = write!(out, "{v}");
++                }
++            }
++            Value::Num(_) => out.push('0'),
++            Value::Str(s) => quote(&mut out, s),
++        }
++        if n + 1 < pairs.len() {
++            out.push(',');
++        }
++        out.push('\n');
++    }
++    out.push_str("}\n");
++    out
++}
++
++fn quote(out: &mut String, s: &str) {
++    out.push('"');
++    for c in s.chars() {
++        match c {
++            '"' => out.push_str("\\\""),
++            '\\' => out.push_str("\\\\"),
++            '\n' => out.push_str("\\n"),
++            '\r' => out.push_str("\\r"),
++            '\t' => out.push_str("\\t"),
++            c if (c as u32) < 0x20 => {
++                let _ = write!(out, "\\u{:04x}", c as u32);
++            }
++            c => out.push(c),
++        }
++    }
++    out.push('"');
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn reads_what_it_writes_and_skips_nested_values() {
++        let pairs = vec![
++            ("hud.fps".to_owned(), Value::Str("top_left".into())),
++            ("crosshair.enabled".to_owned(), Value::Bool(true)),
++            ("zoom.level".to_owned(), Value::Num(4.5)),
++            ("crosshair.size".to_owned(), Value::Num(5.0)),
++        ];
++        assert_eq!(parse(&write(&pairs)), pairs);
++        let text = r#"{"a": [1, {"b": "}"}], "c": null, "d": "x\"y", "e": -2}"#;
++        assert_eq!(
++            parse(text),
++            vec![
++                ("d".to_owned(), Value::Str("x\"y".into())),
++                ("e".to_owned(), Value::Num(-2.0))
++            ]
++        );
++        assert!(parse("not json").is_empty());
++    }
++}
+diff --git a/extras/mods/ultimate/src/lib.rs b/extras/mods/ultimate/src/lib.rs
+new file mode 100644
+index 0000000..8cbd477
+--- /dev/null
++++ b/extras/mods/ultimate/src/lib.rs
+@@ -0,0 +1,202 @@
++//! Ultimate Client in Horizon (Blockintouch): the client's HUDs, custom crosshair and zoom, compiled
++//! into the game as a built-in client mod (`ultimate_client`), since the iPad game can load no
++//! native or WebAssembly mod at run time. Its menu is the pause menu's "Ultimate Client" page;
++//! its settings are `ultimate-client.json` in the game folder.
++//!
++//! Cost: every feature is off by default, and each hook first reads one atomic of which features
++//! are on; with none on, a frame does nothing more. The HUDs gather what needs a copy from the game
++//! once a client tick, and a frame formats into one reused buffer.
++#![forbid(unsafe_code)]
++
++mod config;
++mod crosshair;
++mod hud;
++mod json;
++mod menu;
++mod state;
++mod zoom;
++
++use config::active;
++use mod_api::{
++    ClientHost, ClientTickPostEvent, Flow, GuiLayerPreEvent, Hooks, KeyConflictContext,
++    KeyRegistration, ModEntry, MouseButtonPreEvent, MouseScrollingEvent, RegistrationContext,
++    Registrar, RenderFramePreEvent, RenderGuiPostEvent, Side, TouchButtonSpec, ZoomEvent,
++};
++use std::sync::{Mutex, MutexGuard};
++
++/// The mod's id.
++pub const ID: &str = "ultimate_client";
++
++/// Embedded manifest.
++pub const MANIFEST_TOML: &str = include_str!("../horizon-mod.toml");
++
++/// The built-in identity descriptor for `horizon-mod-host`.
++pub const BUILT: mod_api::__private::native::BuiltMod = mod_api::__private::native::BuiltMod {
++    id: ID,
++    version: "0.1.0",
++    side: Side::Client,
++};
++
++/// The mod's entry, for `horizon_mod_host::BuiltinMod`.
++pub fn entry() -> ModEntry {
++    ModEntry::new(ID, Box::new(Ultimate::default()))
++}
++
++/// No setting came from an older build of the game.
++pub fn legacy_preferences(
++    _text: &str,
++    _setting: &mut dyn FnMut(&str, bool),
++    _binding: &mut dyn FnMut(&str, String),
++) {
++}
++
++/// The game's own hooks: the game folder, for the settings file.
++struct GameHooks;
++
++impl horizon_hooks::Hooks for GameHooks {
++    fn started(&self, game: &horizon_hooks::Started<'_>) {
++        config::set_dir(game.game_dir);
++    }
++}
++
++static GAME_HOOKS: GameHooks = GameHooks;
++static MENU: menu::Menu = menu::Menu;
++static LANG: [(&str, &str); 1] = [("en_us", include_str!("../assets/lang/en_us.json"))];
++
++/// Registers the menu page, its text and the game hooks. Call before the game starts, with
++/// the built-in mod (`horizon_mod_host::register_builtin`).
++pub fn register() {
++    let results = [
++        horizon_hooks::register(&GAME_HOOKS),
++        horizon_hooks::pages::register(&MENU),
++        horizon_hooks::lang::register(&LANG),
++    ];
++    for r in results {
++        if let Err(e) = r {
++            eprintln!("Ultimate Client: {e}");
++        }
++    }
++}
++
++#[derive(Default)]
++struct Ultimate {
++    // Never held across a host call that could fire another of this mod's hooks.
++    state: Mutex<state::State>,
++}
++
++impl Ultimate {
++    fn state(&self) -> MutexGuard<'_, state::State> {
++        self.state.lock().unwrap_or_else(|e| e.into_inner())
++    }
++
++    /// Follows the zoom key: held, and presses since the last call (taken only in toggle mode).
++    fn follow_zoom(&self, host: &mut dyn ClientHost, s: &config::Settings) {
++        let down = host.is_down(ID, zoom::KEY);
++        let mut clicks = 0;
++        if s.zoom.toggle {
++            while clicks < 8 && host.consume_click(ID, zoom::KEY) {
++                clicks += 1;
++            }
++        }
++        let playing = host.playing();
++        self.state().zoom.follow(&s.zoom, down, clicks, playing);
++    }
++}
++
++#[mod_api::horizon_mod]
++impl Hooks for Ultimate {
++    fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
++        r.register_key_mapping(
++            KeyRegistration::new(zoom::KEY, zoom::DEFAULT_KEY)
++                .label("key.ultimate_client.zoom")
++                .context(KeyConflictContext::InGame),
++        );
++        // The touch layout's button exists from the start only when zoom was on then.
++        let s = config::get();
++        if s.zoom.enabled && s.zoom.button {
++            let _ = r.register_touch_button(TouchButtonSpec::new("zoom", zoom::KEY, "Zoom"));
++        }
++    }
++
++    fn render_frame_pre(&self, _host: &mut dyn ClientHost, event: &mut RenderFramePreEvent) {
++        if config::active() & active::HUD == 0 {
++            return;
++        }
++        self.state().fps.frame(event.elapsed.as_secs_f64());
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
++        let bits = config::active();
++        if bits == 0 {
++            return;
++        }
++        let s = config::get();
++        if bits & active::ZOOM != 0 {
++            self.follow_zoom(host, &s);
++        }
++        if bits & active::HUD != 0 {
++            self.state().tick(&*host, &s);
++        }
++    }
++
++    fn zoom(&self, host: &dyn ClientHost, _: &mut ZoomEvent) -> Option<mod_api::Zoom> {
++        if config::active() & active::ZOOM == 0 {
++            return None;
++        }
++        let s = config::get();
++        let down = host.is_down(ID, zoom::KEY);
++        let playing = host.playing();
++        let mut st = self.state();
++        // Toggle presses are taken by the tick, which has the host to take them with.
++        st.zoom.follow(&s.zoom, down || s.zoom.toggle, 0, playing);
++        st.zoom.view(&s.zoom)
++    }
++
++    /// While zooming, the wheel changes the zoom instead of the hotbar slot.
++    fn mouse_scrolling(&self, host: &mut dyn ClientHost, event: &mut MouseScrollingEvent) -> Flow {
++        if config::active() & active::ZOOM == 0 {
++            return Flow::Continue;
++        }
++        let s = config::get();
++        self.follow_zoom(host, &s);
++        if self.state().zoom.wheel(&s.zoom, event.scroll[1] as f32) {
++            Flow::Cancel
++        } else {
++            Flow::Continue
++        }
++    }
++
++    /// Mouse clicks for the CPS counter and the combo, as they happen.
++    fn mouse_button_pre(&self, host: &mut dyn ClientHost, event: &mut MouseButtonPreEvent) -> Flow {
++        if config::active() & active::HUD == 0 || !event.pressed || !(0..=1).contains(&event.button)
++        {
++            return Flow::Continue;
++        }
++        if !host.playing() {
++            return Flow::Continue;
++        }
++        let on_entity = event.button == 0 && host.crosshair_living();
++        self.state().mouse_click(event.button as usize, on_entity);
++        Flow::Continue
++    }
++
++    /// The custom crosshair in place of vanilla's.
++    fn gui_layer_pre(&self, _host: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> Flow {
++        if config::active() & active::CROSSHAIR == 0
++            || !matches!(event.layer, "minecraft:crosshair" | "crosshair") {
++            return Flow::Continue;
++        }
++        let s = config::get();
++        crosshair::draw(&mut *event.draw, &s.crosshair);
++        Flow::Cancel
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
++        if config::active() & active::HUD == 0 {
++            return;
++        }
++        let s = config::get();
++        let mut st = self.state();
++        hud::draw(host, &mut *event.draw, &mut *event.corners, &mut st, &s);
++    }
++}
+diff --git a/extras/mods/ultimate/src/menu.rs b/extras/mods/ultimate/src/menu.rs
+new file mode 100644
+index 0000000..6d55098
+--- /dev/null
++++ b/extras/mods/ultimate/src/menu.rs
+@@ -0,0 +1,321 @@
++//! The menu: an "Ultimate Client" button on the pause menu opening a page of every setting, drawn
++//! by the game with its own widgets (so it works by touch, mouse, keyboard and controller). Each
++//! change is saved to `ultimate-client.json` at once.
++use crate::config::{self, COLORS, Hud, Place, SHAPES, Settings};
++use horizon_hooks::pages::{Act, Label, Page, Place as PagePlace, Row};
++
++#[derive(Clone, Copy)]
++enum Item {
++    Heading(&'static str),
++    Note(&'static str),
++    Hud(Hud),
++    Direction,
++    Cooldown,
++    Opacity,
++    TextColor,
++    Shadow,
++    Glass,
++    CrossOn,
++    CrossShape,
++    CrossSize,
++    CrossGap,
++    CrossThickness,
++    CrossColor,
++    CrossOutline,
++    CrossDot,
++    ZoomOn,
++    ZoomLevel,
++    ZoomSmooth,
++    ZoomScroll,
++    ZoomSensitivity,
++    ZoomToggle,
++    ZoomButton,
++}
++
++const ITEMS: &[Item] = &[
++    Item::Note("ultimate.note"),
++    Item::Heading("ultimate.header.hud"),
++    Item::Hud(Hud::Fps),
++    Item::Hud(Hud::Coords),
++    Item::Direction,
++    Item::Hud(Hud::Cps),
++    Item::Hud(Hud::Ping),
++    Item::Hud(Hud::Server),
++    Item::Hud(Hud::Speed),
++    Item::Hud(Hud::Combo),
++    Item::Hud(Hud::Saturation),
++    Item::Hud(Hud::Day),
++    Item::Hud(Hud::Clock),
++    Item::Hud(Hud::Session),
++    Item::Hud(Hud::Armor),
++    Item::Hud(Hud::Held),
++    Item::Hud(Hud::Arrows),
++    Item::Cooldown,
++    Item::Heading("ultimate.header.style"),
++    Item::Glass,
++    Item::Opacity,
++    Item::TextColor,
++    Item::Shadow,
++    Item::Heading("ultimate.header.crosshair"),
++    Item::CrossOn,
++    Item::CrossShape,
++    Item::CrossSize,
++    Item::CrossGap,
++    Item::CrossThickness,
++    Item::CrossColor,
++    Item::CrossOutline,
++    Item::CrossDot,
++    Item::Heading("ultimate.header.zoom"),
++    Item::ZoomOn,
++    Item::ZoomLevel,
++    Item::ZoomSmooth,
++    Item::ZoomScroll,
++    Item::ZoomSensitivity,
++    Item::ZoomToggle,
++    Item::ZoomButton,
++];
++
++fn toggle(label: &'static str, on: bool) -> Row {
++    Row::Toggle { label, on }
++}
++
++fn cycle(label: &'static str, key: &'static str) -> Row {
++    Row::Cycle {
++        label,
++        value: Label::Key(key),
++    }
++}
++
++fn slider(label: &'static str, value: f32, text: String) -> Row {
++    Row::Slider {
++        label,
++        value: value.clamp(0.0, 1.0),
++        text: Label::Value(text),
++    }
++}
++
++/// `v` stepped by one through `0..n` (`back`: down).
++fn step(v: u8, n: usize, back: bool) -> u8 {
++    let n = n.max(1);
++    let v = usize::from(v) % n;
++    (if back { (v + n - 1) % n } else { (v + 1) % n }) as u8
++}
++
++/// A slider position to a whole value in `lo..=hi`.
++fn whole(pos: f32, lo: u8, hi: u8) -> u8 {
++    let span = f32::from(hi - lo);
++    (f32::from(lo) + (pos.clamp(0.0, 1.0) * span).round()) as u8
++}
++
++/// The zoom level's slider: 1.5 to 30 in half steps.
++fn zoom_pos(level: f32) -> f32 {
++    (level - 1.5) / 28.5
++}
++
++fn zoom_level(pos: f32) -> f32 {
++    ((1.5 + pos.clamp(0.0, 1.0) * 28.5) * 2.0).round() / 2.0
++}
++
++fn row(item: Item, s: &Settings) -> Row {
++    let c = &s.crosshair;
++    let z = &s.zoom;
++    match item {
++        Item::Heading(key) => Row::Heading(key),
++        Item::Note(key) => Row::text(horizon_hooks_text(key)).quiet(),
++        Item::Hud(hud) => cycle(hud.label(), s.hud(hud).key()),
++        Item::Direction => toggle("ultimate.hud.direction", s.direction),
++        Item::Cooldown => toggle("ultimate.hud.cooldown_bar", s.cooldown),
++        Item::Opacity => slider(
++            "ultimate.style.opacity",
++            f32::from(s.opacity) / 100.0,
++            format!("{}%", s.opacity),
++        ),
++        Item::TextColor => cycle(
++            "ultimate.style.text_color",
++            COLORS[usize::from(s.text_color) % COLORS.len()].1,
++        ),
++        Item::Shadow => toggle("ultimate.style.shadow", s.shadow),
++        Item::Glass => toggle("ultimate.style.glass", s.glass),
++        Item::CrossOn => toggle("ultimate.crosshair.enabled", c.enabled),
++        Item::CrossShape => cycle(
++            "ultimate.crosshair.shape",
++            SHAPES[usize::from(c.shape) % SHAPES.len()].1,
++        ),
++        Item::CrossSize => slider(
++            "ultimate.crosshair.size",
++            f32::from(c.size - 1) / 19.0,
++            c.size.to_string(),
++        ),
++        Item::CrossGap => slider(
++            "ultimate.crosshair.gap",
++            f32::from(c.gap) / 10.0,
++            c.gap.to_string(),
++        ),
++        Item::CrossThickness => slider(
++            "ultimate.crosshair.thickness",
++            f32::from(c.thickness - 1) / 3.0,
++            c.thickness.to_string(),
++        ),
++        Item::CrossColor => cycle(
++            "ultimate.crosshair.color",
++            COLORS[usize::from(c.color) % COLORS.len()].1,
++        ),
++        Item::CrossOutline => toggle("ultimate.crosshair.outline", c.outline),
++        Item::CrossDot => toggle("ultimate.crosshair.dot", c.dot),
++        Item::ZoomOn => toggle("ultimate.zoom.enabled", z.enabled),
++        Item::ZoomLevel => slider(
++            "ultimate.zoom.level",
++            zoom_pos(z.level),
++            format!("{:.1}x", z.level),
++        ),
++        Item::ZoomSmooth => toggle("ultimate.zoom.smooth", z.smooth),
++        Item::ZoomScroll => toggle("ultimate.zoom.scroll", z.scroll),
++        Item::ZoomSensitivity => toggle("ultimate.zoom.sensitivity", z.sensitivity),
++        Item::ZoomToggle => toggle("ultimate.zoom.toggle", z.toggle),
++        Item::ZoomButton => toggle("ultimate.zoom.touch_button", z.button),
++    }
++}
++
++/// The note's text, in English: a `Text` row takes text as it is, not a key.
++fn horizon_hooks_text(key: &str) -> &'static str {
++    match key {
++        "ultimate.note" => {
++            "Every feature is off until you turn it on. Saved to ultimate-client.json in this game folder; Blockintouch's Horizon Setup edits the same file."
++        }
++        _ => "",
++    }
++}
++
++fn apply(item: Item, act: &Act, s: &mut Settings) {
++    let back = matches!(act, Act::PressBack);
++    let press = matches!(act, Act::Press | Act::PressBack);
++    let slide = match act {
++        Act::Slide(v) => Some(*v),
++        _ => None,
++    };
++    let c = &mut s.crosshair;
++    let z = &mut s.zoom;
++    match item {
++        Item::Heading(_) | Item::Note(_) => {}
++        Item::Hud(hud) if press => {
++            let p = &mut s.huds[hud.index()];
++            // From off, the first press puts it in its home corner.
++            *p = if *p == Place::Off && !back {
++                hud.home()
++            } else {
++                p.step(back)
++            };
++        }
++        Item::Direction if press => s.direction = !s.direction,
++        Item::Cooldown if press => s.cooldown = !s.cooldown,
++        Item::Opacity => {
++            if let Some(v) = slide {
++                s.opacity = whole(v, 0, 100);
++            }
++        }
++        Item::TextColor if press => s.text_color = step(s.text_color, COLORS.len(), back),
++        Item::Shadow if press => s.shadow = !s.shadow,
++        Item::Glass if press => s.glass = !s.glass,
++        Item::CrossOn if press => c.enabled = !c.enabled,
++        Item::CrossShape if press => c.shape = step(c.shape, SHAPES.len(), back),
++        Item::CrossSize => {
++            if let Some(v) = slide {
++                c.size = whole(v, 1, 20);
++            }
++        }
++        Item::CrossGap => {
++            if let Some(v) = slide {
++                c.gap = whole(v, 0, 10);
++            }
++        }
++        Item::CrossThickness => {
++            if let Some(v) = slide {
++                c.thickness = whole(v, 1, 4);
++            }
++        }
++        Item::CrossColor if press => c.color = step(c.color, COLORS.len(), back),
++        Item::CrossOutline if press => c.outline = !c.outline,
++        Item::CrossDot if press => c.dot = !c.dot,
++        Item::ZoomOn if press => z.enabled = !z.enabled,
++        Item::ZoomLevel => {
++            if let Some(v) = slide {
++                z.level = zoom_level(v);
++            }
++        }
++        Item::ZoomSmooth if press => z.smooth = !z.smooth,
++        Item::ZoomScroll if press => z.scroll = !z.scroll,
++        Item::ZoomSensitivity if press => z.sensitivity = !z.sensitivity,
++        Item::ZoomToggle if press => z.toggle = !z.toggle,
++        Item::ZoomButton if press => z.button = !z.button,
++        _ => {}
++    }
++}
++
++pub struct Menu;
++
++impl Page for Menu {
++    fn id(&self) -> &'static str {
++        "ultimate_client.menu"
++    }
++
++    fn title(&self) -> &'static str {
++        "ultimate.title"
++    }
++
++    fn place(&self) -> PagePlace {
++        PagePlace::Pause
++    }
++
++    fn rows(&self, rows: &mut Vec<Row>) {
++        let s = config::get();
++        rows.extend(ITEMS.iter().map(|item| row(*item, &s)));
++    }
++
++    fn act(&self, row: usize, act: Act) {
++        let Some(item) = ITEMS.get(row).copied() else {
++            return;
++        };
++        let before = config::get();
++        let mut after = before;
++        apply(item, &act, &mut after);
++        if after != before {
++            config::update(|s| *s = after);
++        }
++    }
++
++    fn tooltip(&self, row: usize) -> Option<Label> {
++        let key = match ITEMS.get(row)? {
++            Item::Glass => "ultimate.style.glass.tooltip",
++            Item::ZoomToggle => "ultimate.zoom.toggle.tooltip",
++            Item::ZoomButton => "ultimate.zoom.touch_button.tooltip",
++            Item::Hud(Hud::Combo) => "ultimate.hud.combo.tooltip",
++            Item::Hud(_) => "ultimate.hud.place.tooltip",
++            _ => return None,
++        };
++        Some(Label::Key(key))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn every_row_acts_on_its_own_setting() {
++        let mut s = Settings::default();
++        apply(Item::Hud(Hud::Clock), &Act::Press, &mut s);
++        assert_eq!(s.hud(Hud::Clock), Place::TopRight);
++        apply(Item::Hud(Hud::Clock), &Act::PressBack, &mut s);
++        assert_eq!(s.hud(Hud::Clock), Place::TopLeft);
++        apply(Item::CrossSize, &Act::Slide(1.0), &mut s);
++        assert_eq!(s.crosshair.size, 20);
++        apply(Item::ZoomLevel, &Act::Slide(0.0), &mut s);
++        assert_eq!(s.zoom.level, 1.5);
++        assert_eq!(zoom_level(zoom_pos(4.0)), 4.0);
++        let mut rows = Vec::new();
++        for item in ITEMS {
++            rows.push(row(*item, &s));
++        }
++        assert_eq!(rows.len(), ITEMS.len());
++    }
++}
+diff --git a/extras/mods/ultimate/src/state.rs b/extras/mods/ultimate/src/state.rs
+new file mode 100644
+index 0000000..a70c7bc
+--- /dev/null
++++ b/extras/mods/ultimate/src/state.rs
+@@ -0,0 +1,275 @@
++//! What the HUDs show, gathered where it is cheap: clicks as they happen, the frame counter each
++//! frame, everything that needs a copy from the game (armour, the inventory, the server) once a
++//! client tick and only for the HUDs that are on. A frame then reads these fields and allocates
++//! nothing.
++use crate::config::{Hud, Place, Settings};
++use mod_api::{ClientHost, EquipmentSlot, Identifier, ItemStack};
++use std::time::Instant;
++
++/// Clicks in the last second, from a ring of their times.
++#[derive(Default)]
++pub struct Clicks {
++    at: [f64; 32],
++    next: usize,
++}
++
++impl Clicks {
++    pub fn click(&mut self, now: f64) {
++        self.at[self.next] = now;
++        self.next = (self.next + 1) % self.at.len();
++    }
++
++    pub fn per_second(&self, now: f64) -> u32 {
++        self.at
++            .iter()
++            .filter(|t| **t > 0.0 && now - **t <= 1.0)
++            .count() as u32
++    }
++}
++
++/// Frames drawn in the last whole second.
++#[derive(Default)]
++pub struct Fps {
++    frames: u32,
++    window: f64,
++    pub shown: u32,
++}
++
++impl Fps {
++    pub fn frame(&mut self, seconds: f64) {
++        self.frames += 1;
++        self.window += seconds;
++        if self.window >= 1.0 {
++            self.shown = (f64::from(self.frames) / self.window).round() as u32;
++            self.frames = 0;
++            self.window = 0.0;
++        }
++    }
++}
++
++/// One worn piece: its stack, as last read, and the uses it has left.
++pub struct Piece {
++    pub stack: ItemStack,
++    pub left: Option<u32>,
++    pub max: Option<u32>,
++}
++
++pub struct State {
++    started: Instant,
++    pub fps: Fps,
++    /// Attack and use.
++    pub cps: [Clicks; 2],
++    /// The attack mapping as the last tick saw it (touch taps reach it, not the mouse hook).
++    attack_down: bool,
++    use_down: bool,
++    /// A mouse click was heard: the mouse hook counts clicks, not the tick's mapping reads.
++    mouse_seen: bool,
++    pub speed: f64,
++    last_pos: Option<[f64; 3]>,
++    pub combo: u32,
++    last_hit: f64,
++    last_health: Option<f32>,
++    session: Option<Instant>,
++    /// Head, chest, legs, feet.
++    pub armor: [Option<Piece>; 4],
++    pub held: Option<(ItemStack, u32)>,
++    pub arrows: u32,
++    arrow_keys: Option<Vec<mod_api::ItemKey>>,
++    pub ping: Option<u32>,
++    pub server: Option<String>,
++    pub saturation: Option<(i32, f32)>,
++    ticks: u32,
++    pub zoom: crate::zoom::State,
++    /// Reused for every line a frame draws.
++    pub line: String,
++}
++
++impl Default for State {
++    fn default() -> Self {
++        Self {
++            started: Instant::now(),
++            fps: Fps::default(),
++            cps: Default::default(),
++            attack_down: false,
++            use_down: false,
++            mouse_seen: false,
++            speed: 0.0,
++            last_pos: None,
++            combo: 0,
++            last_hit: 0.0,
++            last_health: None,
++            session: None,
++            armor: Default::default(),
++            held: None,
++            arrows: 0,
++            arrow_keys: None,
++            ping: None,
++            server: None,
++            saturation: None,
++            ticks: 0,
++            zoom: Default::default(),
++            line: String::with_capacity(64),
++        }
++    }
++}
++
++const ARMOR_SLOTS: [EquipmentSlot; 4] = [
++    EquipmentSlot::Head,
++    EquipmentSlot::Chest,
++    EquipmentSlot::Legs,
++    EquipmentSlot::Feet,
++];
++
++impl State {
++    pub fn now(&self) -> f64 {
++        self.started.elapsed().as_secs_f64()
++    }
++
++    /// Seconds in this world.
++    pub fn session_seconds(&self) -> Option<u64> {
++        self.session.map(|s| s.elapsed().as_secs())
++    }
++
++    /// A mouse press of attack (0) or use (1) while playing.
++    pub fn mouse_click(&mut self, button: usize, on_entity: bool) {
++        self.mouse_seen = true;
++        self.click(button, on_entity);
++    }
++
++    /// A press of attack (0) or use (1) while playing.
++    pub fn click(&mut self, button: usize, on_entity: bool) {
++        let now = self.now();
++        if let Some(c) = self.cps.get_mut(button) {
++            c.click(now);
++        }
++        if button == 0 && on_entity {
++            if now - self.last_hit > 3.0 {
++                self.combo = 0;
++            }
++            self.combo += 1;
++            self.last_hit = now;
++        }
++    }
++
++    /// Once a client tick, for the HUDs that are on.
++    pub fn tick(&mut self, host: &dyn ClientHost, s: &Settings) {
++        self.ticks = self.ticks.wrapping_add(1);
++        let on = |h: Hud| s.hud(h) != Place::Off;
++        let player = host.local_player();
++        let Some(player) = player else {
++            self.session = None;
++            self.last_pos = None;
++            self.combo = 0;
++            return;
++        };
++        if self.session.is_none() {
++            self.session = Some(Instant::now());
++        }
++        let entity = player.entity();
++        if on(Hud::Speed) {
++            let pos = entity.position(host);
++            if let (Some(p), Some(last)) = (pos, self.last_pos) {
++                let (dx, dz) = (p[0] - last[0], p[2] - last[2]);
++                let bps = (dx * dx + dz * dz).sqrt() * 20.0;
++                // A teleport reads 0, not thousands.
++                let bps = if bps > 200.0 { 0.0 } else { bps };
++                self.speed += (bps - self.speed) * 0.3;
++            }
++            self.last_pos = pos;
++        }
++        if (on(Hud::Cps) || on(Hud::Combo)) && !self.mouse_seen {
++            // Touch taps and controller presses set the mappings without a mouse event.
++            let held = |name: &str| {
++                host.mapping(name)
++                    .ok()
++                    .flatten()
++                    .is_some_and(|m| m.down)
++            };
++            let (attack, use_) = (held("key.attack"), held("key.use"));
++            if attack && !self.attack_down && host.playing() {
++                let on_entity = host.crosshair_living();
++                self.click(0, on_entity);
++            }
++            if use_ && !self.use_down && host.playing() {
++                self.click(1, false);
++            }
++            self.attack_down = attack;
++            self.use_down = use_;
++        }
++        if on(Hud::Combo) {
++            let health = host.client_living_snapshot(entity).and_then(|l| l.health);
++            if let (Some(h), Some(last)) = (health, self.last_health)
++                && h < last
++            {
++                self.combo = 0;
++            }
++            self.last_health = health;
++            if self.now() - self.last_hit > 3.0 {
++                self.combo = 0;
++            }
++        }
++        if on(Hud::Armor) {
++            for (i, slot) in ARMOR_SLOTS.into_iter().enumerate() {
++                let stack = host.local_equipment(slot);
++                let same = match (&self.armor[i], &stack) {
++                    (Some(p), Some(s)) => {
++                        p.stack.item() == s.item() && p.stack.damage() == s.damage()
++                    }
++                    (None, None) => true,
++                    _ => false,
++                };
++                if !same {
++                    self.armor[i] = stack.map(|stack| {
++                        let max = host.max_damage(stack.item()).filter(|m| *m > 0);
++                        let left = max.map(|m| m.saturating_sub(stack.damage()));
++                        Piece { stack, left, max }
++                    });
++                }
++            }
++        }
++        // The inventory is a copy: read it every fourth tick, and only for its HUDs.
++        if (on(Hud::Held) || on(Hud::Arrows)) && self.ticks % 4 == 0 {
++            if self.arrow_keys.is_none() {
++                let keys = ["minecraft:arrow", "minecraft:spectral_arrow", "minecraft:tipped_arrow"]
++                    .iter()
++                    .filter_map(|id| Identifier::parse(id).ok())
++                    .filter_map(|id| host.item_key(&id))
++                    .collect();
++                self.arrow_keys = Some(keys);
++            }
++            let held = host.local_equipment(EquipmentSlot::MainHand);
++            let mut held_count = 0;
++            let mut arrows = 0;
++            if let Some(stacks) = host.local_inventory() {
++                for stack in stacks.iter().flatten() {
++                    if let Some(h) = &held
++                        && h.item() == stack.item()
++                    {
++                        held_count += stack.count();
++                    }
++                    if let Some(keys) = &self.arrow_keys
++                        && keys.iter().any(|k| *k == stack.item())
++                    {
++                        arrows += stack.count();
++                    }
++                }
++            }
++            self.arrows = arrows;
++            self.held = held.map(|h| {
++                let n = held_count.max(h.count());
++                (h, n)
++            });
++        }
++        if on(Hud::Saturation) {
++            self.saturation = player.food(host).map(|f| (f.level, f.saturation));
++        }
++        if (on(Hud::Ping) || on(Hud::Server)) && self.ticks % 20 == 1 {
++            let session = host.client_session();
++            self.ping = session.client_latency();
++            self.server = session
++                .client_server()
++                .filter(|s| !s.integrated_local)
++                .and_then(|s| s.address);
++        }
++    }
++}
+diff --git a/extras/mods/ultimate/src/zoom.rs b/extras/mods/ultimate/src/zoom.rs
+new file mode 100644
+index 0000000..fd43a7e
+--- /dev/null
++++ b/extras/mods/ultimate/src/zoom.rs
+@@ -0,0 +1,104 @@
++//! Zoom: hold the key (C by default, or the touch layout's Zoom button) to zoom in; the mouse wheel
++//! changes the zoom while it is held. With Toggle on, a press zooms in and the next zooms out.
++use crate::config::Zoom as Settings;
++
++/// The key mapping's id within the mod.
++pub const KEY: &str = "zoom";
++pub const DEFAULT_KEY: &str = "key.keyboard.c";
++const MIN: f32 = 1.25;
++const MAX: f32 = 30.0;
++/// Each wheel step multiplies the zoom by this.
++const STEP: f32 = 1.25;
++
++#[derive(Debug, Default)]
++pub struct State {
++    /// The zoom in effect, none while not zooming.
++    factor: Option<f32>,
++    /// Toggle mode: zoomed in by a press.
++    latched: bool,
++}
++
++impl State {
++    /// Follows the key each tick and at each zoom ask: `down` it is held, `clicks` presses since
++    /// the last call, `can_start` playing with nothing over the world.
++    pub fn follow(&mut self, s: &Settings, down: bool, clicks: u32, can_start: bool) {
++        if !s.enabled {
++            *self = Self::default();
++            return;
++        }
++        let wanted = if s.toggle {
++            if clicks % 2 == 1 {
++                self.latched = !self.latched;
++            }
++            self.latched
++        } else {
++            self.latched = false;
++            down
++        };
++        match (wanted, self.factor) {
++            (false, _) => self.factor = None,
++            (true, None) if can_start => self.factor = Some(s.level.clamp(MIN, MAX)),
++            _ => {}
++        }
++    }
++
++    /// Wheel steps while zooming: true when they change the zoom instead of the hotbar.
++    pub fn wheel(&mut self, s: &Settings, steps: f32) -> bool {
++        if !s.scroll || steps == 0.0 {
++            return false;
++        }
++        let Some(f) = &mut self.factor else {
++            return false;
++        };
++        *f = (*f * STEP.powf(steps)).clamp(MIN, MAX);
++        true
++    }
++
++    pub fn view(&self, s: &Settings) -> Option<mod_api::Zoom> {
++        let factor = self.factor?;
++        Some(mod_api::Zoom {
++            factor,
++            smooth: s.smooth,
++            turn: if s.sensitivity { 1.0 / factor } else { 1.0 },
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn settings(toggle: bool) -> Settings {
++        let mut s = crate::config::Settings::default().zoom;
++        s.enabled = true;
++        s.toggle = toggle;
++        s
++    }
++
++    #[test]
++    fn holds_and_lets_go() {
++        let s = settings(false);
++        let mut z = State::default();
++        z.follow(&s, true, 0, false);
++        assert!(z.view(&s).is_none(), "not behind a screen");
++        z.follow(&s, true, 1, true);
++        assert_eq!(z.view(&s).map(|v| v.factor), Some(4.0));
++        assert!(z.wheel(&s, 1.0));
++        assert_eq!(z.view(&s).map(|v| v.factor), Some(5.0));
++        z.follow(&s, false, 0, true);
++        assert!(z.view(&s).is_none());
++        assert!(!z.wheel(&s, 1.0));
++    }
++
++    #[test]
++    fn toggle_latches_on_a_press() {
++        let s = settings(true);
++        let mut z = State::default();
++        z.follow(&s, false, 1, true);
++        assert!(z.view(&s).is_some());
++        z.follow(&s, false, 0, true);
++        assert!(z.view(&s).is_some(), "stays in after the button is let go");
++        z.follow(&s, false, 1, true);
++        assert!(z.view(&s).is_none());
++    }
++}
+diff --git a/ios/rust/horizon-ios/Cargo.toml b/ios/rust/horizon-ios/Cargo.toml
+index add1353..3f0eedd 100644
+--- a/ios/rust/horizon-ios/Cargo.toml
++++ b/ios/rust/horizon-ios/Cargo.toml
+@@ -16,6 +16,8 @@ horizon-client = { path = "../../../crates/horizon-client", default-features = f
+ horizon-game = { path = "../../../crates/horizon-game", default-features = false, features = ["audio", "horizon-extras"] }
+ horizon-mod-host = { path = "../../../crates/horizon-mod-host", default-features = false }
+ horizon-mod-package = { path = "../../../crates/horizon-mod-package", default-features = false }
++# Blockintouch: Ultimate Client's HUDs, crosshair and zoom, built in (extras/mods/ultimate).
++horizon-ultimate = { path = "../../../extras/mods/ultimate" }
+ 
+ [target.'cfg(target_os = "ios")'.dependencies]
+ # The alert that says why loading failed (notice.rs); already in the tree through wgpu.
+diff --git a/ios/rust/horizon-ios/src/lib.rs b/ios/rust/horizon-ios/src/lib.rs
+index 1da7bc3..542514e 100644
+--- a/ios/rust/horizon-ios/src/lib.rs
++++ b/ios/rust/horizon-ios/src/lib.rs
+@@ -41,6 +41,15 @@ pub unsafe extern "C" fn horizon_ios_run(argc: c_int, argv: *const *const c_char
+     // As horizon-game's `main` starts it, minus the main-stack check: UIKit owns this thread's
+     // stack, and no compile child runs on iOS.
+     horizon_game::give_menu_look();
++    // Blockintouch: Ultimate Client, a built-in mod (the iPad game loads no mod at run time) and
++    // its pause-menu page.
++    horizon_ultimate::register();
++    horizon_mod_host::register_builtin(horizon_mod_host::BuiltinMod {
++        built: horizon_ultimate::BUILT,
++        manifest_toml: horizon_ultimate::MANIFEST_TOML,
++        entry: horizon_ultimate::entry,
++        legacy_preferences: horizon_ultimate::legacy_preferences,
++    });
+     horizon_mod_host::register_platform();
+     let startup = horizon_client::entry::prepare();
+     horizon_mod_host::main_with(Vec::new(), &[], &[], startup);

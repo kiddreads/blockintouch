@@ -60,10 +60,12 @@ targets:
           # TweakLoader loads CydiaSubstrate (ElleKit) from here, as in LiveContainer.app
           rm -rf "$FW/CydiaSubstrate.framework"
           cp -R "$SRCROOT/Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/Resources/Frameworks/CydiaSubstrate.framework" "$FW/"
+          chmod -R u+w "$FW/CydiaSubstrate.framework"
           # ZSign.dylib links OpenSSL.framework (Blockintouch itself doesn't)
           if [ -d "$BUILT_PRODUCTS_DIR/OpenSSL.framework" ]; then
             rm -rf "$FW/OpenSSL.framework"
             cp -R "$BUILT_PRODUCTS_DIR/OpenSSL.framework" "$FW/"
+            chmod -R u+w "$FW/OpenSSL.framework"
             rm -rf "$FW/OpenSSL.framework/Headers" "$FW/OpenSSL.framework/Modules"
           fi
     info:

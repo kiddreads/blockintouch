@@ -111,8 +111,8 @@ final class ContentInstaller: ObservableObject {
             }
             if let blocked = manifest.blocked { throw BlockintouchError.message(blocked) }
         case .dataPack:
-            if !HorizonContent.dataPackSupport(named).runs {
-                throw BlockintouchError.message(HorizonContent.dataPackWarning(named) ?? "Horizon can't run this pack.")
+            guard HorizonFormats.paths(in: named).contains(where: { $0.hasPrefix("data/") }) else {
+                throw BlockintouchError.message("\(record.title) has no data folder.")
             }
         case .resourcePack, .shaderPack:
             guard !HorizonFormats.paths(in: named).isEmpty else {

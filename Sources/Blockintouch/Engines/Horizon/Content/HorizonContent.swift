@@ -197,28 +197,10 @@ struct HorizonContent: Sendable {
         Files.isDirectory(url) ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
     }
 
-    /// Horizon runs a data pack's functions, function tags, predicates and item modifiers only.
-    static func dataPackSupport(_ pack: URL) -> (runs: Bool, skips: Bool) {
-        var runs = false
-        var skips = false
-        for path in HorizonFormats.paths(in: pack) {
-            let parts = path.split(separator: "/").map(String.init)
-            guard parts.count > 3, parts[0] == "data" else { continue }
-            if ["function", "predicate", "item_modifier"].contains(parts[2]) || parts[2] == "tags" && parts[3] == "function" {
-                runs = true
-            } else if ["recipe", "loot_table", "advancement", "worldgen", "dimension"].contains(parts[2]) {
-                skips = true
-            }
-        }
-        return (runs, skips)
-    }
-
+    /// Horizon loads a world's data packs as vanilla does, so one made for another version can stop it.
     static func dataPackWarning(_ pack: URL) -> String? {
-        let support = dataPackSupport(pack)
-        if !support.runs {
-            return "Horizon runs data pack functions and predicates, not recipes, loot or worldgen. This pack has nothing it can run."
-        }
-        return support.skips ? "Only partly works: its recipes, loot, advancements and worldgen don’t run on Horizon." : nil
+        HorizonFormats.supports(pack, format: HorizonFormats.dataPackFormat) == false
+            ? "Made for another Minecraft version. Some of it may not load." : nil
     }
 
     /// Mod ids, "file/…" pack ids or the shader key that are turned on.
@@ -396,7 +378,7 @@ struct HorizonContent: Sendable {
         let stem = Files.safeName(source.deletingPathExtension().lastPathComponent)
         let ext = source.pathExtension.lowercased()
         if ext == "jar" {
-            throw BlockintouchError.message("Java .jar mods have to be ported to Horizon on a computer first. Horizon on iPad takes .hmod content mods.")
+            throw BlockintouchError.message("A Java .jar mod is converted, not copied: add it on Mods & Packs.")
         }
         guard Files.isDirectory(source) || ["zip", "hmod", "hshader"].contains(ext) else {
             throw BlockintouchError.message("Pick a .hmod mod, or a resource, shader or data pack (.zip, .hshader or folder).")

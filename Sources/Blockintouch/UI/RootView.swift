@@ -77,7 +77,8 @@ private struct LauncherPresentations: ViewModifier {
                     .tint(look.mint)
                     .preferredColorScheme(look.classic ? nil : .dark)
             }
-            .fileImporter(isPresented: $model.importerShown, allowedContentTypes: model.importTypes) { result in
+            .fileImporter(isPresented: $model.importerShown, allowedContentTypes: model.importTypes,
+                          allowsMultipleSelection: model.importRequest?.takesSeveral == true) { result in
                 model.picked(result)
             }
             .confirmationDialog("What is this file?",
@@ -118,6 +119,7 @@ private struct LauncherPresentations: ViewModifier {
         case .profiles: ProfilePickerSheet()
         case .classicHelp: ClassicJavaHelpSheet()
         case .webSettings(let profile): WebSettingsSheet(profile: profile)
+        case .jarReport(let batch, let profile): JarReportSheet(batch: batch, profile: profile)
         }
     }
 }

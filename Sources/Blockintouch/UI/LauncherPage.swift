@@ -77,6 +77,8 @@ enum LauncherSheet: Identifiable {
     case profiles
     case classicHelp
     case webSettings(GameProfile)
+    /// What converting .jar mods into a Horizon installation gave.
+    case jarReport(JarBatch, GameProfile)
 
     var id: String {
         switch self {
@@ -88,6 +90,7 @@ enum LauncherSheet: Identifiable {
         case .profiles: "profiles"
         case .classicHelp: "classic"
         case .webSettings(let profile): "web:" + profile.id.uuidString
+        case .jarReport(let batch, _): "jars:" + batch.id.uuidString
         }
     }
 }
@@ -99,6 +102,8 @@ enum LauncherImport {
     /// A browser build of the player's own: an .html, a zip or a folder.
     case webBuild
     case content(GameProfile)
+    /// Mods & Packs: it reads each file itself; a .jar is converted for the installation.
+    case mods(GameProfile, world: String?, take: @MainActor (URL) async throws -> Void)
     /// A page that reads the file itself.
     case custom(@MainActor (URL) async throws -> Void)
 }

@@ -1,0 +1,74 @@
+// Java .jar mods: converted into a Horizon installation, or put unchanged into a Classic Java one.
+
+import Foundation
+
+extension LauncherImport {
+    /// The Horizon installation (and world) a .jar picked for this request is converted into.
+    var jarTarget: (profile: GameProfile, world: String?)? {
+        switch self {
+        case .content(let profile) where profile.engine == .horizon: (profile, nil)
+        case .mods(let profile, let world, _): (profile, world)
+        default: nil
+        }
+    }
+
+    /// Mods and packs can be picked several at once.
+    var takesSeveral: Bool {
+        switch self {
+        case .content, .mods: true
+        default: false
+        }
+    }
+}
+
+extension LauncherModel {
+    func convertJars(_ urls: [URL], into profile: GameProfile, world: String?,
+                     progress: @escaping (TaskProgress) -> Void) async -> JarBatch {
+        let content = HorizonContent(instance: AppPaths.instance(profile))
+        let resources = AppPaths.horizonResources.appendingPathComponent(profile.version, isDirectory: true)
+        let work = AppPaths.support.appendingPathComponent("JarConvert", isDirectory: true)
+        let relay = ProgressRelay(progress)
+        let batch = await Task.detached(priority: .userInitiated) {
+            // The copies of the last conversion's jars go now.
+            try? FileManager.default.removeItem(at: work)
+            return JarImport.run(urls, content: content, world: world, vanillaItems: JarImport.vanillaItems(resources: resources),
+                                 work: work.appendingPathComponent(UUID().uuidString, isDirectory: true)) { name, fraction in
+                relay.send("Converting", name, fraction)
+            }
+        }.value
+        ContentInstaller.shared.changed()
+        for report in batch.reports {
+            log.append("Converted " + report.fileName + ": " + report.verdict
+                       + (report.converted.isEmpty ? "" : " (" + report.converted.joined(separator: ", ") + ")"))
+        }
+        return batch
+    }
+
+    /// Into the Classic Java installation of the same Minecraft and loader, made if there is none.
+    func playInClassicJava(_ report: JarReport, among batch: [JarReport]) {
+        guard let loader = report.classicLoader, let version = report.minecraft else { return }
+        let existing = profiles(for: .java).first { $0.engine == .amethyst && $0.version == version && $0.loader == loader.rawValue }
+        let profile = existing ?? GameProfile(name: loader.title + " " + version, engine: .amethyst, version: version,
+                                              loader: loader.rawValue, icon: LauncherArt.grassBlock)
+        do {
+            let mods = AppPaths.ensure(AppPaths.instance(profile).appendingPathComponent("mods", isDirectory: true))
+            for jar in report.classicJars(in: batch) {
+                let target = mods.appendingPathComponent(jar.lastPathComponent)
+                if Files.exists(target) { try FileManager.default.removeItem(at: target) }
+                try FileManager.default.copyItem(at: jar, to: target)
+            }
+        } catch {
+            fail("Couldn’t add it to Classic Java", error.localizedDescription)
+            return
+        }
+        if existing == nil {
+            save(profile, isNew: true)
+        } else {
+            select(profile)
+            inbox.post(.success, "Added to " + profile.name, report.name)
+        }
+        sheet = nil
+        page = .play
+        revision += 1
+    }
+}

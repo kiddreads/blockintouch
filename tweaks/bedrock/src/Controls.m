@@ -234,7 +234,7 @@ static NSMutableDictionary *button(NSString *title, NSString *kind, double x, do
 static NSArray<NSMutableDictionary *> *defaultButtons(void) {
     NSMutableArray *list = [NSMutableArray array];
     [list addObjectsFromArray:@[
-        button(@"Sneak", @"toggle", 0.07, 0.28, 0.12, 0.80),
+        button(@"Sneak", @"hold", 0.07, 0.28, 0.12, 0.80),
         button(@"Sprint", @"toggle", 0.07, 0.42, 0.12, 0.68),
         button(@"Jump", @"toggle", 0.93, 0.42, 0.88, 0.78),
         button(@"Inv", @"tap", 0.93, 0.28, 0.66, 0.94),
@@ -671,7 +671,8 @@ static void markAutoButtons(void) {
         offer(@"Tap button", @"Tap", @"tap");
         offer(@"Hold button", @"Hold", @"hold");
         offer(@"Toggle button", @"Toggle", @"toggle");
-        offer(@"Sneak (toggle)", @"Sneak", @"toggle");
+        offer(@"Sneak (hold)", @"Sneak", @"hold");
+        offer(@"Sneak (tap on / off)", @"Sneak", @"toggle");
         offer(@"Sprint (toggle)", @"Sprint", @"toggle");
         offer(@"Jump (toggle)", @"Jump", @"toggle");
         offer(@"Inventory", @"Inv", @"tap");

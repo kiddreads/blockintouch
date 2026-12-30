@@ -25,7 +25,7 @@ Essentials does no harm: it just switches that feature on.
 | `Thermal.dylib` | Marks play as latency-critical activity and logs thermal state / Low Power Mode |
 | `ShareWorlds.dylib` | Three-finger double tap: share a world as `.mcworld` |
 | `Performance.dylib` | Lower render scale (85 % on its own) for more FPS |
-| `TouchPlus.dylib` | Placeable touch buttons, low-latency touch, sensitivity curve, dead zone, layout presets |
+| `TouchPlus.dylib` | Placeable touch buttons (Sneak is hold-to-sneak; *Add* offers a tap on / off one), low-latency touch, sensitivity curve, dead zone, layout presets |
 | `AutoTap.dylib` | Slow auto tap button for AFK farms (at most 6 per second) |
 | `PvP.dylib` | Crosshair, FPS, CPS, keystrokes / mouse / controller display (display only) |
 | `HUD.dylib` | FPS, memory, thermal state |

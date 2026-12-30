@@ -78,7 +78,46 @@ final class BedrockRuntime: ObservableObject {
         var certificateKey: String?
         /// Play-to-first-frame timings of the last launches, newest first.
         var timings: [LaunchTiming] = []
+        /// Each version's own keychain group (1…15; 0 is the one every version shares).
+        var keychainSlots: [String: Int] = [:]
+        /// The version links (minecraft://, Xbox sign-in) open in.
+        var lastPlayed: String?
+        /// The last on-device self-test.
+        var selfTest: SelfTestReport?
+
+        init() {}
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            installs = try c.decodeIfPresent([Install].self, forKey: .installs) ?? []
+            useLiveContainer = try c.decodeIfPresent(Bool.self, forKey: .useLiveContainer) ?? false
+            settings = try c.decodeIfPresent([String: MinecraftSettings].self, forKey: .settings) ?? [:]
+            tweaks = try c.decodeIfPresent([Tweak].self, forKey: .tweaks) ?? []
+            certificateKey = try c.decodeIfPresent(String.self, forKey: .certificateKey)
+            timings = try c.decodeIfPresent([LaunchTiming].self, forKey: .timings) ?? []
+            keychainSlots = try c.decodeIfPresent([String: Int].self, forKey: .keychainSlots) ?? [:]
+            lastPlayed = try c.decodeIfPresent(String.self, forKey: .lastPlayed)
+            selfTest = try c.decodeIfPresent(SelfTestReport.self, forKey: .selfTest)
+        }
     }
+
+    /// Keychain groups Blockintouch.entitlements declares for Minecraft: the shared one and 15.
+    static let keychainSlotCount = 15
+
+    /// Minecraft's keychain slot for a version: its own, or 0 (shared) when asked or all are taken.
+    func keychainSlot(for buildID: String) -> Int {
+        if settings(for: buildID).sharedKeychain { return 0 }
+        if let slot = state.keychainSlots[buildID] { return slot }
+        let taken = Set(state.keychainSlots.values)
+        guard let free = (1...Self.keychainSlotCount).first(where: { !taken.contains($0) }) else { return 0 }
+        state.keychainSlots[buildID] = free
+        save()
+        return free
+    }
+
+    /// Minecraft's URL schemes Blockintouch registers and forwards to the game.
+    nonisolated static let minecraftSchemes: Set<String> = ["minecraft", "minecraftpe", "minecraftedu",
+                                                "ms-xal-000000004c17c01a", "ms-xal-0000000048183522",
+                                                "msauth.com.mojang.minecraftpe"]
 
     /// What the last launches measured in the game's own process (see BTGuestBoot.m).
     struct LaunchTiming: Codable, Hashable, Sendable {
@@ -228,6 +267,9 @@ final class BedrockRuntime: ObservableObject {
     /// blockintouch://certificate?… from SideStore. Returns a message for the launcher, or nil when
     /// the URL isn't a certificate.
     func handle(_ url: URL) -> (ok: Bool, title: String, detail: String)? {
+        if let scheme = url.scheme?.lowercased(), Self.minecraftSchemes.contains(scheme) {
+            return forward(url)
+        }
         guard url.scheme?.lowercased() == "blockintouch", url.host?.lowercased() == "certificate" else { return nil }
         guard let received = BedrockCertificate.certificate(fromCallback: url) else {
             return (false, "Certificate not received", "SideStore's answer had no certificate in it.")
@@ -238,6 +280,23 @@ final class BedrockRuntime: ObservableObject {
         } catch {
             return (false, "Certificate not imported", error.localizedDescription)
         }
+    }
+
+    /// A Minecraft link that reached the launcher: opens the version played last (or the only one
+    /// set up) and hands the link to the game once it's running.
+    private func forward(_ url: URL) -> (ok: Bool, title: String, detail: String) {
+        let ready = state.installs.filter { install in FileManager.default.fileExists(atPath: Self.home.appendingPathComponent(install.appPath).path) }
+        guard runsInApp, let install = ready.first(where: { $0.buildID == state.lastPlayed }) ?? (ready.count == 1 ? ready.first : nil) else {
+            return (false, "Minecraft link", "Play a version once in Bedrock Builds, then links like this open in it.")
+        }
+        Task { [weak self] in
+            do {
+                try await self?.start(buildID: install.buildID, version: install.buildID, safeMode: false, openURL: url) { _ in }
+            } catch {
+                Log.error(.engines, "Minecraft link not opened: \(error.localizedDescription)")
+            }
+        }
+        return (true, "Opening in Minecraft", url.absoluteString)
     }
 
     // MARK: Setting a build up (once per import, certificate or patch change)
@@ -349,10 +408,7 @@ final class BedrockRuntime: ObservableObject {
 
         if let identity {
             progress(TaskProgress(title: title, detail: "Signing for this iPad", fraction: 0.75))
-            try BTCodeSigner.signBundle(at: app, identity: identity, identifier: hostID)
-            guard BTGuestSignatureValid(program.path) else {
-                throw BlockintouchError.message("iOS didn't accept the signature. Import the certificate again from the store that installed Blockintouch.")
-            }
+            try BedrockSigning.signBundle(app, program: program, identity: identity, identifier: hostID)
         }
 
         progress(TaskProgress(title: title, detail: "Finishing", fraction: 0.97))
@@ -372,6 +428,8 @@ final class BedrockRuntime: ObservableObject {
         state.installs.removeAll { $0.buildID == build.id }
         tweaks(for: build.id).filter { $0.buildID == build.id }.forEach(removeTweak)
         state.settings[build.id] = nil
+        state.keychainSlots[build.id] = nil
+        if state.lastPlayed == build.id { state.lastPlayed = nil }
         save()
     }
 
@@ -468,11 +526,18 @@ final class BedrockRuntime: ObservableObject {
         return tweaks
     }
 
+    /// A framework's executable (CFBundleExecutable, else its name).
+    nonisolated static func frameworkProgram(_ framework: URL) -> URL {
+        let info = NSDictionary(contentsOf: framework.appendingPathComponent("Info.plist"))
+        let name = info?["CFBundleExecutable"] as? String ?? framework.deletingPathExtension().lastPathComponent
+        return framework.appendingPathComponent(name)
+    }
+
     nonisolated private static func sign(tweakAt url: URL, identity: SecIdentity, hostID: String) throws {
         if url.pathExtension.lowercased() == "framework" {
-            try BTCodeSigner.signBundle(at: url, identity: identity, identifier: hostID)
+            try BedrockSigning.signBundle(url, program: Self.frameworkProgram(url), identity: identity, identifier: hostID)
         } else {
-            try BTCodeSigner.signFile(at: url, identity: identity, identifier: hostID)
+            try BedrockSigning.signFile(url, identity: identity, identifier: hostID)
         }
     }
 
@@ -503,12 +568,19 @@ final class BedrockRuntime: ObservableObject {
     /// Writes the launch request and relaunches Blockintouch into Minecraft. Doesn't come back.
     /// `safeMode` starts it with every tweak off.
     func launch(_ build: BedrockBuild, safeMode: Bool = false, progress: (TaskProgress) -> Void) async throws {
-        let tapped = Date()
         let safeMode = safeMode || safeModeOnce
         safeModeOnce = false
-        guard var install = install(for: build) else {
-            throw BlockintouchError.message("Set Minecraft \(build.version) up in Builds first.")
+        try await start(buildID: build.id, version: build.version, safeMode: safeMode, openURL: nil, progress: progress)
+    }
+
+    private func start(buildID: String, version: String, safeMode: Bool, openURL: URL?,
+                       progress: (TaskProgress) -> Void) async throws {
+        let tapped = Date()
+        guard var install = state.installs.first(where: { $0.buildID == buildID }),
+              FileManager.default.fileExists(atPath: Self.home.appendingPathComponent(install.appPath).path) else {
+            throw BlockintouchError.message("Set Minecraft \(version) up in Builds first.")
         }
+        let build = (id: buildID, version: version)
         let settings = settings(for: build.id)
         let signed = runsSigned(settings)
         // The cache: a bundle signed with today's certificate launches as it is; only a new
@@ -540,7 +612,7 @@ final class BedrockRuntime: ObservableObject {
             "arguments": settings.arguments.split(whereSeparator: \.isWhitespace).map(String.init),
             "environment": environment,
             "backGesture": settings.backGesture,
-            "keychainTag": settings.sharedKeychain ? "minecraft-shared" : Files.safeName(build.id),
+            "keychainSlot": keychainSlot(for: build.id),
             "tweaks": tweakPaths,
             "verbose": Log.verbose,
             "tapped": tapped,
@@ -548,7 +620,11 @@ final class BedrockRuntime: ObservableObject {
         ]
         let requestURL = Self.home.appendingPathComponent(BTGuestRequestPath)
         try FileManager.default.createDirectory(at: requestURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try PropertyListSerialization.data(fromPropertyList: request, format: .binary, options: 0)
+        var full = request
+        if let openURL { full["openURL"] = openURL.absoluteString }
+        let data = try PropertyListSerialization.data(fromPropertyList: full, format: .binary, options: 0)
+        state.lastPlayed = build.id
+        save()
         try data.write(to: requestURL, options: .atomic)
 
         progress(TaskProgress(title: "Starting Minecraft", detail: "Blockintouch reopens into the game"))
@@ -568,10 +644,7 @@ final class BedrockRuntime: ObservableObject {
         let hostID = Bundle.main.bundleIdentifier ?? "com.blockintouch.app"
         let boxed = SendableIdentity(identity: identity)
         try await Task.detached(priority: .userInitiated) {
-            try BTCodeSigner.signBundle(at: app, identity: boxed.identity, identifier: hostID)
-            guard BTGuestSignatureValid(program.path) else {
-                throw BlockintouchError.message("iOS didn't accept the signature. Import the certificate again from the store that installed Blockintouch.")
-            }
+            try BedrockSigning.signBundle(app, program: program, identity: boxed.identity, identifier: hostID)
         }.value
         var updated = install
         updated.signedKey = state.certificateKey
@@ -622,6 +695,20 @@ final class BedrockRuntime: ObservableObject {
         return (install(for: build)?.urlSchemes ?? []).filter { !own.contains($0.lowercased()) }
     }
 
+    // MARK: Self-test
+
+    @Published private(set) var selfTestRunning = false
+
+    /// Runs the guest path on this iPad (see BedrockSelfTest.swift) and keeps the report.
+    func runSelfTest() async {
+        guard !selfTestRunning else { return }
+        selfTestRunning = true
+        let report = await BedrockSelfTest.run(certificateTeam: certificate?.team)
+        state.selfTest = report
+        save()
+        selfTestRunning = false
+    }
+
     // MARK: After a game
 
     /// Why the last game stopped or didn't start, once.
@@ -656,6 +743,6 @@ final class BedrockRuntime: ObservableObject {
 }
 
 /// SecIdentity is thread-safe; this lets it cross into the detached signing task.
-private struct SendableIdentity: @unchecked Sendable {
+struct SendableIdentity: @unchecked Sendable {
     let identity: SecIdentity
 }

@@ -79,7 +79,7 @@ static void installCurve(void) {
     SEL send = @selector(sendEvent:);
     BTTHook(UIApplication.class, send, ^id(IMP original) {
         return ^(UIApplication *app, UIEvent *event) {
-            if (event.type == UIEventTypeTouches) {
+            if (event.type == UIEventTypeTouches && !BTTIsSynthetic(event)) {
                 for (UITouch *touch in event.allTouches) update(touch);
             }
             ((void (*)(id, SEL, id))original)(app, send, event);
@@ -126,12 +126,16 @@ static void lowerLatency(UIWindow *window) {
     }
 }
 
+/// Its own tweak (LowLatency.dylib), and a switch in Minecraft Essentials.
+void BTTInstallLowLatency(void) {
+    if (!BTTClaim("lowlatency")) return;
+    if (!BTTBool(@"lowLatencyTouch", YES)) return;
+    BTTOnWindows(^(UIWindow *window) { lowerLatency(window); });
+    BTTLog(@"Touch: low latency on");
+}
+
 void BTTInstallTouchTuning(void) {
     if (!BTTClaim("touchtuning")) return;
-    if (BTTBool(@"lowLatencyTouch", YES)) {
-        BTTOnWindows(^(UIWindow *window) { lowerLatency(window); });
-        BTTLog(@"Touch: low latency on");
-    }
     gain = MIN(3, MAX(0.2, BTTDouble(@"touchSensitivity", 1)));
     curve = MIN(2, MAX(0.5, BTTDouble(@"touchCurve", 1)));
     deadZone = MIN(40, MAX(0, BTTDouble(@"touchDeadZone", 0)));

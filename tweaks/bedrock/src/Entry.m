@@ -56,6 +56,9 @@ static void installAtLaunch(void) {
 #if defined(BT_ALL) || defined(BT_TOUCHPLUS)
     BTTStep(@"Touch tuning", ^{ BTTInstallTouchTuning(); });
 #endif
+#if defined(BT_ALL) || defined(BT_LOWLATENCY)
+    BTTStep(@"Low-latency touch", ^{ BTTInstallLowLatency(); });
+#endif
 #if defined(BT_TOUCHPLUS)
     BTTStep(@"Touch controls", ^{ BTTInstallControls(YES, NO, NO); });
 #elif defined(BT_AUTOTAP)

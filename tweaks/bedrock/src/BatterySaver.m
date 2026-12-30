@@ -284,7 +284,7 @@ void BTTStartBatterySaver(void) {
     SEL send = @selector(sendEvent:);
     BTTHook(UIApplication.class, send, ^id(IMP original) {
         return ^(UIApplication *app, UIEvent *event) {
-            if (event.type == UIEventTypeTouches) {
+            if (event.type == UIEventTypeTouches && !BTTIsSynthetic(event)) { // AutoTap isn't the player
                 BOOL down = NO;
                 for (UITouch *touch in event.allTouches) {
                     if (touch.phase != UITouchPhaseEnded && touch.phase != UITouchPhaseCancelled) down = YES;

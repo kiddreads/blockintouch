@@ -860,6 +860,29 @@ final class LauncherModel: ObservableObject {
         ])
     }
 
+    /// Horizon worlds: clears what a world keeps only for drawing and puts back a file a cut-short
+    /// save left empty (`HorizonWorldRepair`). Not while the game runs: it holds the world open.
+    func repairWorld(_ item: ContentLibrary.Item) {
+        guard working == nil else { return }
+        guard !HorizonRuntime.started else {
+            inbox.post(.warning, "Close Horizon first", "Quit Blockintouch, open it again, then repair " + item.name + ".")
+            return
+        }
+        working = TaskProgress(title: "Repairing world", detail: item.name)
+        let world = item.url
+        Task {
+            do {
+                let report = try await Task.detached { try HorizonWorldRepair.repair(world) }.value
+                Log.info(.horizon, "Repaired world \(item.name): \(report.summary)")
+                inbox.post(.success, item.name + " repaired", report.summary)
+                revision += 1
+            } catch {
+                fail("Couldn’t repair the world", error.localizedDescription)
+            }
+            working = nil
+        }
+    }
+
     func exportWorld(_ item: ContentLibrary.Item) {
         guard working == nil else { return }
         working = TaskProgress(title: "Packing world", detail: item.name)

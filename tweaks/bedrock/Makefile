@@ -22,7 +22,7 @@ LDFLAGS := -dynamiclib -Wl,-headerpad,0x4000 -Wl,-dead_strip \
            -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore -framework AVFoundation -framework GameController -lz
 
 # logged at launch, so a crash report says which release it came from
-VERSION := bedrock-tweaks-3
+VERSION := bedrock-tweaks-4+$(shell git rev-parse --short HEAD 2>/dev/null)
 COMMON := src/BTCommon.m src/Guard.m src/Entry.m
 HEADERS := $(wildcard src/*.h)
 

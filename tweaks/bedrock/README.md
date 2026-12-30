@@ -37,7 +37,7 @@ Downloads: the `bedrock-tweaks-N` releases of this repository (highest N).
 1. **Delete the dylibs from earlier releases** before adding new ones. `bedrock-tweaks-1`'s `Audio.dylib`
    and `MinecraftEssentials.dylib` crash at launch, and old copies skip safe mode. Keep one copy of each:
    not both in `global` and in Minecraft's own folder.
-2. **Safe mode** (release 3 on): if Minecraft closed within 15 seconds of starting, the next launch
+2. **Safe mode** (release 4 on): if Minecraft closed within 15 seconds of starting, the next launch
    installs nothing and says so. The launch after that tries the tweaks again.
 3. Send the logs from Minecraft's `Documents` folder: `BedrockTweaks.crash.log` (the launch that died,
    written by the safe-mode launch) and `BedrockTweaks.log`. Each line is written as it happens, so the

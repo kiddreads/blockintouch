@@ -142,6 +142,10 @@ final class LauncherModel: ObservableObject {
             inbox.post(.warning, "Minecraft stopped", error)
             log.append("Minecraft: " + error)
         }
+        if let skipped = TweakSigning.takeProblems() {
+            inbox.post(.warning, "Tweaks were skipped", skipped)
+            log.append("Tweaks skipped: " + skipped)
+        }
         // start the browser engine now if a Java (Web) installation is up next
         if let profile = selectedProfile(for: .java) { prewarmWeb(profile) }
     }

@@ -121,18 +121,16 @@ enum EmbeddedJava {
 
     static var jitScriptURL: URL { Bundle.main.bundleURL.appendingPathComponent("UniversalJIT26.js") }
 
-    /// Asks StikDebug to attach (and, on TXM devices, to run the Universal JIT script).
-    /// Returns false when no JIT app answers the link.
+    /// Turns JIT on: Blockintouch's built-in enabler first (Settings → JIT), unless it has just
+    /// failed before Play; then StikDebug (with the Universal JIT script on TXM devices), then
+    /// SideStore. Returns true when JIT is on, or another app was asked.
     static func requestJIT() async -> Bool {
         #if canImport(UIKit)
-        var link = "stikjit://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier ?? "")&pid=\(getpid())"
-        if needsJITScript, let script = try? Data(contentsOf: jitScriptURL) {
-            let encoded = script.base64EncodedString()
-                .addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-            link += "&script-data=" + encoded
-        }
-        if let url = URL(string: link), await UIApplication.shared.open(url) { return true }
-        if let url = URL(string: "sidestore://sidejit-enable?pid=\(getpid())"), await UIApplication.shared.open(url) { return true }
+        let jit = JITService.shared
+        let failedJustNow = jit.last.map { !$0.ok && Date().timeIntervalSince($0.date) < 60 } ?? false
+        if jit.canTryBuiltIn, !failedJustNow, await jit.enable() { return true }
+        if await JITService.openStikDebug(script: needsJITScript ? (try? Data(contentsOf: jitScriptURL)) : nil) { return true }
+        if await JITService.openSideStore() { return true }
         #endif
         return false
     }

@@ -223,18 +223,21 @@ int main(int argc, char **argv) {
         [child removeFromSuperview];
         [game.began removeLastObject];
         [game.ended removeLastObject];
-        // a toggle: down on the first press, up on the second
+        // a toggle (Sprint, locked by default): down on the first press, up on the second
         [overlay performSelector:@selector(press:) withObject:buttons[@"Sprint"]];
         spin(0.2);
         CHECK(game.began.count == 2 && game.ended.count == 1, @"toggle holds");
         [overlay performSelector:@selector(press:) withObject:buttons[@"Sprint"]];
         CHECK(game.ended.count == 2, @"and lets go on the second press");
-        // Sneak is a hold button: down while the finger is, up when it lifts
-        [overlay performSelector:@selector(press:) withObject:buttons[@"Sneak"]];
+
+        // the More tray: closed until asked for, closed again once a button in it has been used
+        CHECK(buttons[@"Attack"] && !buttons[@"Attack"].hidden && buttons[@"Pause"].hidden, @"More starts closed");
+        [overlay performSelector:@selector(press:) withObject:buttons[@"More"]];
+        CHECK(!buttons[@"Pause"].hidden, @"More opens it");
+        [overlay performSelector:@selector(press:) withObject:buttons[@"Pause"]];
+        [overlay performSelector:@selector(release_:) withObject:buttons[@"Pause"]];
+        CHECK(buttons[@"Pause"].hidden, @"and using a button closes it");
         spin(0.2);
-        CHECK(game.began.count == 3 && game.ended.count == 2, @"Sneak is held while pressed");
-        [overlay performSelector:@selector(release_:) withObject:buttons[@"Sneak"]];
-        CHECK(game.ended.count == 3, @"and released with the finger");
 
         // auto tap: asked for 50 a second, gets at most 6
         [game.began removeAllObjects];

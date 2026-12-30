@@ -11,7 +11,7 @@ enum HorizonTouchFile {
     /// the layout in Horizon's own editor and our choice is the same, their edits stay.
     private static let stampKey = "horizonTouchStamp"
     /// Raised whenever `json` changes what it writes for the same choice.
-    private static let formatVersion = "2"
+    private static let formatVersion = "3"
 
     /// Horizon's `Control` order (an index into each layout row and `button_visibility`).
     private enum Slot: Int, CaseIterable {
@@ -45,16 +45,13 @@ enum HorizonTouchFile {
         }
     }
 
-    /// Actions Horizon has no built-in button for go in as its custom buttons: a key mapping or a key.
-    private static func token(for action: TouchAction) -> String? {
+    /// What one of our extra buttons sends (horizon-patch/touch-set.patch `EXTRA_ACTIONS`): a key
+    /// mapping, or "pause" for Escape. The wheel is the pad's own screen, which touch can't steer.
+    private static func extraAction(for action: TouchAction) -> String? {
         switch action {
-        case .drop: "action:key.drop"
-        case .pickBlock: "action:key.pickItem"
-        case .command: "action:key.command"
-        case .playerList: "action:key.playerlist"
-        case .screenshot: "action:key.screenshot"
-        case .hideHUD: "key.keyboard.f1"
-        default: nil // hotbar scrolling and the wheel have no key to send
+        case .pause: "pause"
+        case .radialMenu, .more: nil
+        default: action.mapping
         }
     }
 
@@ -63,8 +60,10 @@ enum HorizonTouchFile {
     /// Horizon's iOS touch path (horizon-client game/interface/touch_input.rs) reads only the
     /// placements, `button_visibility` (through `Settings::visible`), `left_handed` and the look
     /// speeds: on the world a tap uses and a still hold mines, both on the crosshair, in every scheme;
-    /// it ignores `button_scale` and custom buttons. So sizes carry the button scale themselves, and
-    /// attack and use are shown or hidden outright, never left to follow the scheme.
+    /// it ignores `button_scale`. So sizes carry the button scale themselves, and attack and use are
+    /// shown or hidden outright, never left to follow the scheme. Its own custom buttons need a key
+    /// token per button and have no tray, so ours go in a `blockintouch` section that our patch
+    /// (horizon-patch/touch-set.patch) reads: the extra buttons, the More tray, sprint lock.
     static func json(for layout: TouchLayout, settings: TouchSettings) -> [String: Any] {
         let visible = layout.controls.filter { !$0.hidden }
         let scheme = layout.effectiveScheme
@@ -91,8 +90,13 @@ enum HorizonTouchFile {
             rows[2][Slot.jump.rawValue] = place(0.90, 0.78, 0.14 * scale, baseOpacity)
         }
         var visibility = Array(repeating: hidden, count: Slot.allCases.count)
-        visibility[Slot.settings.rawValue] = followScheme // Horizon's touch editor, where a build has one
-        var custom: [[String: Any]] = []
+        // Settings opens Horizon's touch editor, which iOS builds don't have: hidden.
+        var extras: [[String: Any]] = []
+        var more: [String: Any]? = nil
+        func extra(_ action: TouchAction, _ p: [String: Any], tray: Bool) {
+            guard let name = extraAction(for: action), extras.count < 48 else { return }
+            extras.append(["action": name, "label": action.shortTitle, "tray": tray, "place": p])
+        }
 
         for control in visible {
             let p = place(control.x, control.y, control.size * scale, opacity(control))
@@ -104,14 +108,19 @@ enum HorizonTouchFile {
                 continue // Horizon's hotbar is the game's own
             case .button:
                 guard let action = control.action else { continue }
-                if let slot = slot(for: action) {
+                if action == .more {
+                    more = p
+                } else if control.tray {
+                    // Built-in controls can't hide behind More: a tray copy is an extra button.
+                    extra(action, p, tray: true)
+                } else if let slot = slot(for: action) {
                     // A D-pad's sneak is its centre: an extra sneak button would be a second one.
                     if slot == .sneak && hasDpad { continue }
                     if visibility[slot.rawValue] == shown { continue } // flyDown after sneak
                     rows[mode][slot.rawValue] = p
                     visibility[slot.rawValue] = shown
-                } else if let token = token(for: action), custom.count < 32 {
-                    custom.append(["key": token, "layouts": [p, p, p], "label": action.title])
+                } else {
+                    extra(action, p, tray: false)
                 }
             }
         }
@@ -144,7 +153,13 @@ enum HorizonTouchFile {
             // Already in every size above.
             "button_scale": 1.0,
             "circle_size": 32.0,
-            "custom_buttons": custom,
+            "custom_buttons": [] as [Any],
+            "blockintouch": [
+                "sprint_lock": settings.sprintLock,
+                "buttons": extras,
+                // No tray buttons, no More.
+                "more": extras.contains { $0["tray"] as? Bool == true } ? (more ?? NSNull()) as Any : NSNull(),
+            ] as [String: Any],
         ]
     }
 

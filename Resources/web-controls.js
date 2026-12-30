@@ -34,7 +34,12 @@ const NAMED = { space: "Space", escape: "Escape", enter: "Enter", tab: "Tab", ba
 // Eaglercraft moves sprint off Control (Control+W closes a browser tab).
 const DEFAULTS = { forward: "KeyW", left: "KeyA", back: "KeyS", right: "KeyD", jump: "Space", sneak: "ShiftLeft",
     sprint: "KeyR", attack: "Mouse0", use: "Mouse2", pickItem: "Mouse1", inventory: "KeyE", drop: "KeyQ",
-    swapOffhand: "KeyF", chat: "KeyT", command: "Slash", togglePerspective: "F5", playerlist: "Tab" };
+    chat: "KeyT", command: "Slash", togglePerspective: "F5", playerlist: "Tab", screenshot: "F2" };
+// Only newer games have these: assumed from the version until options.txt lists the build's keys.
+const LATER = { swapOffhand: ["KeyF", 9], advancements: ["KeyL", 12] };
+const MINOR = Number((/^1\.(\d+)/.exec(CFG.version || "") || [])[1]) || 8;
+// Keys the game hard-wires, with no line of their own in options.txt.
+const FIXED = { hideHUD: "F1", debugScreen: "F3" };
 
 function parseBinding(value) {
     if (value === undefined || value === null || value === "") return null;
@@ -56,10 +61,14 @@ function parseBinding(value) {
 let bindings = Object.assign({}, DEFAULTS);
 let guiScale = 0;
 function setBindings(found) {
+    const keys = Object.entries((found && found.keys) || {});
     bindings = Object.assign({}, DEFAULTS);
-    for (const [name, value] of Object.entries((found && found.keys) || {})) {
+    // a saved list names every key the build has, so it settles which of the later ones exist
+    if (!keys.length) for (const [name, [code, since]] of Object.entries(LATER)) if (MINOR >= since) bindings[name] = code;
+    for (const [name, value] of keys) {
         const code = parseBinding(value);
         if (code) bindings[name] = code;
+        else if (["0", "key.keyboard.unknown"].includes(String(value))) delete bindings[name]; // unbound in the game
     }
     guiScale = Number(found && found.guiScale) || 0;
 }
@@ -146,6 +155,7 @@ function wheel(deltaY) {
 
 /** Holds a bound key or mouse button; counted, so two fingers on the same thing work. */
 function press(code) {
+    if (!code) return; // not bound in this game
     const count = held.get(code) || 0;
     held.set(code, count + 1);
     if (count) return;
@@ -172,12 +182,43 @@ function pauseGame() {
 
 // ---------- the keyboard, for chat and text fields only ----------
 
-let typingBar = null, typingField = null;
+// The bar's field keeps what is typed, so the player can read it; the game gets whatever makes its own
+// field match. `low`: the game's field is at the bottom of the screen, as chat is.
+let typingBar = null, typingField = null, sent = "", chatOpen = false, low = false;
+
+/** The app moves the screen up for a low field. It moves the page rather than resizing it: a resize
+ *  makes the game rebuild its screen and drop what was typed. */
+function tellTyping() { post({ t: "typing", on: !!typingBar, low }); }
+/** `top`: how much of the page is now above the screen, as a share of its height. */
+function moveTypingBar(top) { if (typingBar) typingBar.style.top = "calc(" + top * 100 + "% + 8px)"; }
+
+/** As the game's fields take it: iOS's curly quotes and long dashes undone (commands need the plain
+ *  ones), and no emoji, which the game drops and which would throw the Backspace count off. */
+function gameText(value) {
+    return value.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\u2014/g, "--")
+        .replace(/\u2013/g, "-").replace(/\u2026/g, "...").replace(/\u00a0/g, " ")
+        .replace(/[\u0000-\u001f\u007f\u00a7\u200d\ufe0f\ud800-\udfff]/g, "");
+}
+/** Goes by the field's value, not by keystrokes, so autocorrect, the predictive bar, dictation, paste
+ *  and composed text all come out right: Backspace to where they differ, then type the rest. */
+function syncTyping() {
+    if (!typingField) return;
+    const text = gameText(typingField.value);
+    let same = 0;
+    while (same < sent.length && sent[same] === text[same]) same++;
+    for (let i = sent.length; i > same; i--) tap("Backspace");
+    typeText(text.slice(same));
+    sent = text;
+}
+/** Empties the bar without telling the game. */
+function forgetTyped() { if (typingField) typingField.value = sent = ""; }
+
 function closeKeyboard() {
     if (!typingBar) return;
     typingField.blur();
     typingBar.remove();
     typingBar = typingField = null;
+    tellTyping();
 }
 function openKeyboard() {
     if (typingBar || !document.body) return;
@@ -185,31 +226,60 @@ function openKeyboard() {
     typingBar.id = "bt-typing";
     typingField = document.createElement("input");
     for (const [name, value] of Object.entries({ type: "text", autocomplete: "off", autocorrect: "off",
-        autocapitalize: "off", spellcheck: "false", placeholder: "Type here", enterkeyhint: "send" })) {
+        autocapitalize: "off", spellcheck: "false", writingsuggestions: "false", placeholder: "Type here",
+        enterkeyhint: "send" })) {
         typingField.setAttribute(name, value);
     }
+    // for a low field the app didn't know about (chat opened by a key or controller, a build's own screen)
+    const move = document.createElement("button");
+    move.textContent = "\u21c5";
+    move.setAttribute("aria-label", "Move the screen");
+    move.addEventListener("mousedown", e => e.preventDefault()); // the field keeps the keyboard
+    move.addEventListener("click", () => { low = !low; tellTyping(); });
     const done = document.createElement("button");
     done.textContent = "Done";
     done.addEventListener("click", closeKeyboard);
-    typingBar.append(typingField, done);
+    typingBar.append(typingField, move, done);
     document.body.appendChild(typingBar);
-    typingField.addEventListener("beforeinput", e => {
-        if (!e.inputType.startsWith("insert")) return;
-        e.preventDefault();
-        const text = e.data || (e.dataTransfer && e.dataTransfer.getData("text")) || "";
-        if (text) typeText(text);
-    });
+    typingField.addEventListener("input", syncTyping);
+    sent = "";
+    low = chatOpen;
+    tellTyping();
     typingField.focus();
 }
+/** A key pressed in the bar's field. What it types arrives as `input`; the rest is passed on. */
+function fieldKey(e) {
+    if (e.isComposing || e.keyCode === 229) return; // Return and arrows are picking a candidate
+    if (e.key === "Enter" || e.key === "Escape") {
+        e.preventDefault();
+        tap(e.key);
+        chatOpen = false;
+        closeKeyboard();
+    } else if (e.key === "Backspace") {
+        // nothing left here to delete, but the game's field may hold text from before
+        if (!typingField.value) tap("Backspace");
+    } else if (e.key === "Tab" || e.key.startsWith("Arrow")) {
+        // history, completion and cursor keys change the game's text: the bar starts over
+        e.preventDefault();
+        forgetTyped();
+        tap(e.key);
+    }
+}
+// keys the field took: their release is kept from the game too, even when the bar has just closed
+const fieldHeld = new Set();
 for (const type of ["keydown", "keypress", "keyup"]) {
     window.addEventListener(type, e => {
         if (!e.isTrusted) return;
+        const key = e.code || e.key;
         if (typingField && e.target === typingField) {
             e.stopImmediatePropagation();
-            if (type === "keydown" && e.key === "Enter") { e.preventDefault(); tap("Enter"); closeKeyboard(); }
-            else if (type === "keydown" && e.key === "Backspace") tap("Backspace");
-        } else if (CFG.touch.hideWithHardware) {
-            setHardware(true);
+            if (type === "keydown") { fieldHeld.add(key); fieldKey(e); }
+            else if (type === "keyup") fieldHeld.delete(key);
+        } else if (type === "keyup" && fieldHeld.delete(key)) {
+            e.stopImmediatePropagation();
+        } else {
+            fieldHeld.delete(key);
+            if (CFG.touch.hideWithHardware) setHardware(true);
         }
     }, true);
 }
@@ -218,7 +288,7 @@ for (const type of ["keydown", "keypress", "keyup"]) {
 
 const T = CFG.touch;
 const ui = !CFG.ownControls;
-let root = null, items = [], hardware = false;
+let root = null, items = [], hardware = false, trayOpen = false;
 const toggled = new Set();
 
 function setHardware(on) {
@@ -241,6 +311,8 @@ const CSS = `
 .bt-contrast .b,.bt-contrast .k{background:#000;border:3px solid #ffd800;border-radius:8px;color:#ffd800}
 #bt-touch .base{border-radius:50%;background:rgba(0,0,0,.28);border:2px solid rgba(255,255,255,.35)}
 #bt-touch .b.on{background:var(--bt-accent)!important}
+#bt-touch .base.on{border-color:var(--bt-accent)}
+#bt-touch .base.on .k{background:var(--bt-accent)!important}
 #bt-touch .slot{border:1px solid rgba(255,255,255,.45);background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center}
 #bt-fps{position:fixed;right:max(8px,env(safe-area-inset-right));top:6px;z-index:2147483001;pointer-events:none;
   font:700 12px ui-monospace,Menlo,monospace;color:#8f8;background:rgba(0,0,0,.6);padding:3px 7px;border-radius:5px;white-space:pre}
@@ -313,11 +385,15 @@ function redraw() {
     }
     if (hardware) return;
     let hasPause = false;
-    for (const control of CFG.layout.controls) {
-        if (control.hidden) continue;
+    const shown = CFG.layout.controls.filter(c => !c.hidden && (c.kind !== "button" || available(c.action)));
+    // the tray needs its More button, and More needs something in the tray
+    const hasMore = shown.some(c => c.action === "more" && !c.tray);
+    const tucked = hasMore && shown.some(c => c.tray && c.action !== "more");
+    for (const control of shown) {
+        if (control.action === "more" ? !tucked || control.tray : control.tray && !tucked) continue;
         const f = frameOf(control);
         const opacity = T.opacity * (control.opacity === undefined ? 1 : control.opacity);
-        const item = { kind: control.kind, action: control.action, f };
+        const item = { kind: control.kind, action: control.action, tray: !!control.tray, f };
         if (control.kind === "joystick") {
             item.node = box("base", f);
             item.knob = box("k", { x: f.w * 0.29, y: f.h * 0.29, w: f.w * 0.42, h: f.h * 0.42 }, item.node);
@@ -329,20 +405,18 @@ function redraw() {
                 label(cell, name);
                 if (name === "sneak") item.center = cell;
             }
-            if (toggled.has("sneak")) item.center.classList.add("on");
         } else if (control.kind === "hotbar") {
             item.node = box("", f);
             if (!control.followsGame) for (let i = 0; i < 9; i++) {
                 box("slot", { x: i * f.w / 9, y: 0, w: f.w / 9, h: f.h }, item.node).textContent = i + 1;
             }
         } else {
-            if (!control.action || control.action === "radialMenu" || control.action === "screenshot" || control.action === "debugScreen") continue;
             if (control.action === "pause") hasPause = true;
             item.node = box("b", f);
             label(item.node, control.action);
-            if (toggled.has(control.action)) item.node.classList.add("on");
         }
         item.node.style.opacity = opacity;
+        if (item.tray) item.node.style.zIndex = 1; // over the other controls
         items.push(item);
     }
     // there must always be a way into the menu
@@ -352,6 +426,7 @@ function redraw() {
         label(node, "pause");
         items.push({ kind: "button", action: "pause", f, node });
     }
+    setTray(trayOpen);
 }
 
 function mount() {
@@ -369,18 +444,53 @@ function mount() {
 // ---------- touch ----------
 
 const fingers = new Map();
-const ACTION_KEYS = { jump: "jump", flyDown: "sneak", attack: "attack", use: "use", inventory: "inventory", drop: "drop",
-    swapOffhand: "swapOffhand", pickBlock: "pickItem", chat: "chat", command: "command",
-    perspective: "togglePerspective", playerList: "playerlist" };
-const HOLDS = ["jump", "flyDown", "attack", "use", "playerList"];
+// action: the game's name for its key (TouchAction.mapping without "key.")
+const ACTION_KEYS = { jump: "jump", sneak: "sneak", flyDown: "sneak", sprint: "sprint", attack: "attack", use: "use",
+    inventory: "inventory", drop: "drop", swapOffhand: "swapOffhand", pickBlock: "pickItem", chat: "chat",
+    command: "command", perspective: "togglePerspective", playerList: "playerlist", screenshot: "screenshot",
+    advancements: "advancements", social: "otherPlayers", friends: "friends", quickActions: "quickActions",
+    cinematic: "smoothCamera", highlightPlayers: "spectatorOutlines", spectatorEffects: "toggleSpectatorShaderEffects" };
+// radialMenu and the like have no key at all
+const KEYLESS = ["pause", "more", "hotbarPrevious", "hotbarNext"];
+const HOLDS = ["jump", "flyDown", "attack", "use", "playerList", "highlightPlayers"];
 const TOGGLES = ["sneak", "sprint"];
+const DOUBLE_TAP = 350;
+let sneakTapped = -Infinity, pushedForward = -Infinity;
+
+function codeFor(action) { return FIXED[action] || bindings[ACTION_KEYS[action]]; }
+/** A button that would do nothing in this build isn't drawn. */
+function available(action) { return KEYLESS.includes(action) || !!codeFor(action); }
 
 function haptic() { if (T.haptics) post({ t: "haptic" }); }
 
-function toggle(name, node) {
+function toggle(name) {
     if (toggled.has(name)) { toggled.delete(name); release(bindings[name]); }
     else { toggled.add(name); press(bindings[name]); }
-    if (node) node.classList.toggle("on", toggled.has(name));
+    showLatched();
+}
+/** Latched keys stay lit; More lights up too while one is tucked away in its tray. */
+function showLatched() {
+    const tucked = items.some(i => i.tray && toggled.has(i.action));
+    for (const item of items) {
+        if (item.center) item.center.classList.toggle("on", toggled.has("sneak"));
+        else if (item.action === "more") item.node.classList.toggle("on", trayOpen || tucked);
+        else if (TOGGLES.includes(item.action)) item.node.classList.toggle("on", toggled.has(item.action));
+    }
+}
+function setTray(open) {
+    trayOpen = open;
+    // shown and hidden in place: a redraw would pull the nodes out from under held fingers
+    for (const item of items) if (item.tray) item.node.style.display = open ? "" : "none";
+    showLatched();
+}
+/** One tap toggles, if the player chose that. Otherwise held while pressed; a double tap latches it
+ *  on, and another lets go. */
+function sneakDown(finger) {
+    if (T.sneakToggles) { toggle("sneak"); return; }
+    press(finger.code = bindings.sneak);
+    const now = performance.now();
+    if (now - sneakTapped < DOUBLE_TAP) { sneakTapped = -Infinity; toggle("sneak"); }
+    else sneakTapped = now;
 }
 
 function buttonDown(finger, item) {
@@ -388,29 +498,31 @@ function buttonDown(finger, item) {
     haptic();
     finger.action = action;
     finger.node = item.node;
-    if (TOGGLES.includes(action)) { toggle(action, item.node); finger.action = null; return; }
+    if (action === "sprint") { toggle(action); return; }
+    if (action === "sneak") sneakDown(finger);
     item.node.classList.add("on");
-    if (HOLDS.includes(action)) press(finger.code = bindings[ACTION_KEYS[action]]);
+    if (HOLDS.includes(action)) press(finger.code = codeFor(action));
 }
 /** Most actions fire as the finger lifts, so the keyboard may open (iPadOS wants a finished tap). */
 function buttonUp(finger, cancelled) {
     const action = finger.action;
     if (finger.node) finger.node.classList.remove("on");
-    if (finger.code) { release(finger.code); return; }
-    if (!action || cancelled) return;
+    if (finger.code) release(finger.code);
+    showLatched();
+    if (finger.code || TOGGLES.includes(action) || !action || cancelled) return;
     if (action === "back") tap("Escape");
     else if (action === "keyboard") openKeyboard();
     else if (action === "pause") pauseGame();
     else if (action === "hotbarPrevious") wheel(-100);
     else if (action === "hotbarNext") wheel(100);
-    else if (action === "hideHUD") tap("F1");
-    else if (action === "chat" || action === "command") { tap(bindings[ACTION_KEYS[action]]); openKeyboard(); }
-    else if (ACTION_KEYS[action]) tap(bindings[ACTION_KEYS[action]]);
+    else if (action === "more") setTray(!trayOpen);
+    else if (action === "chat" || action === "command") { tap(codeFor(action)); chatOpen = true; openKeyboard(); }
+    else tap(codeFor(action));
 }
 
 /** Holds exactly `wanted` out of what this finger held before. */
 function steer(finger, wanted) {
-    const codes = wanted.map(name => bindings[name]);
+    const codes = wanted.map(name => bindings[name]).filter(Boolean);
     for (const code of finger.codes) if (!codes.includes(code)) release(code);
     for (const code of codes) if (!finger.codes.includes(code)) press(code);
     finger.codes = codes;
@@ -428,8 +540,29 @@ function stick(finger, x, y) {
         if (ux < -0.38) wanted.push("left");
         if (ux > 0.38) wanted.push("right");
     }
+    if (T.sprintLock) sprintLock(finger, length, wanted);
     steer(finger, wanted);
     item.knob.style.transform = `translate(${dx * radius * 0.6}px,${dy * radius * 0.6}px)`;
+}
+/** Pushing forward past the ring, or twice in quick succession, sprints until the thumb lifts. */
+function sprintLock(finger, length, wanted) {
+    let lock = false;
+    if (length <= 0.25) finger.centred = true;
+    else if (wanted.includes("forward")) {
+        if (finger.centred) {
+            finger.centred = false;
+            const now = performance.now();
+            lock = now - pushedForward < DOUBLE_TAP;
+            pushedForward = now;
+        }
+        if (length > 1.15) lock = true; // a little past, so a full push alone only walks
+    }
+    if (lock && !finger.sprinting) {
+        finger.sprinting = true;
+        finger.item.node.classList.add("on");
+        haptic();
+    }
+    if (finger.sprinting) wanted.push("sprint");
 }
 function dpad(finger, x, y) {
     const f = finger.item.f;
@@ -444,16 +577,24 @@ function dpad(finger, x, y) {
 }
 
 function hit(x, y) {
-    for (let i = items.length - 1; i >= 0; i--) {
-        const f = items[i].f, pad = items[i].kind === "button" ? 6 : items[i].kind === "joystick" ? f.w * 0.15 : 0;
-        if (x >= f.x - pad && x <= f.x + f.w + pad && y >= f.y - pad && y <= f.y + f.h + pad) return items[i];
+    // the open tray lies over the other controls, so it is asked first
+    for (const inTray of trayOpen ? [true, false] : [false]) {
+        for (let i = items.length - 1; i >= 0; i--) {
+            if (!!items[i].tray !== inTray) continue;
+            const f = items[i].f, pad = items[i].kind === "button" ? 6 : items[i].kind === "joystick" ? f.w * 0.15 : 0;
+            if (x >= f.x - pad && x <= f.x + f.w + pad && y >= f.y - pad && y <= f.y + f.h + pad) return items[i];
+        }
     }
     return null;
 }
 
+// ---------- hotbar ----------
+
+function slotAt(f, x) { return Math.min(9, Math.max(1, Math.floor((x - f.x) / (f.w / 9)) + 1)); }
+
 function began(touch) {
     const x = touch.clientX, y = touch.clientY;
-    const finger = { startX: x, startY: y, x, y, time: performance.now(), codes: [], moved: false };
+    const finger = { startX: x, startY: y, x, y, time: performance.now(), codes: [], moved: false, centred: true };
     fingers.set(touch.identifier, finger);
     const item = hit(x, y);
     if (item) {
@@ -464,12 +605,21 @@ function began(touch) {
         else if (item.kind === "dpad") {
             const col = Math.floor((x - item.f.x) / (item.f.w / 3)), row = Math.floor((y - item.f.y) / (item.f.h / 3));
             haptic();
-            if (col === 1 && row === 1) { toggle("sneak", item.center); finger.kind = "none"; }
-            else dpad(finger, x, y);
+            if (col === 1 && row === 1) {
+                finger.kind = "middle";
+                sneakDown(finger);
+                if (finger.code) item.center.classList.add("on");
+            } else dpad(finger, x, y);
         } else if (item.kind === "hotbar") {
-            const slot = Math.min(9, Math.max(1, Math.floor((x - item.f.x) / (item.f.w / 9)) + 1));
+            finger.slot = slotAt(item.f, x);
             haptic();
-            tap("Digit" + slot);
+            tap("Digit" + finger.slot);
+            // held still on its slot: drop, and keep the key down so the game can repeat
+            finger.timer = nativeSetTimeout(() => {
+                if (!bindings.drop) return;
+                haptic();
+                press(finger.code = bindings.drop);
+            }, 500);
         }
     } else if (lockElement) {
         finger.kind = "look";
@@ -505,7 +655,17 @@ function moved(touch) {
     if (Math.hypot(x - finger.startX, y - finger.startY) > 10) finger.moved = true;
     if (finger.kind === "joystick") stick(finger, x, y);
     else if (finger.kind === "dpad") dpad(finger, x, y);
-    else if (finger.kind === "look" || (finger.kind === "button" && (finger.action === "attack" || finger.action === "use"))) {
+    else if (finger.kind === "hotbar") {
+        const slot = slotAt(finger.item.f, x);
+        if (slot === finger.slot) return;
+        // sliding picks a slot, and never drops from it
+        clearTimeout(finger.timer);
+        release(finger.code);
+        finger.code = null;
+        finger.slot = slot;
+        haptic();
+        tap("Digit" + slot);
+    } else if (finger.kind === "look" || (finger.kind === "button" && (finger.action === "attack" || finger.action === "use"))) {
         look(dx * 2.2 * T.sensitivity, dy * 2.2 * T.sensitivity * (T.invertY ? -1 : 1));
     } else if (finger.kind === "cursor" && finger.moved && !finger.consumed) {
         if (!finger.dragging) {
@@ -529,10 +689,20 @@ function ended(touch, cancelled) {
     if (!finger) return;
     fingers.delete(touch.identifier);
     clearTimeout(finger.timer);
-    if (finger.kind === "button") buttonUp(finger, cancelled);
-    else if (finger.kind === "joystick" || finger.kind === "dpad") {
+    if (finger.kind === "button") {
+        buttonUp(finger, cancelled);
+        if (finger.item.tray) setTray(false);
+    } else if (finger.kind === "joystick" || finger.kind === "dpad") {
         steer(finger, []);
-        if (finger.item.knob) finger.item.knob.style.transform = "";
+        if (finger.item.knob) {
+            finger.item.knob.style.transform = "";
+            finger.item.node.classList.remove("on");
+        }
+    } else if (finger.kind === "middle") {
+        release(finger.code);
+        showLatched();
+    } else if (finger.kind === "hotbar") {
+        release(finger.code);
     } else if (finger.kind === "look") {
         if (finger.holding) release(finger.holding);
         else if (!cancelled && !finger.moved && CFG.layout.worldGestures && performance.now() - finger.time < 300) {
@@ -540,7 +710,10 @@ function ended(touch, cancelled) {
         }
     } else if (finger.kind === "cursor") {
         if (finger.dragging) mouseButton(0, false);
-        else if (!cancelled && !finger.consumed) click(0);
+        else if (!cancelled && !finger.consumed) {
+            forgetTyped(); // the tap may have moved to another of the game's fields
+            click(0);
+        }
     }
 }
 
@@ -551,6 +724,7 @@ function letGo() {
     for (const code of [...held.keys()]) { held.set(code, 1); release(code); }
     if (pointer.buttons) for (const button of [0, 1, 2]) mouseButton(button, false);
     toggled.clear();
+    trayOpen = false;
 }
 
 function pageControl(node) {
@@ -578,7 +752,7 @@ if (ui) {
 }
 lockListeners.push(on => {
     letGo();
-    if (on) closeKeyboard();
+    if (on) { chatOpen = false; closeKeyboard(); }
     pointer.x = window.innerWidth / 2; pointer.y = window.innerHeight / 2;
     mount();
     redraw();
@@ -743,7 +917,8 @@ Object.defineProperty(window, "__btNative", {
         mouse: active => { nativeMouse = active; if (active && T.hideWithHardware) setHardware(true); },
         pause: () => pauseGame(),
         resumeAudio: () => resumeAudio(),
-        memory: text => { memoryText = text; }
+        memory: text => { memoryText = text; },
+        keyboard: top => moveTypingBar(top)
     })
 });
 document.documentElement && document.documentElement.style.setProperty("--bt-accent", CFG.touch.accent);

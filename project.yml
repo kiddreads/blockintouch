@@ -33,13 +33,23 @@ targets:
         buildPhase: resources
     dependencies:
       - package: ZIPFoundation
-      # LiveContainer's dylibs, in Frameworks/ as in LiveContainer.app
+      # LiveContainer's dylibs, in Frameworks/ as in LiveContainer.app (loaded by the game or
+      # dlopen'd, never linked into Blockintouch)
       - target: TweakLoader
         embed: true
+        link: false
+        copy:
+          destination: frameworks
       - target: ZSign
         embed: true
+        link: false
+        copy:
+          destination: frameworks
       - target: TestJITLess
         embed: true
+        link: false
+        copy:
+          destination: frameworks
     postCompileScripts:
       - name: LiveContainer frameworks
         basedOnDependencyAnalysis: false

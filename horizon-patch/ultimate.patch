@@ -1383,7 +1383,7 @@ index 0000000..4ec9778
 +}
 diff --git a/extras/mods/ultimate/src/lib.rs b/extras/mods/ultimate/src/lib.rs
 new file mode 100644
-index 0000000..5f8b972
+index 0000000..8cbd477
 --- /dev/null
 +++ b/extras/mods/ultimate/src/lib.rs
 @@ -0,0 +1,202 @@
@@ -1565,7 +1565,7 @@ index 0000000..5f8b972
 +            return Flow::Continue;
 +        }
 +        let on_entity = event.button == 0 && host.crosshair_living();
-+        self.state().click(event.button as usize, on_entity);
++        self.state().mouse_click(event.button as usize, on_entity);
 +        Flow::Continue
 +    }
 +
@@ -1918,10 +1918,10 @@ index 0000000..6d55098
 +}
 diff --git a/extras/mods/ultimate/src/state.rs b/extras/mods/ultimate/src/state.rs
 new file mode 100644
-index 0000000..a90f5c4
+index 0000000..a70c7bc
 --- /dev/null
 +++ b/extras/mods/ultimate/src/state.rs
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,275 @@
 +//! What the HUDs show, gathered where it is cheap: clicks as they happen, the frame counter each
 +//! frame, everything that needs a copy from the game (armour, the inventory, the server) once a
 +//! client tick and only for the HUDs that are on. A frame then reads these fields and allocates
@@ -1933,7 +1933,7 @@ index 0000000..a90f5c4
 +/// Clicks in the last second, from a ring of their times.
 +#[derive(Default)]
 +pub struct Clicks {
-+    at: [f64; 64],
++    at: [f64; 32],
 +    next: usize,
 +}
 +
@@ -1986,6 +1986,8 @@ index 0000000..a90f5c4
 +    /// The attack mapping as the last tick saw it (touch taps reach it, not the mouse hook).
 +    attack_down: bool,
 +    use_down: bool,
++    /// A mouse click was heard: the mouse hook counts clicks, not the tick's mapping reads.
++    mouse_seen: bool,
 +    pub speed: f64,
 +    last_pos: Option<[f64; 3]>,
 +    pub combo: u32,
@@ -2014,6 +2016,7 @@ index 0000000..a90f5c4
 +            cps: Default::default(),
 +            attack_down: false,
 +            use_down: false,
++            mouse_seen: false,
 +            speed: 0.0,
 +            last_pos: None,
 +            combo: 0,
@@ -2049,6 +2052,12 @@ index 0000000..a90f5c4
 +    /// Seconds in this world.
 +    pub fn session_seconds(&self) -> Option<u64> {
 +        self.session.map(|s| s.elapsed().as_secs())
++    }
++
++    /// A mouse press of attack (0) or use (1) while playing.
++    pub fn mouse_click(&mut self, button: usize, on_entity: bool) {
++        self.mouse_seen = true;
++        self.click(button, on_entity);
 +    }
 +
 +    /// A press of attack (0) or use (1) while playing.
@@ -2092,7 +2101,7 @@ index 0000000..a90f5c4
 +            }
 +            self.last_pos = pos;
 +        }
-+        if on(Hud::Cps) || on(Hud::Combo) {
++        if (on(Hud::Cps) || on(Hud::Combo)) && !self.mouse_seen {
 +            // Touch taps and controller presses set the mappings without a mouse event.
 +            let held = |name: &str| {
 +                host.mapping(name)

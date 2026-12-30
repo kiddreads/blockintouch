@@ -1,6 +1,6 @@
 // Checks Blockintouch's guest path on macOS (arm64): LiveContainer's executable patch (vendored,
 // Engines/Bedrock/InApp/Vendor), then dlopen of the patched program and a jump to its LC_MAIN
-// entry point with HOME set first, as GuestBoot/BTGuestBoot.m does on the iPad.
+// entry point with HOME set first, as LiveContainer's LCBootstrap.m does on the iPad.
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -20,10 +20,11 @@ int main(int argc, char **argv) {
         __block uint32_t filetypeBefore = 0, filetypeAfter = 0;
         __block BOOL hasIDDylib = NO, pagezeroShrunk = NO, encrypted = YES;
         __block int result = -1;
-        NSString *error = LCParseMachO(path, false, ^(const char *p, struct mach_header_64 *header, int fd, void *map, uint64_t size) {
+        NSString *error = LCParseMachO(path, false, ^(const char *p, struct mach_header_64 *header, int fd, void *map) {
             if (header->cputype != CPU_TYPE_ARM64) return;
             filetypeBefore = header->filetype;
-            result = LCPatchExecSlice(p, header, size, false);
+            // without the TweakLoader load command: there's no Documents/Tweaks next to it here
+            result = LCPatchExecSlice(p, header, false);
             filetypeAfter = header->filetype;
             encrypted = LCIsMachOEncrypted(header);
             struct load_command *command = (struct load_command *)(header + 1);
@@ -42,7 +43,7 @@ int main(int argc, char **argv) {
         CHECK(hasIDDylib, "has LC_ID_DYLIB");
         CHECK(pagezeroShrunk, "__PAGEZERO shrunk to one page");
         CHECK(!encrypted, "not encrypted");
-        // Only matters for LiveContainer's TweakLoader command, which Blockintouch doesn't inject.
+        // Only matters for LiveContainer's TweakLoader command (not injected in this check).
         printf("info no room for an extra load command: %s\n", (result & PATCH_EXEC_RESULT_NO_SPACE_FOR_TWEAKLOADER) ? "yes" : "no");
         printf("info segment count mismatch (iOS 27 bypass): %s\n", (result & PATCH_EXEC_RESULT_SEG_COUNT_MISMATCH) ? "yes" : "no");
         }

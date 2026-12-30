@@ -42,3 +42,12 @@ ExportPairingFileHandler (https://github.com/SideStore/SideStore).
 ### Developer Disk Image
 Downloaded on demand from https://github.com/doronz88/DeveloperDiskImage. It is Apple's and is
 not shipped with Blockintouch.
+
+## Minecraft in Blockintouch (Sources/Blockintouch/Engines/Bedrock/InApp/Vendor)
+
+Minecraft runs inside Blockintouch with LiveContainer's own code, copied from LiveContainer 3.8.0
+(https://github.com/LiveContainer/LiveContainer, AGPL-3.0). It comes with litehook (MIT), ZSign
+(MIT, with Feather's GPL-3.0 utilities), OpenSSL (Apache-2.0, fetched at build time) and ElleKit's
+CydiaSubstrate.framework (BSD 3-clause). Details, licences and every change made for Blockintouch:
+`Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/NOTICE.md`. No Minecraft files are included:
+you import your own copy.

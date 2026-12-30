@@ -1,12 +1,18 @@
 // Blockintouch's entry point. AGPL-3.0.
 //
-// When Play relaunched Blockintouch to run your own Minecraft for iOS inside it, the guest boot
-// (Engines/Bedrock/InApp/GuestBoot) takes the process over here and never returns. Otherwise the
-// launcher starts as usual.
+// As in LiveContainer (main.c → LiveContainerMain in LCBootstrap.m): when Play selected Minecraft
+// and relaunched Blockintouch, LiveContainerMain runs the game in this process and never returns.
+// Otherwise it starts Blockintouch's launcher through BlockintouchLauncherMain.
 
 import SwiftUI
 
-BTGuestRunPendingIfNeeded(CommandLine.argc, CommandLine.unsafeArgv)
-MainActor.assumeIsolated {
-    BlockintouchApp.main()
+/// Called by LiveContainerMain where LiveContainer starts its own UI (LiveContainerSwiftUI's main).
+@_cdecl("BlockintouchLauncherMain")
+func blockintouchLauncherMain() -> Int32 {
+    MainActor.assumeIsolated {
+        BlockintouchApp.main()
+    }
+    return 0
 }
+
+exit(LiveContainerMain(CommandLine.argc, CommandLine.unsafeArgv))

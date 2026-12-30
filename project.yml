@@ -8,37 +8,54 @@ packages:
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation
     from: "0.9.19"
-  # Bedrock in-app: reads PKCS#12 certificates Security can't (LiveContainer's parser).
-  SwiftASN1:
-    url: https://github.com/apple/swift-asn1
-    from: "1.3.0"
+  # Bedrock in-app: OpenSSL for LiveContainer's ZSign (the commit LiveContainer 3.8.0's submodule pins).
+  OpenSSL:
+    url: https://github.com/krzyzanowskim/OpenSSL
+    revision: 623c84da314e85363236507ca38a4bde65df21c3
 targets:
   Blockintouch:
     type: application
     platform: iOS
     sources:
       - path: Sources/Blockintouch
+        excludes:
+          - "Engines/Bedrock/InApp/Vendor/**"
+      # Bedrock in-app: LiveContainer 3.8.0's code (Vendor/NOTICE.md). Its LiveContainerShared
+      # framework (LiveContainer/, litehook) and the LCUtils / LCAppInfo parts of LiveContainerSwiftUI
+      # are built into Blockintouch itself; warnings are upstream's.
+      - path: Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/LiveContainer
+        compilerFlags: ["-fcommon", "-w"]
+      - path: Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/litehook/src
+        compilerFlags: ["-w"]
+      - path: Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/LiveContainerSwiftUI
+        compilerFlags: ["-w"]
       - path: Resources
         buildPhase: resources
     dependencies:
       - package: ZIPFoundation
-      - package: SwiftASN1
-    # Bedrock self-test: a tiny stand-in program (tools/bedrock-guest-test/guest.c) the app patches,
-    # signs and loads on the device the way it does Minecraft.
+      # LiveContainer's dylibs, in Frameworks/ as in LiveContainer.app
+      - target: TweakLoader
+        embed: true
+      - target: ZSign
+        embed: true
+      - target: TestJITLess
+        embed: true
     postCompileScripts:
-      - name: Bedrock self-test program
+      - name: LiveContainer frameworks
         basedOnDependencyAnalysis: false
         script: |
           set -e
-          OUT="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/BTSelfTest"
-          mkdir -p "$OUT"
-          case "$PLATFORM_NAME" in
-            iphonesimulator) TARGET=arm64-apple-ios17.0-simulator ;;
-            *) TARGET=arm64-apple-ios17.0 ;;
-          esac
-          xcrun clang -target "$TARGET" -isysroot "$SDKROOT" -O1 -o "$OUT/guest" "$SRCROOT/tools/bedrock-guest-test/guest.c"
-          # signed (ad-hoc) so signing the app around it accepts it; the app signs its own copy again
-          codesign --force --sign - --timestamp=none "$OUT/guest"
+          FW="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          mkdir -p "$FW"
+          # TweakLoader loads CydiaSubstrate (ElleKit) from here, as in LiveContainer.app
+          rm -rf "$FW/CydiaSubstrate.framework"
+          cp -R "$SRCROOT/Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/Resources/Frameworks/CydiaSubstrate.framework" "$FW/"
+          # ZSign.dylib links OpenSSL.framework (Blockintouch itself doesn't)
+          if [ -d "$BUILT_PRODUCTS_DIR/OpenSSL.framework" ]; then
+            rm -rf "$FW/OpenSSL.framework"
+            cp -R "$BUILT_PRODUCTS_DIR/OpenSSL.framework" "$FW/"
+            rm -rf "$FW/OpenSSL.framework/Headers" "$FW/OpenSSL.framework/Modules"
+          fi
     info:
       path: Sources/Blockintouch/App/Info.plist
       properties:
@@ -78,6 +95,8 @@ targets:
         NSBonjourServices:
           - _remotepairing._tcp
         LSApplicationQueriesSchemes:
+          # LiveContainer relaunches itself through its own scheme (LCSharedUtils.launchToGuestApp)
+          - blockintouch
           - livecontainer
           - sidestore
           - stikdebug
@@ -85,12 +104,12 @@ targets:
           - amethyst
           - minecraft
         CFBundleURLTypes:
+          # First, as in LiveContainer: LiveContainerMain takes the app's scheme from here.
+          # Like LiveContainer, none of the game's own schemes (msauth.com.mojang.minecraftpe,
+          # ms-xal-…) are registered: with them the game's Microsoft sign-in hands off outside the
+          # app and its answer goes to the wrong place; without them it stays in its own sign-in sheet.
           - CFBundleURLName: com.blockintouch.url
             CFBundleURLSchemes: [blockintouch]
-          # Minecraft runs inside Blockintouch: its links (and Xbox sign-in's answers) come here and
-          # are handed to the game (BedrockRuntime.handle).
-          - CFBundleURLName: com.mojang.minecraftpe
-            CFBundleURLSchemes: [minecraft, minecraftpe, minecraftedu, ms-xal-000000004c17c01a, ms-xal-0000000048183522, msauth.com.mojang.minecraftpe]
         CFBundleDocumentTypes:
           - CFBundleTypeName: iOS App
             LSHandlerRank: Alternate
@@ -111,6 +130,13 @@ targets:
         SWIFT_VERSION: "5.10"
         # Bedrock in-app: the guest boot and LiveContainer's hooks are Objective-C.
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Blockintouch/Engines/Bedrock/InApp/Blockintouch-Bridging-Header.h
+        HEADERMAP_INCLUDES_PROJECT_HEADERS: "NO"
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/LiveContainer"
+          - "$(SRCROOT)/Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/LiveContainerSwiftUI/Utilities"
+          - "$(SRCROOT)/Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/LiveContainerSwiftUI/Models"
+          - "$(SRCROOT)/Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/litehook/src"
+          - "$(SRCROOT)/Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/litehook/external/include"
         CLANG_ENABLE_OBJC_ARC: "YES"
         CLANG_ENABLE_MODULES: "YES"
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -123,3 +149,62 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: "NO"
         # The debug dylib split would pass -stack_size to a dylib link, which ld refuses.
         ENABLE_DEBUG_DYLIB: "NO"
+
+  # LiveContainer's TweakLoader.dylib (TweakLoader/): loaded by the game through the load command
+  # LiveContainer's patch adds; loads CydiaSubstrate and the tweaks in Documents/Tweaks.
+  TweakLoader:
+    type: library.dynamic
+    platform: iOS
+    sources:
+      - path: Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/TweakLoader
+    settings:
+      base:
+        PRODUCT_NAME: TweakLoader
+        EXECUTABLE_PREFIX: ""
+        CLANG_ENABLE_OBJC_ARC: "YES"
+        CLANG_ENABLE_MODULES: "YES"
+        GCC_WARN_INHIBIT_ALL_WARNINGS: "YES"
+        HEADERMAP_INCLUDES_PROJECT_HEADERS: "NO"
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/LiveContainer"]
+        OTHER_LDFLAGS: ["-Wl,-U,_OBJC_CLASS_$_FBSSceneParameters", "-Wl,-U,_OBJC_CLASS_$_LSApplicationWorkspace", "-Wl,-U,_OBJC_CLASS_$_DOCConfiguration"]
+        CODE_SIGNING_ALLOWED: "NO"
+        SKIP_INSTALL: "YES"
+
+  # LiveContainer's ZSign.dylib (ZSign/): signs Minecraft and tweaks with your certificate.
+  ZSign:
+    type: library.dynamic
+    platform: iOS
+    sources:
+      - path: Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/ZSign
+    dependencies:
+      - package: OpenSSL
+    settings:
+      base:
+        PRODUCT_NAME: ZSign
+        EXECUTABLE_PREFIX: ""
+        CLANG_ENABLE_OBJC_ARC: "YES"
+        CLANG_ENABLE_MODULES: "YES"
+        CLANG_CXX_LANGUAGE_STANDARD: gnu++20
+        GCC_WARN_INHIBIT_ALL_WARNINGS: "YES"
+        HEADERMAP_INCLUDES_PROJECT_HEADERS: "NO"
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/ZSign"
+          - "$(SRCROOT)/Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/ZSign/common"
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"]
+        CODE_SIGNING_ALLOWED: "NO"
+        SKIP_INSTALL: "YES"
+
+  # LiveContainer's TestJITLess.dylib: what its JIT-less diagnose signs and loads.
+  TestJITLess:
+    type: library.dynamic
+    platform: iOS
+    sources:
+      - path: Sources/Blockintouch/Engines/Bedrock/InApp/Vendor/LiveContainer/TestJITLess
+    settings:
+      base:
+        PRODUCT_NAME: TestJITLess
+        EXECUTABLE_PREFIX: ""
+        CLANG_ENABLE_OBJC_ARC: "YES"
+        CLANG_ENABLE_MODULES: "YES"
+        CODE_SIGNING_ALLOWED: "NO"
+        SKIP_INSTALL: "YES"

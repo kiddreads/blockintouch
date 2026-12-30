@@ -10,7 +10,6 @@ struct BuildsPage: View {
     @EnvironmentObject private var model: LauncherModel
     @ObservedObject private var runtime = BedrockRuntime.shared
     @Environment(\.look) private var look
-    @State private var signerChoice = BedrockSigning.preferred
 
     var body: some View {
         let builds = model.bedrock.builds.sorted { $0.imported > $1.imported }
@@ -54,7 +53,7 @@ struct BuildsPage: View {
             LauncherStep(number: 1, title: "Import your IPA", detail: "Decrypted, and your own copy.")
             LauncherStep(number: 2, title: "Get your certificate", detail: "From SideStore, once. It signs Minecraft for this iPad.")
             LauncherStep(number: 3, title: "Minecraft is set up", detail: "Once per version, in the background.")
-            LauncherStep(number: 4, title: "Press Play", detail: "Blockintouch reopens as Minecraft. To come back, hold three fingers on the screen for two seconds.")
+            LauncherStep(number: 4, title: "Press Play", detail: "Blockintouch reopens as Minecraft, as LiveContainer does. To come back, close Minecraft from the app switcher and open Blockintouch again.")
         }
     }
 
@@ -64,16 +63,7 @@ struct BuildsPage: View {
                          detail: "For when Minecraft won't run inside Blockintouch. Needs LiveContainer installed.",
                          isOn: Binding(get: { runtime.useLiveContainer }, set: { runtime.useLiveContainer = $0 }))
             if runtime.runsInApp {
-                Text("Signing").font(look.font(17, .bold))
-                HStack(spacing: look.s(8)) {
-                    ForEach(BedrockSigning.Signer.allCases, id: \.self) { signer in
-                        ChunkyChoice(title: signer.title, selected: signer == signerChoice) {
-                            signerChoice = signer
-                            BedrockSigning.preferred = signer
-                        }
-                    }
-                }
-                LauncherNote("Automatic signs with Apple’s code and uses Blockintouch’s own signer if iOS doesn’t accept it. Set Minecraft up again after changing this.")
+                LauncherNote("Minecraft runs with LiveContainer’s own code (LiveContainer 3.8.0), signed with ZSign like in LiveContainer.")
             }
         }
     }
@@ -151,11 +141,6 @@ private struct MinecraftBuildCard: View {
                                                version: build.id, icon: LauncherArt.bedrockBlock), isNew: true)
                     } label: { Label("MAKE AN INSTALLATION", systemImage: "plus") }
                         .buttonStyle(.chunky(.primary, fill: true))
-                }
-                let missing = runtime.missingURLSchemes(for: build)
-                if !missing.isEmpty {
-                    LauncherNote("Links Minecraft expects back (" + missing.joined(separator: ", ")
-                                 + ") aren’t registered by this Blockintouch build. Xbox sign-in in the game’s own browser sheet still works.")
                 }
             }
             DisclosureGroup(isExpanded: $showSettings) {
@@ -253,7 +238,7 @@ private struct MinecraftSettingsForm: View {
                 ChunkyChoice(title: "Certificate", selected: settings.signing == .certificate) { binding(\.signing).wrappedValue = .certificate }
                 ChunkyChoice(title: "JIT", selected: settings.signing == .jit) { binding(\.signing).wrappedValue = .jit }
             }
-            LauncherNote("Certificate (JIT-less) is signed once for this iPad. JIT needs StikDebug, and iOS 25 or earlier.")
+            LauncherNote("Certificate (JIT-less) is signed once for this iPad. JIT is LiveContainer’s “Don’t sign”: it needs StikDebug, and iOS 25 or earlier.")
 
             Text("Worlds and packs").font(look.font(17, .bold))
             HStack(spacing: look.s(8)) {
@@ -264,8 +249,6 @@ private struct MinecraftSettingsForm: View {
 
             ChunkyToggle(title: "One Xbox sign-in for all versions", detail: "Off: each version keeps its own.",
                          isOn: binding(\.sharedKeychain))
-            ChunkyToggle(title: "Three-finger hold to go back", detail: "Hold three fingers on the screen for two seconds to return to Blockintouch.",
-                         isOn: binding(\.backGesture))
             ChunkyToggle(title: "Load tweaks", detail: "Off: Minecraft starts with no tweaks at all.",
                          isOn: binding(\.tweaksEnabled))
             ChunkyToggle(title: "Hide Blockintouch from the game", detail: "For tweaks or anti-cheat that list loaded libraries.",
@@ -274,16 +257,7 @@ private struct MinecraftSettingsForm: View {
                          isOn: binding(\.useBlockintouchBundleID))
             Text("Language").font(look.font(17, .bold))
             ChunkyField(placeholder: "Empty: the iPad’s language (or en, de, ja…)", text: binding(\.language))
-            Text("Launch arguments").font(look.font(17, .bold))
-            ChunkyField(placeholder: "Separated by spaces", text: binding(\.arguments))
-            Text("Environment").font(look.font(17, .bold))
-            TextEditor(text: binding(\.environment))
-                .font(look.font(16, design: .monospaced))
-                .frame(minHeight: look.s(80))
-                .scrollContentBackground(.hidden)
-                .padding(look.s(8))
-                .background(look.button.opacity(0.6), in: RoundedRectangle(cornerRadius: look.radius(14)))
-            LauncherNote("One KEY=VALUE per line.")
+            LauncherNote("These are LiveContainer’s app settings. Changes apply at the next Play.")
         }
         .padding(.top, look.s(8))
     }
@@ -458,7 +432,7 @@ private struct MinecraftDiagnosticsPanel: View {
                 }
                 Text("Run " + report.date.formatted(date: .abbreviated, time: .shortened)).font(look.font(13)).foregroundStyle(look.muted)
             } else {
-                LauncherNote("Checks on this iPad what Minecraft needs: memory, keychain, links, and patching, signing and loading a tiny stand-in program the way Minecraft is.")
+                LauncherNote("Checks on this iPad what Minecraft needs: memory, keychain, team, and LiveContainer’s JIT-less test (signing with your certificate).")
             }
             Button { Task { await runtime.runSelfTest() } } label: {
                 Label(runtime.selfTestRunning ? "Testing…" : "Run self-test", systemImage: "checkmark.seal")

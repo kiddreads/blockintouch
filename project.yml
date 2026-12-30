@@ -214,6 +214,7 @@ targets:
       base:
         PRODUCT_NAME: TestJITLess
         EXECUTABLE_PREFIX: ""
+        GCC_WARN_INHIBIT_ALL_WARNINGS: "YES"
         CLANG_ENABLE_OBJC_ARC: "YES"
         CLANG_ENABLE_MODULES: "YES"
         CODE_SIGNING_ALLOWED: "NO"

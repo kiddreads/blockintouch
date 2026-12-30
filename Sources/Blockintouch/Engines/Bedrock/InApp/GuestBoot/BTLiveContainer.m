@@ -18,6 +18,7 @@
 #import "../Vendor/LiveContainer/LiveContainer/LCSharedUtils.h"
 #import "../Vendor/LiveContainer/LiveContainer/LCMachOUtils.h"
 #import "../Vendor/LiveContainer/LiveContainer/utils.h"
+#import "../Vendor/LiveContainer/LiveContainer/FoundationPrivate.h" // SecTask (private on iOS)
 // LCUtils.h declares LiveContainer's NSUserDefaults category again, as upstream does
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wobjc-duplicate-category-definition"

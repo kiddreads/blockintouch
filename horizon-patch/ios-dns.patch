@@ -1,0 +1,104 @@
+diff --git a/crates/horizon-client-render/src/auth.rs b/crates/horizon-client-render/src/auth.rs
+index f45b328b..990d210e 100644
+--- a/crates/horizon-client-render/src/auth.rs
++++ b/crates/horizon-client-render/src/auth.rs
+@@ -358,21 +358,59 @@ pub fn discovery_overridden() -> bool {
+     discovery_url() != DEFAULT_DISCOVERY
+ }
+ 
+-/// The discovery document, fetched once per game (a failure is retried next time).
++/// What production's discovery document says about the endpoints the game asks, for when the
++/// document itself can't be had (seen on iOS: the system can't resolve its host).
++fn fallback_discovery() -> serde_json::Value {
++    let uri = |u: &str| serde_json::json!({ "uri": u });
++    let api = |path: &str| uri(&format!("https://api.minecraftservices.com/{path}"));
++    let session = |path: &str| {
++        uri(&format!(
++            "https://sessionserver.mojang.com/session/minecraft/{path}"
++        ))
++    };
++    serde_json::json!({ "discovery": {
++        "authentication": { "endpoints": { "getPublicKeys": api("publickeys") } },
++        "session": { "endpoints": {
++            "getProfileById": session("profile/{profileId}"),
++            "join": session("join"),
++            "verify": session("hasJoined"),
++        } },
++        "player": { "endpoints": {
++            "getAttributes": api("player/attributes"),
++            "getBlocklist": api("privacy/blocklist"),
++            "getCertificates": api("player/certificates"),
++            "getFriends": api("friends"),
++            "sendReport": api("player/report"),
++            "updateAttributes": api("player/attributes"),
++            "updateFriends": api("friends"),
++            "updatePresence": api("presence"),
++        } },
++        "profiles": { "endpoints": {
++            "getByName": uri("https://api.mojang.com/users/profiles/minecraft/{name}"),
++        } },
++    } })
++}
++
++/// The discovery document, fetched once per game (a failure is retried next time). When
++/// production's can't be had, its known endpoints stand in until it can.
+ pub(crate) fn discovery() -> Result<Arc<serde_json::Value>, JoinError> {
+     static CACHE: Mutex<Option<Arc<serde_json::Value>>> = Mutex::new(None);
+     if let Some(d) = CACHE.lock().unwrap().clone() {
+         return Ok(d);
+     }
+-    let doc: serde_json::Value = agent()
++    let fetched: Option<serde_json::Value> = agent()
+         .get(&discovery_url())
+         .call()
+         .inspect_err(|e| log::warn!("The services discovery document: {e}"))
+         .ok()
+         .and_then(|r| r.into_string().ok())
+-        .and_then(|t| serde_json::from_str(&t).ok())
+-        .ok_or(JoinError::Unavailable)?;
+-    let doc = Arc::new(doc);
++        .and_then(|t| serde_json::from_str(&t).ok());
++    let doc = match fetched {
++        Some(doc) => Arc::new(doc),
++        // Not cached, so the next call asks for the document again.
++        None if !discovery_overridden() => return Ok(Arc::new(fallback_discovery())),
++        None => return Err(JoinError::Unavailable),
++    };
+     *CACHE.lock().unwrap() = Some(doc.clone());
+     Ok(doc)
+ }
+@@ -601,7 +639,10 @@ pub fn fetch_chat_keys(session: &AuthSession) -> Result<ChatKeyPair, JoinError>
+                 &response.into_string().unwrap_or_default(),
+             ));
+         }
+-        Err(ureq::Error::Transport(_)) => return Err(JoinError::Unavailable),
++        Err(ureq::Error::Transport(e)) => {
++            log::warn!("The profile key pair request: {e}");
++            return Err(JoinError::Unavailable);
++        }
+     };
+     parse_certificates(&body)
+         .ok_or_else(|| JoinError::Other("Malformed profile key pair response".to_owned()))
+diff --git a/crates/horizon-server-files/src/profiles.rs b/crates/horizon-server-files/src/profiles.rs
+index fc0fe6e1..b4be4238 100644
+--- a/crates/horizon-server-files/src/profiles.rs
++++ b/crates/horizon-server-files/src/profiles.rs
+@@ -162,10 +162,14 @@ pub fn fetch_services_key_sets(discovery: &str) -> Result<ServicesKeySets, &'sta
+         .user_agent(&format!("Horizon/{}", horizon_core::release::VERSION))
+         .build();
+     let get = |url: &str| agent.get(url).call().ok()?.into_string().ok();
+-    let doc = get(discovery)
+-        .and_then(|d| json::parse(&d, true).ok())
+-        .ok_or(FAILED)?;
+-    let url = endpoint(&doc, "authentication", "getPublicKeys").ok_or(FAILED)?;
++    let url = match get(discovery).and_then(|d| json::parse(&d, true).ok()) {
++        Some(doc) => endpoint(&doc, "authentication", "getPublicKeys").ok_or(FAILED)?,
++        // Production's document can't be had: its known endpoint.
++        None if discovery == DEFAULT_DISCOVERY => {
++            "https://api.minecraftservices.com/publickeys".to_owned()
++        }
++        None => return Err(FAILED),
++    };
+     services_key_sets(&get(&url).ok_or(FAILED)?)
+ }
+ 

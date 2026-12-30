@@ -184,7 +184,9 @@ final class HorizonEngine: GameEngine {
         lines = result.lines
         let distance = HorizonPowerSaver.renderDistance(settings.settings.horizonRenderDistance, level: level)
         HorizonPowerSaver.set("renderDistance", to: String(distance), in: &lines)
-        HorizonPowerSaver.set("toggleCrouch", to: TouchStore.shared.settings.sneakToggles ? "true" : "false", in: &lines)
+        let touch = TouchStore.shared
+        let sneakToggles = touch.settings.sneakToggles(in: touch.layout(touch.settings.defaultLayout))
+        HorizonPowerSaver.set("toggleCrouch", to: sneakToggles ? "true" : "false", in: &lines)
         // The record goes first: without it the saver's values would pass for the player's.
         if !result.saved.isEmpty {
             try JSONEncoder().encode(result.saved).write(to: savedFile, options: .atomic)

@@ -25,7 +25,9 @@ enum WebScripts {
                        themeName: String, bindings: Any?, token: String, joinOverride: String? = nil) -> [String: Any] {
         let store = TouchStore.shared
         let touch = store.settings
-        let layout = store.layout(store.layoutID(for: profile))
+        let chosen = store.layout(store.layoutID(for: profile))
+        let layout = touch.prepared(chosen)
+        let style = touch.pixelStyle(for: layout)
         var servers: [[String: String]] = []
         var join = joinOverride ?? ""
         for server in options.servers {
@@ -49,7 +51,9 @@ enum WebScripts {
             "ownControls": options.gameControls,
             "gamepad": options.mapController,
             "fps": options.showStats,
-            "icons": options.gameControls ? [String: String]() : icons,
+            "icons": options.gameControls ? [String: String]()
+                : style == nil ? icons : icons.merging(TouchPixelArt.webIcons) { _, pixel in pixel },
+            "pixelStyle": style?.rawValue ?? "",
             "titles": Dictionary(uniqueKeysWithValues: TouchAction.allCases.map { ($0.rawValue, $0.title) }),
             "touch": [
                 "style": touch.style.rawValue,
@@ -61,9 +65,10 @@ enum WebScripts {
                 "invertY": touch.invertY,
                 "haptics": touch.haptics,
                 "hideWithHardware": touch.hideWithHardware,
-                "tapUses": touch.tapUses,
+                // Bedrock's tap to interact is tap to use, hold to mine (at the crosshair here).
+                "tapUses": touch.tapUses || layout.tapAim,
                 "sprintLock": touch.sprintLock,
-                "sneakToggles": touch.sneakToggles,
+                "sneakToggles": touch.sneakToggles(in: chosen),
             ] as [String: Any],
         ]
         if let layoutData = try? JSONEncoder().encode(layout),

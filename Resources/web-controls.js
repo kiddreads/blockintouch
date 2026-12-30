@@ -310,6 +310,17 @@ const CSS = `
 .bt-pixel .b,.bt-pixel .k{background:rgba(70,70,70,.8);border:4px solid;border-color:#c6c6c6 #373737 #373737 #c6c6c6}
 .bt-contrast .b,.bt-contrast .k{background:#000;border:3px solid #ffd800;border-radius:8px;color:#ffd800}
 #bt-touch .base{border-radius:50%;background:rgba(0,0,0,.28);border:2px solid rgba(255,255,255,.35)}
+#bt-touch[class*=bt-px-] img{width:60%;height:60%;image-rendering:pixelated}
+#bt-touch.bt-px-dark .b:not(.menu){background:rgba(114,114,114,.55);border:3px solid rgba(16,16,16,.8);border-radius:5px;
+  box-shadow:inset 0 2px 0 rgba(154,154,154,.6),inset 0 -6px 0 rgba(56,56,56,.7)}
+#bt-touch.bt-px-classic .b:not(.menu){background:rgba(168,168,168,.55);border:3px solid rgba(16,16,16,.65);border-radius:5px;
+  box-shadow:inset 3px 3px 0 rgba(224,224,224,.65),inset -3px -3px 0 rgba(88,88,88,.65)}
+#bt-touch.bt-px-clean img{filter:drop-shadow(2px 2px 0 rgba(255,255,255,.35))}
+#bt-touch.bt-px-clear .b:not(.menu){color:transparent}
+#bt-touch.bt-px-clear .b:not(.menu) img,#bt-touch.bt-px-clear .base{visibility:hidden}
+#bt-touch[class*=bt-px-] .base{border-radius:5px;background:rgba(208,208,208,.14);border:3px solid rgba(48,48,48,.45)}
+#bt-touch[class*=bt-px-] .k{background:rgba(128,128,128,.4);border:3px solid rgba(32,32,32,.6);border-radius:5px}
+#bt-touch .menu img{image-rendering:auto}
 #bt-touch .b.on{background:var(--bt-accent)!important}
 #bt-touch .base.on{border-color:var(--bt-accent)}
 #bt-touch .base.on .k{background:var(--bt-accent)!important}
@@ -436,7 +447,7 @@ function mount() {
     (document.head || document.documentElement).appendChild(style);
     root = document.createElement("div");
     root.id = "bt-touch";
-    root.className = "bt-" + T.style;
+    root.className = "bt-" + (CFG.pixelStyle ? "px-" + CFG.pixelStyle : T.style);
     document.documentElement.appendChild(root);
     redraw();
 }

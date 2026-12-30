@@ -68,7 +68,7 @@ struct WebSettingsSheet: View {
             if !options.gameControls {
                 LauncherDivider()
                 Text("Layout").font(look.font(19, .bold))
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(110)), spacing: look.s(8))], spacing: look.s(8)) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(140)), spacing: look.s(8))], spacing: look.s(8)) {
                     ForEach(store.layouts) { layout in
                         ChunkyChoice(title: layout.name, selected: store.layoutID(for: profile) == layout.id) {
                             store.settings.profileLayouts[profile.id.uuidString] = layout.id
@@ -81,13 +81,14 @@ struct WebSettingsSheet: View {
                         ChunkyChoice(title: style.title, selected: store.settings.style == style) { store.settings.style = style }
                     }
                 }
-                LauncherNote("Style and the settings below are shared with the Touch panel.")
+                LauncherNote("Style and the settings below are shared with the Touch panel. A pixel button style takes the place of Style. Java (Web) always aims at the crosshair.")
+                TouchAimingOptions()
                 ChunkyToggle(title: "Left-handed", detail: "Mirror every control.", isOn: $store.settings.leftHanded)
                 ChunkyStepper(title: "Button size", value: percent(\.buttonScale), range: 50...200, step: 10, unit: "%")
                 ChunkyStepper(title: "Look speed", value: percent(\.sensitivity), range: 10...300, step: 10, unit: "%")
                 ChunkyStepper(title: "Button opacity", value: percent(\.opacity), range: 10...100, step: 5, unit: "%")
                 ChunkyToggle(title: "Invert up and down", isOn: $store.settings.invertY)
-                ChunkyToggle(title: "Tap to place, hold to mine", detail: "Off: tap to mine or hit, hold to use.", isOn: $store.settings.tapUses)
+                ChunkyToggle(title: "Tap to place, hold to mine", detail: "Off: tap to mine or hit, hold to use. Not used with crosshair aiming.", isOn: $store.settings.tapUses)
                 ChunkyToggle(title: "Haptics", isOn: $store.settings.haptics)
                 ChunkyToggle(title: "Hide buttons with a keyboard or controller", isOn: $store.settings.hideWithHardware)
             }

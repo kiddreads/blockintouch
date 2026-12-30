@@ -69,17 +69,73 @@ static UIView *viewOfClass(UIView *root, NSString *prefix) {
     return nil;
 }
 
+static NSString *documents(NSString *name) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:[@"Documents/" stringByAppendingString:name]];
+}
+
+static NSString *contents(NSString *name) {
+    return [NSString stringWithContentsOfFile:documents(name) encoding:NSUTF8StringEncoding error:nil] ?: @"";
+}
+
+static IMP rootSetter(void) {
+    return class_getMethodImplementation(UIWindow.class, @selector(setRootViewController:));
+}
+
+static void post(NSNotificationName name, id object) {
+    [NSNotificationCenter.defaultCenter postNotificationName:name object:object];
+    spin(0.1);
+}
+
+static CADisplayLink *newLink(void) {
+    return [CADisplayLink displayLinkWithTarget:[Link new] selector:@selector(tick:)];
+}
+
+static int finish(void) {
+    printf(failures ? "%d FAILED\n" : "all passed\n", failures);
+    return failures ? 1 : 0;
+}
+
+/// The last launch "died": nothing may be installed, and its log must be kept.
+static int safeModeRun(IMP setterBefore) {
+    CHECK([contents(@"BedrockTweaks.log") containsString:@"Safe mode"], @"log says safe mode");
+    CHECK([contents(@"BedrockTweaks.crash.log") containsString:@"from the launch that died"], @"the dead launch's log is kept");
+    post(UIApplicationDidFinishLaunchingNotification, nil);
+    CHECK(rootSetter() == setterBefore, @"no window hook");
+    CADisplayLink *link = newLink();
+    CHECK(link.preferredFrameRateRange.preferred != 30, @"no frame pacing");
+    CHECK(![contents(@"BedrockTweaks.log") containsString:@": installing"], @"no install step ran");
+    CHECK([NSFileManager.defaultManager fileExistsAtPath:documents(@"BedrockTweaks.launching")], @"marker stays at first");
+    spin(16);
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:documents(@"BedrockTweaks.launching")],
+          @"marker goes after 15 s, so the next launch tries again");
+    return finish();
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     catchCrashes();
     @autoreleasepool {
-        for (int i = 1; i < argc; i++) {
+        BOOL safe = argc > 1 && !strcmp(argv[1], "--safe");
+        IMP setterBefore = rootSetter();
+        for (int i = safe ? 2 : 1; i < argc; i++) {
             void *handle = dlopen(argv[i], RTLD_NOW | RTLD_GLOBAL);
             CHECK(handle != NULL, @"loads %s %s", strrchr(argv[i], '/') + 1, handle ? "" : dlerror());
         }
-        NSString *log = [NSString stringWithContentsOfFile:
-            [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/BedrockTweaks.log"]
-                                                  encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        if (safe) return safeModeRun(setterBefore);
+
+        // before the app has launched: only the hooks the game needs early
+        CHECK([NSFileManager.defaultManager fileExistsAtPath:documents(@"BedrockTweaks.launching")], @"launch marker written");
+        CHECK(rootSetter() == setterBefore, @"no UIKit hook before launch");
+        CHECK(![contents(@"BedrockTweaks.log") containsString:@"Full screen: installing"], @"UIKit features wait for launch");
+        CADisplayLink *early = newLink();
+        CHECK(early.preferredFrameRateRange.preferred == 30, @"a link made during launch is already paced");
+        [early invalidate];
+        post(UIApplicationDidFinishLaunchingNotification, nil);
+        post(UIApplicationDidBecomeActiveNotification, nil); // a second signal must not install twice
+        CHECK(rootSetter() != setterBefore, @"the window hook is in after launch");
+
+        NSString *log = contents(@"BedrockTweaks.log");
+        CHECK([log containsString:@"Full screen: step finished"] && ![log containsString:@"FAILED"], @"every step finished");
         for (NSString *expected in @[@"120 Hz: on", @"No dimming: on", @"Full screen: on", @"Input: on",
                                      @"Audio: on", @"Thermal: on", @"Share worlds: on", @"Performance: render scale 75%",
                                      @"Controls: on", @"HUD: on", @"PvP widgets: on", @"Touch: low latency on"]) {
@@ -87,7 +143,7 @@ int main(int argc, char **argv) {
         }
 
         // frame pacing (the plist asks for stable30, below any screen)
-        CADisplayLink *link = [CADisplayLink displayLinkWithTarget:[Link new] selector:@selector(tick:)];
+        CADisplayLink *link = newLink();
         CAFrameRateRange range = link.preferredFrameRateRange;
         CHECK(range.preferred == 30 && range.minimum == 30, @"new display link is locked at 30 (%g..%g, %g)",
               range.minimum, range.maximum, range.preferred);
@@ -158,6 +214,15 @@ int main(int argc, char **argv) {
               (unsigned long)game.began.count, (unsigned long)game.ended.count);
         CHECK(fabs(game.lastPoint.x - 528) < 1 && fabs(game.lastPoint.y - 564) < 1, @"at the target (%g, %g)",
               game.lastPoint.x, game.lastPoint.y);
+        // the game may handle touches above the view that was hit: UIKit's own forwarding has to work
+        UIView *child = [[UIView alloc] initWithFrame:CGRectMake(428, 464, 200, 136)];
+        [game addSubview:child];
+        [overlay performSelector:@selector(press:) withObject:buttons[@"Inv"]];
+        spin(0.2);
+        CHECK(game.began.count == 2 && game.ended.count == 2, @"a touch on a child view reaches its parent");
+        [child removeFromSuperview];
+        [game.began removeLastObject];
+        [game.ended removeLastObject];
         // a toggle: down on the first press, up on the second
         [overlay performSelector:@selector(press:) withObject:buttons[@"Sneak"]];
         spin(0.2);
@@ -186,8 +251,9 @@ int main(int argc, char **argv) {
         CHECK(game.ended.count == game.began.count, @"every touch was released (%lu of %lu)",
               (unsigned long)game.ended.count, (unsigned long)game.began.count);
 #pragma clang diagnostic pop
-
-        printf(failures ? "%d FAILED\n" : "all passed\n", failures);
-        return failures ? 1 : 0;
+        post(UIApplicationDidEnterBackgroundNotification, nil);
+        CHECK(![NSFileManager.defaultManager fileExistsAtPath:documents(@"BedrockTweaks.launching")],
+              @"leaving the game removes the launch marker");
+        return finish();
     }
 }

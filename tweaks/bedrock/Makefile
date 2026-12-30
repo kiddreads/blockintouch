@@ -16,12 +16,14 @@ TARGET = -target arm64-apple-ios15.0-macabi -isysroot $(SDK) \
           -iframework $(SDK)/System/iOSSupport/System/Library/Frameworks -L$(SDK)/System/iOSSupport/usr/lib
 endif
 
-CFLAGS := -Os -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter
+CFLAGS = -Os -DBT_VERSION=\"$(VERSION)\" -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter
 # headerpad: LiveContainer adds a load command and a signature when it imports a tweak
 LDFLAGS := -dynamiclib -Wl,-headerpad,0x4000 -Wl,-dead_strip \
            -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore -framework AVFoundation -framework GameController -lz
 
-COMMON := src/BTCommon.m src/Entry.m
+# logged at launch, so a crash report says which release it came from
+VERSION := bedrock-tweaks-3
+COMMON := src/BTCommon.m src/Guard.m src/Entry.m
 HEADERS := $(wildcard src/*.h)
 
 # name : feature flag : sources

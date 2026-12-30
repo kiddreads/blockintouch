@@ -45,7 +45,8 @@ static NSString *guestAppID;
 static NSDictionary *guestInfo;
 static NSDictionary *containerInfo;
 static NSString *keychainGroup;
-static NSString *keychainTag;
+static NSInteger keychainSlot;
+static NSString *keychainNote;
 static BOOL verbose;
 
 #define BTLog(...) do { if (verbose) NSLog(__VA_ARGS__); } while (0)
@@ -72,7 +73,7 @@ static BOOL verbose;
 @end
 
 NSString *BTGuestKeychainAccessGroup(void) { return keychainGroup; }
-NSString *BTGuestKeychainTag(void) { return keychainTag ?: @"minecraft"; }
+
 
 BOOL BTGuestHasEntitlement(NSString *name) {
 #if TARGET_OS_SIMULATOR
@@ -106,6 +107,32 @@ static NSString *defaultKeychainGroup(void) {
     SecItemDelete((__bridge CFDictionaryRef)query);
     NSDictionary *attributes = (__bridge_transfer NSDictionary *)result;
     return attributes[(__bridge id)kSecAttrAccessGroup];
+}
+
+NSString *BTGuestMinecraftKeychainGroup(NSInteger slot) {
+    NSString *team = BTGuestTeamIdentifier();
+    if (!team.length) return nil;
+    // Declared in Blockintouch.entitlements with a placeholder team; the signer (SideStore) puts the
+    // real one in. Slot 0: the sign-in every version shares; 1…15: one per version.
+    return slot <= 0 ? [team stringByAppendingString:@".com.blockintouch.minecraft"]
+                     : [NSString stringWithFormat:@"%@.com.blockintouch.minecraft.%ld", team, (long)slot];
+}
+
+BOOL BTGuestKeychainGroupAvailable(NSString *group) {
+    if (!group.length) return NO;
+    NSDictionary *query = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrAccount: @"blockintouch.keychain-group-probe",
+        (__bridge id)kSecAttrService: @"",
+        (__bridge id)kSecAttrAccessGroup: group,
+    };
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, NULL);
+    if (status == errSecItemNotFound) {
+        status = SecItemAdd((__bridge CFDictionaryRef)query, NULL);
+        if (status == errSecSuccess) SecItemDelete((__bridge CFDictionaryRef)query);
+    }
+    // errSecMissingEntitlement (-34018): the group wasn't granted
+    return status == errSecSuccess || status == errSecDuplicateItem;
 }
 
 NSString *BTGuestTeamIdentifier(void) {
@@ -241,6 +268,8 @@ static NSString *launchBuildID;
 static NSArray<NSString *> *activeHooks;
 static NSArray<NSString *> *tweakNotes;
 static BOOL backGestureEnabled = YES;
+/// A minecraft:// (or Xbox sign-in) link Blockintouch received while it was the launcher.
+static NSURL *pendingURL;
 
 static void writeTiming(NSDictionary *extra) {
     NSMutableDictionary *timing = [NSMutableDictionary dictionary];
@@ -265,6 +294,8 @@ static void writeTiming(NSDictionary *extra) {
 @property (nonatomic, strong) id becameActive;
 @property (nonatomic, strong) CADisplayLink *firstFrame;
 @end
+
+static void BTDeliverURL(NSURL *url);
 
 @implementation BTInGame
 
@@ -348,6 +379,35 @@ static void writeTiming(NSDictionary *extra) {
     self.becameActive = nil;
     self.firstFrame = [CADisplayLink displayLinkWithTarget:self selector:@selector(frame:)];
     [self.firstFrame addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    if (pendingURL) {
+        NSURL *url = pendingURL;
+        pendingURL = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{ BTDeliverURL(url); });
+    }
+}
+
+/// Hands a link to Minecraft the way iOS would have: the app delegate's openURL, or the active
+/// scene delegate's openURLContexts.
+static void BTDeliverURL(NSURL *url) {
+    UIApplication *app = UIApplication.sharedApplication;
+    id<UIApplicationDelegate> delegate = app.delegate;
+    if ([delegate respondsToSelector:@selector(application:openURL:options:)]) {
+        [delegate application:app openURL:url options:@{}];
+        return;
+    }
+    for (UIScene *scene in app.connectedScenes) {
+        id<UISceneDelegate> sceneDelegate = scene.delegate;
+        if (![sceneDelegate respondsToSelector:@selector(scene:openURLContexts:)]) continue;
+        @try {
+            // UIOpenURLContext has no public initializer; its URL is set the way UIKit sets it.
+            UIOpenURLContext *context = [[NSClassFromString(@"UIOpenURLContext") alloc] init];
+            [context setValue:url forKey:@"URL"];
+            [(id<UIWindowSceneDelegate>)sceneDelegate scene:scene openURLContexts:[NSSet setWithObject:context]];
+        } @catch (NSException *exception) {
+            BTLog(@"couldn't hand %@ to the game: %@", url, exception);
+        }
+        return;
+    }
 }
 
 - (void)frame:(CADisplayLink *)link {
@@ -503,7 +563,8 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
     NSArray<NSString *> *extraArguments = stringsIn(request[@"arguments"]);
     NSArray<NSString *> *tweaks = stringsIn(request[@"tweaks"]);
     NSDictionary *environment = [request[@"environment"] isKindOfClass:NSDictionary.class] ? request[@"environment"] : @{};
-    keychainTag = [request[@"keychainTag"] isKindOfClass:NSString.class] ? request[@"keychainTag"] : @"minecraft";
+    keychainSlot = [request[@"keychainSlot"] integerValue];
+    pendingURL = [request[@"openURL"] isKindOfClass:NSString.class] ? [NSURL URLWithString:request[@"openURL"]] : nil;
     backGestureEnabled = request[@"backGesture"] ? [request[@"backGesture"] boolValue] : YES;
     launchBuildID = request[@"buildID"];
     NSDate *tapped = request[@"tapped"];
@@ -537,7 +598,16 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
     // Preferences stay under Minecraft's own identifier whichever bundle ID it runs with.
     guestAppID = BTMinecraftBundleID;
     guestInfo = language.length ? @{@"LCSelectedLanguage": language} : @{};
-    keychainGroup = defaultKeychainGroup();
+    // Xbox sign-in: a keychain group of Minecraft's own (per version, or one shared), when the
+    // signer granted them. Otherwise Minecraft uses Blockintouch's keychain unchanged (no hooks):
+    // sign-in still works and is shared by every version.
+    keychainGroup = BTGuestMinecraftKeychainGroup(keychainSlot);
+    if (!BTGuestKeychainGroupAvailable(keychainGroup)) {
+        keychainNote = [NSString stringWithFormat:@"keychain: Blockintouch’s (group %@ not granted)", keychainGroup ?: @"?"];
+        keychainGroup = nil;
+    } else {
+        keychainNote = [@"keychain: " stringByAppendingString:keychainGroup];
+    }
 
     // Home: the container, set before anything loads, so Minecraft's paths need no hooks.
     for (NSString *dir in @[@"Library/Caches", @"Library/Preferences", @"Documents/games/com.mojang", @"SystemData"]) {
@@ -590,8 +660,11 @@ static NSString *runGuest(NSDictionary *request, int argc, char **argv, BOOL *co
     NSMutableArray *hooks = [NSMutableArray arrayWithObjects:@"NSBundle.mainBundle (set once)", @"executable path (set once)", nil];
     NUDGuestHooksInit();
     [hooks addObject:@"preferences: CFPrefsPlistSource init"];
-    SecItemGuestHooksInit();
-    if (keychainGroup.length) [hooks addObject:@"keychain: SecItem*, SecKey* (sign-in only)"];
+    if (keychainGroup.length) {
+        SecItemGuestHooksInit();
+        [hooks addObject:@"keychain: SecItem*, SecKey* (sign-in only)"];
+    }
+    [hooks addObject:keychainNote];
     NSFMGuestHooksInit();
     [hooks addObject:@"app groups: containerURLForSecurityApplicationGroupIdentifier"];
     // the guest's own crash handler would hide ours

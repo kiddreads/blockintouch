@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Embedded (ad-hoc) by CI so SideStore / siboot ask for them when they sign Blockintouch.
-     Minecraft runs in Blockintouch's process and gets exactly these. -->
+     Minecraft runs in Blockintouch's process and gets exactly these.
+     Keychain groups: the signer replaces the placeholder team (BLOCKINTCH) with the real one, as
+     SideStore does for every app (free accounts are allowed TEAM.*). The first is Blockintouch's own;
+     then Minecraft's Xbox sign-in, shared by all versions, and 15 for versions of their own. -->
 <plist version="1.0">
 <dict>
 	<key>com.apple.developer.kernel.increased-memory-limit</key>
@@ -10,5 +13,25 @@
 	<true/>
 	<key>get-task-allow</key>
 	<true/>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>BLOCKINTCH.com.blockintouch.launcher</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.1</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.2</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.3</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.4</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.5</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.6</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.7</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.8</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.9</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.10</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.11</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.12</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.13</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.14</string>
+		<string>BLOCKINTCH.com.blockintouch.minecraft.15</string>
+	</array>
 </dict>
 </plist>

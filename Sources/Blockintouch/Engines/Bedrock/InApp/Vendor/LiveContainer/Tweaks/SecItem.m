@@ -24,13 +24,10 @@ SecKeyRef (*orig_SecKeyCreateWithData)(CFDataRef keyData, CFDictionaryRef parame
 OSStatus (*orig_SecKeyGeneratePair)(CFDictionaryRef query, SecKeyRef *publicKey, SecKeyRef *privateKey) = SecKeyGeneratePair;
 #pragma clang diagnostic pop
 NSString* accessGroup = nil;
-NSString* containerId = nil;
 
 OSStatus new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
     NSMutableDictionary *attributesCopy = ((__bridge NSDictionary *)attributes).mutableCopy;
     attributesCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
-    // for keychain deletion in LCUI
-    attributesCopy[@"alis"] = containerId;
     
     OSStatus status = orig_SecItemAdd((__bridge CFDictionaryRef)attributesCopy, result);
     if(status == errSecParam) {
@@ -43,7 +40,6 @@ OSStatus new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
 OSStatus new_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
     queryCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
-    queryCopy[@"alis"] = containerId; // Blockintouch change
     OSStatus status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)queryCopy, result);
     if(status == errSecParam) {
         // if this search don't support kSecAttrAccessGroup, we just use the original search
@@ -56,7 +52,6 @@ OSStatus new_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
 OSStatus new_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate) {
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
     queryCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
-    queryCopy[@"alis"] = containerId; // Blockintouch change
     
     NSMutableDictionary *attrCopy = ((__bridge NSDictionary *)attributesToUpdate).mutableCopy;
     attrCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
@@ -73,7 +68,6 @@ OSStatus new_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUp
 OSStatus new_SecItemDelete(CFDictionaryRef query){
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
     queryCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
-    queryCopy[@"alis"] = containerId; // Blockintouch change
     OSStatus status = orig_SecItemDelete((__bridge CFDictionaryRef)queryCopy);
     if(status == errSecParam) {
         return orig_SecItemDelete(query);
@@ -119,13 +113,11 @@ OSStatus new_SecKeyGeneratePair(CFDictionaryRef parameters, SecKeyRef *publicKey
     return status;
 }
 
-// Blockintouch change: guests share the host's default keychain group (an app SideStore signs gets
-// no other), and each item is tagged with the container ("alis") so a guest only sees its own.
+// Blockintouch change: the group is Minecraft's own keychain group for this version (or the shared
+// one), checked as granted before this runs; Blockintouch only calls this when it is.
 extern NSString *BTGuestKeychainAccessGroup(void);
-extern NSString *BTGuestKeychainTag(void);
 
 void SecItemGuestHooksInit(void)  {
-    containerId = BTGuestKeychainTag();
     accessGroup = BTGuestKeychainAccessGroup();
     if(accessGroup.length == 0) {
         NSLog(@"[Blockintouch] no keychain access group; the guest keeps the host's keychain as it is");

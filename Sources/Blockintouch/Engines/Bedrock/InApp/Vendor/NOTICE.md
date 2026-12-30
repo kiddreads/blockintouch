@@ -15,7 +15,7 @@ Copyright © LiveContainer contributors. Licence: `LiveContainer/LICENSE`.
 | `LiveContainer/dyld_bypass_validation.{h,m}` | `LiveContainer/` (globals defined once) |
 | `LiveContainer/Tweaks/Dyld.m`, `Tweaks.h`, `mach_excServer.{c,h}` | `LiveContainer/Tweaks/` |
 | `LiveContainer/Tweaks/NSUserDefaults.m`, `NSBundle+FixCydiaSubstrate.m` | `LiveContainer/Tweaks/` |
-| `LiveContainer/Tweaks/SecItem.m` | `LiveContainer/Tweaks/` — host's default keychain group, per-version tag |
+| `LiveContainer/Tweaks/SecItem.m` | `LiveContainer/Tweaks/` — Minecraft's keychain group per version (or shared), only when granted |
 | `LiveContainer/Tweaks/NSFileManager+GuestHooks.m` | `LiveContainer/Tweaks/` — app groups in the container, no file I/O hook |
 | `LiveContainer/codesign/CodeSigner.{h,m}` | `LiveContainerSwiftUI/codesign/CodeSigner.{h,m}` — `BTCodeSigner` |
 | `LiveContainer/codesign/SecCodeSigner.h`, `SecStaticCode.h`, `CSCommon.h`, `AppleCerts.h` | `LiveContainerSwiftUI/codesign/` |

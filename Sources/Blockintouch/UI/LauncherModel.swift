@@ -138,6 +138,15 @@ final class LauncherModel: ObservableObject {
         scanInbox()
         recoverPlaySession()
         log.append("Blockintouch ready. \(profileStore.profiles.count) installations, \(bedrock.builds.count) Bedrock builds.")
+        if let report = ClassicSession.recover() {
+            log.append(report.title)
+            alert = LauncherAlert(title: report.title, message: report.message, actions: [
+                .init(title: "OK"),
+                .init(title: "Share log") { [weak self] in
+                    self?.sheet = .share(Log.directory.appendingPathComponent("blockintouch.log"))
+                },
+            ])
+        }
         if let error = BedrockRuntime.shared.takeLastError() {
             inbox.post(.warning, "Minecraft stopped", error)
             log.append("Minecraft: " + error)
@@ -366,7 +375,10 @@ final class LauncherModel: ObservableObject {
                        + "If this keeps happening, sign in again in Accounts.")
     }
 
-    func play(_ profile: GameProfile) {
+    /// How Classic Java should get JIT: the settings' choice, or what the player picked when asked.
+    enum JITRoute { case automatic, builtIn, stikDebug, sideStore }
+
+    func play(_ profile: GameProfile, jit: JITRoute = .automatic) {
         guard launch == nil else { return }
         guard working == nil else {
             inbox.post(.info, "One moment", "Wait for the current import to finish.")
@@ -397,12 +409,12 @@ final class LauncherModel: ObservableObject {
             } else if needsDownload(profile) && !Self.downloadConfirmed {
                 confirmFirstDownload { [weak self] in self?.play(profile) }
             } else {
-                start(profile, with: engine)
+                start(profile, with: engine, jit: jit)
             }
         }
     }
 
-    private func start(_ profile: GameProfile, with engine: GameEngine) {
+    private func start(_ profile: GameProfile, with engine: GameEngine, jit: JITRoute) {
         launchToken += 1
         let token = launchToken
         launch = Launch(profileID: profile.id, progress: TaskProgress(title: "Getting ready", detail: profile.name))
@@ -411,6 +423,18 @@ final class LauncherModel: ObservableObject {
         launchTask = Task { [weak self] in
             guard let self else { return }
             do {
+                // Java can't run without JIT: stop here, before anything else, and say how to get it
+                if JITService.wants(profile) && !EmbeddedJava.jitEnabled {
+                    let on = try await turnOnJIT(jit, token: token)
+                    guard token == launchToken else { return }
+                    if !on {
+                        launch = nil
+                        launchTask = nil
+                        setAwake(false)
+                        askForJIT(profile)
+                        return
+                    }
+                }
                 if needsDownload(profile) {
                     report(TaskProgress(title: "Downloading Minecraft", detail: profile.version), token: token)
                     try await fetchHorizon()
@@ -427,17 +451,6 @@ final class LauncherModel: ObservableObject {
                     }
                 }
                 try Task.checkCancellation()
-                if settings.jitAutoEnable && JITService.wants(profile) && !JITService.shared.isOn && JITService.shared.canTryBuiltIn {
-                    report(TaskProgress(title: "Turning on JIT", detail: "Built in, through LocalDevVPN"), token: token)
-                    let on = await JITService.shared.enable { [weak self] text in
-                        self?.report(TaskProgress(title: "Turning on JIT", detail: text), token: token)
-                    }
-                    if !on, let last = JITService.shared.last {
-                        // the engine asks StikDebug or SideStore next, or plays without JIT
-                        log.append("JIT: " + last.title)
-                    }
-                    try Task.checkCancellation()
-                }
                 beginPlaySession(profile)
                 LaunchBreadcrumb.begin(profile)
                 try await engine.launch(profile, session: session, progress: { [weak self] value in
@@ -483,6 +496,86 @@ final class LauncherModel: ObservableObject {
             launchTask = nil
             setAwake(false)
         }
+    }
+
+    // MARK: - JIT
+
+    /// Turns JIT on for this launch. False when it is still off.
+    private func turnOnJIT(_ route: JITRoute, token: Int) async throws -> Bool {
+        let service = JITService.shared
+        let title = "Turning on JIT"
+        switch route {
+        case .automatic, .builtIn:
+            service.refresh()
+            if (route == .builtIn || settings.jitAutoEnable) && service.canTryBuiltIn {
+                report(TaskProgress(title: title, detail: "Built in, through LocalDevVPN"), token: token)
+                _ = await service.enable { [weak self] text in
+                    self?.report(TaskProgress(title: title, detail: text), token: token)
+                }
+                if !service.isOn, let last = service.last { log.append("JIT: " + last.title) }
+            }
+        case .stikDebug, .sideStore:
+            let stik = route == .stikDebug
+            report(TaskProgress(title: title, detail: stik ? "Asking StikDebug" : "Opening SideStore"), token: token)
+            let opened: Bool
+            if stik {
+                EmbeddedJava.exportJITScript()
+                let script = EmbeddedJava.needsJITScript ? try? Data(contentsOf: EmbeddedJava.jitScriptURL) : nil
+                opened = await JITService.openStikDebug(script: script)
+            } else {
+                opened = await JITService.openSideStore()
+            }
+            if opened {
+                report(TaskProgress(title: "Waiting for JIT", detail: stik
+                                    ? "Come back when StikDebug has turned JIT on"
+                                    : "In SideStore, long-press Blockintouch in My Apps and choose Enable JIT"), token: token)
+                while !EmbeddedJava.jitEnabled { try await Task.sleep(nanoseconds: 300_000_000) }
+            }
+        }
+        try Task.checkCancellation()
+        return EmbeddedJava.jitEnabled
+    }
+
+    /// The launch stopped because JIT is off: every way to turn it on, one tap away.
+    private func askForJIT(_ profile: GameProfile) {
+        let service = JITService.shared
+        service.refresh()
+        let builtIn = !JITService.hasTXM && JITKit.included
+        let paired = service.pairingKind != nil || PairingStore.bundled != nil
+        var message = "Java can’t run without JIT, so Minecraft wasn’t started. "
+        if JITService.hasTXM {
+            message += "This iPad needs StikDebug to turn JIT on."
+        } else if builtIn && !paired {
+            message += "Import a pairing file for this iPad (from SideStore, StikDebug or iloader) and turn on "
+                + "LocalDevVPN, or turn JIT on with StikDebug or SideStore."
+        } else if let last = service.last, !last.ok {
+            message += last.title + ". " + last.detail
+        } else {
+            message += "Turn JIT on, then Java starts."
+        }
+        var actions: [LauncherAlert.Action] = []
+        if builtIn {
+            if paired {
+                actions.append(.init(title: "Try again") { [weak self] in self?.play(profile, jit: .builtIn) })
+            }
+            actions.append(.init(title: paired ? "Import another pairing file" : "Import pairing file") { [weak self] in
+                self?.requestImport(.pairing(then: profile))
+            })
+            if !paired && JITService.sideStoreInstalled {
+                actions.append(.init(title: "Use SideStore’s pairing file") {
+                    Task { await JITService.askSideStoreForPairing() }
+                })
+            }
+        }
+        if JITService.stikDebugInstalled {
+            actions.append(.init(title: "Turn on with StikDebug") { [weak self] in self?.play(profile, jit: .stikDebug) })
+        }
+        if JITService.sideStoreInstalled {
+            actions.append(.init(title: "Turn on with SideStore") { [weak self] in self?.play(profile, jit: .sideStore) })
+        }
+        actions.append(.init(title: "Cancel"))
+        Log.notice(.jit, "Classic Java not started: JIT is off")
+        alert = LauncherAlert(title: "Turn on JIT first", message: message, symbol: "bolt.slash.fill", actions: actions)
     }
 
     // MARK: - Horizon download
@@ -748,6 +841,7 @@ final class LauncherModel: ObservableObject {
         case .ipa: [UTType(filenameExtension: "ipa") ?? .zip, .zip]
         case .horizon: [.zip, .folder]
         case .webBuild: [.html, .zip, .folder]
+        case .pairing: JITSettingsPanel.types
         case .content, .mods, .custom, .none: [.data, .folder]
         }
     }
@@ -768,6 +862,14 @@ final class LauncherModel: ObservableObject {
         guard let first = urls.first else { return }
         guard working == nil, launch == nil else {
             inbox.post(.info, "One moment", "Wait for the current task to finish.")
+            return
+        }
+        // Picked from the "Turn on JIT first" prompt: import, then carry on playing.
+        if case .pairing(let profile) = request {
+            let answer = JITService.shared.importPairing(first)
+            guard answer.ok else { return fail(answer.title, answer.detail) }
+            inbox.post(.success, answer.title, answer.detail)
+            play(profile, jit: .builtIn)
             return
         }
         // A .jar for Horizon is converted, all of them together so they can see each other.
@@ -791,6 +893,8 @@ final class LauncherModel: ObservableObject {
                 log.append("Importing " + url.lastPathComponent)
                 do {
                     switch request {
+                    case .pairing:
+                        break // handled above
                     case .ipa:
                         let build = try await bedrock.importIPA(from: url, progress: progress)
                         imported(build)

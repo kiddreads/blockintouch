@@ -39,6 +39,49 @@ git fetch -q --depth 1 origin "$AMETHYST_COMMIT"
 git checkout -q FETCH_HEAD
 git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
 
+echo "== Patch: Amethyst's downloader (finished too early; its error goes to Blockintouch)"
+git apply --verbose <<'BITPATCH'
+diff --git a/Natives/MinecraftResourceDownloadTask.m b/Natives/MinecraftResourceDownloadTask.m
+index ee1f40f..4cfe65a 100644
+--- a/Natives/MinecraftResourceDownloadTask.m
++++ b/Natives/MinecraftResourceDownloadTask.m
+@@ -57,7 +57,8 @@ - (NSURLSessionDownloadTask *)createDownloadTask:(NSString *)url size:(NSUIntege
+         if (self.progress.cancelled) {
+             // Ignore any further errors
+         } else if (error != nil) {
+-            [self finishDownloadWithError:error file:name];
++            long status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
++            [self finishDownloadWithError:error file:[NSString stringWithFormat:@"%@ (HTTP %ld, %@)", name, status, url]];
+         } else if (![self checkSHA:sha forFile:path altName:altName]) {
+             [self finishDownloadWithErrorString:[NSString stringWithFormat:@"Failed to verify file %@: SHA1 mismatch", path.lastPathComponent]];
+         } else {
+@@ -86,8 +87,9 @@ - (void)addDownloadTaskToProgress:(NSURLSessionDownloadTask *)task size:(NSInteg
+         progress.totalUnitCount = fileSize;
+     }
+     [self.progressList addObject:progress];
+-    [self.progress addChild:progress withPendingUnitCount:fileSize];
++    // total first: a file that has already arrived would otherwise finish the whole download here
+     self.progress.totalUnitCount += fileSize;
++    [self.progress addChild:progress withPendingUnitCount:fileSize];
+     self.textProgress.totalUnitCount = self.progress.totalUnitCount;
+ }
+ 
+@@ -302,7 +304,12 @@ - (void)prepareForDownload {
+ - (void)finishDownloadWithErrorString:(NSString *)error {
+     [self.progress cancel];
+     [self.manager invalidateSessionCancelingTasks:YES resetSession:YES];
+-    showDialog(localize(@"Error", nil), error);
++    NSLog(@"[MCDL] Download failed: %@", error);
++    [NSUserDefaults.standardUserDefaults setObject:error forKey:@"BITDownloadError"];
++    // Blockintouch shows the message itself; Amethyst's own launcher still gets its alert
++    if (![NSUserDefaults.standardUserDefaults boolForKey:@"BITHostedDownload"]) {
++        showDialog(localize(@"Error", nil), error);
++    }
+     self.handleError();
+ }
+ 
+BITPATCH
+
 echo "== Patch: Amethyst's executable becomes a dylib with Blockintouch's entry points"
 cp "$HERE/BlockintouchBridge.m" Natives/BlockintouchBridge.m
 CM=Natives/CMakeLists.txt

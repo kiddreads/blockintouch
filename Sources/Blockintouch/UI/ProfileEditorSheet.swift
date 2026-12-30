@@ -413,7 +413,7 @@ struct ClassicJavaHelpSheet: View {
                     LauncherStep(number: 1, title: "Enable JIT for Blockintouch",
                                  detail: "In StikDebug (or SideStore) with its VPN on. On iPadOS 26 and later, long-press Blockintouch in StikDebug, "
                                  + "tap Assign Script and pick Java/UniversalJIT26.js in Blockintouch’s files.", done: jit)
-                    LauncherStep(number: 2, title: "Press Play", detail: "If JIT is off, Play asks StikDebug and waits.")
+                    LauncherStep(number: 2, title: "Press Play", detail: "If JIT is off, Play turns it on or shows you how.")
                     Button("Open Amethyst’s launcher (Forge, modpacks, controls)") {
                         do { try EmbeddedJava.openLauncher() } catch { launcherError = error.localizedDescription }
                     }

@@ -12,7 +12,7 @@ enum LogLevel: Int, CaseIterable, Comparable, Sendable {
 }
 
 enum LogCategory: String, CaseIterable, Sendable {
-    case launcher, accounts, downloads, engines, horizon, touch, web, jit
+    case launcher, accounts, downloads, engines, horizon, touch, web, jit, java
 }
 
 struct LogLine: Identifiable, Sendable {
@@ -170,7 +170,9 @@ enum Log {
         (#"\bM\.[A-Z]\d[A-Za-z0-9_]*\.[A-Za-z0-9!*._$\-]{20,}"#, "<redacted>"),
         // token / access_token / refresh_token / accessToken = value, in JSON, forms or debug prints
         (#"(?i)([A-Za-z_]*token\\?["']?\s*[:=]\s*(?:Optional\()?\\?["']?)[^\s"'\\,&;}\])]+"#, "$1<redacted>"),
-        (#"(?i)(--(?:access|refresh)?_?token[\s=]+)\S+"#, "$1<redacted>"),
+        (#"(?i)(--(?:access|refresh)?_?token[\s=,]+)[^\s,\]]+"#, "$1<redacted>"),
+        // Minecraft's "(Session ID is token:…)"
+        (#"(?i)(session id is )[^)\s]+"#, "$1<redacted>"),
     ].compactMap { pattern, template in (try? NSRegularExpression(pattern: pattern)).map { ($0, template) } }
 
     static func redact(_ text: String) -> String {
@@ -245,6 +247,13 @@ struct LaunchBreadcrumb: Codable {
     static func finish(_ status: Status) {
         guard var crumb = read(), crumb.status == .launching || crumb.status == .launched else { return }
         crumb.status = status
+        crumb.write()
+    }
+
+    /// A session this process can't see the end of (Classic Java) turned out to have failed.
+    static func endedUnexpectedly(_ engine: EngineKind) {
+        guard var crumb = read(), crumb.engine == engine.rawValue else { return }
+        crumb.status = .endedUnexpectedly
         crumb.write()
     }
 

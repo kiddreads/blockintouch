@@ -66,6 +66,20 @@ struct HorizonClientPanel: View {
             ChunkyToggle(title: "Scroll changes level", isOn: flag("zoom.scroll", true))
             ChunkyToggle(title: "Slower turning while zoomed", isOn: flag("zoom.sensitivity", true))
         }
+        LauncherDivider()
+        LauncherNote("Every other module (PvP, visual, utility, performance and module HUDs) is in the game: Right Shift, the Mods touch button, or pause → Ultimate Client → Open click GUI. The HUD editor is there too.")
+        LauncherDivider()
+        Text("ANARCHY").font(look.font(14, .heavy)).tracking(1.2).foregroundStyle(look.muted)
+        ChunkyToggle(title: "Anarchy mode",
+                     detail: "Shows the hack modules (movement, combat, render, world) for anarchy servers where hacks are allowed, and single player. Hacks get you banned on most servers: on any server not in your list below they stay off until you confirm it in the game.",
+                     isOn: flag("anarchy.mode", false))
+        if features.bool("anarchy.mode", false) {
+            Text("Anarchy servers").font(look.font(19, .bold))
+            LauncherNote("Addresses where hacks are allowed, separated by commas. Single player and LAN are always allowed.")
+            ChunkyField(placeholder: "play.example.net, 2b2t.org", text: Binding(
+                get: { features.string("anarchy.servers", "") },
+                set: { features.set("anarchy.servers", $0) }))
+        }
     }
 
     private func hudRow(_ hud: HorizonClientFeatures.Hud) -> some View {

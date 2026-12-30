@@ -51,6 +51,14 @@ void BTTOnWindows(void (^block)(UIWindow *window));
 NSArray<UIWindow *> *BTTWindows(void);
 UIWindow *BTTGameWindow(void);
 
+/// Makes `setter` wrap whatever block the game installs, then re-installs the current one.
+/// `key` tells one caller's wrappers from another's.
+void BTTWrapHandler(id object, SEL getter, SEL setter, const void *key, id (^wrap)(id handler));
+
+/// BatterySaver's frame limit, shared by every dylib so that it wins over Hz120; 0 is none.
+void BTTSetFrameCap(NSInteger fps);
+NSInteger BTTFrameCap(void);
+
 void BTTInstallHz120(void);
 void BTTInstallNoDimming(void);
 void BTTInstallFullScreen(void);
@@ -58,6 +66,11 @@ void BTTInstallInput(void);
 void BTTInstallAudio(void);
 void BTTInstallThermal(void);
 void BTTInstallPerformance(NSInteger defaultScale);
+/// Holds the game's Metal views to `percent` of native resolution (the lowest asked for wins).
+void BTTInstallRenderScale(NSInteger percent);
+/// Frame pacing and render scale swaps, early; BTTStartBatterySaver does the rest once the app has launched.
+void BTTInstallBatterySaver(NSString *defaultMode);
+void BTTStartBatterySaver(void);
 void BTTInstallShareWorlds(void);
 void BTTInstallHUD(BOOL onByDefault);
 void BTTInstallPvP(BOOL onByDefault);

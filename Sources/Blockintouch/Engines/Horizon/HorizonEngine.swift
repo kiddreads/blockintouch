@@ -10,6 +10,7 @@ enum HorizonRuntime {
     typealias PadDisconnected = @convention(c) () -> Void
     typealias PadState = @convention(c) (UInt32, Float, Float, Float, Float, Float, Float) -> Void
     typealias SaveNow = @convention(c) () -> Void
+    typealias SetFrameCap = @convention(c) (Int32) -> Void
 
     struct Library {
         var run: Run
@@ -18,6 +19,8 @@ enum HorizonRuntime {
         var padState: PadState?
         /// Added by horizon-patch/save-hook.patch.
         var saveNow: SaveNow?
+        /// Added by horizon-patch/power-saver.patch.
+        var setFrameCap: SetFrameCap?
     }
 
     /// The game takes over the process, so it starts once.
@@ -36,7 +39,8 @@ enum HorizonRuntime {
             padConnected: dlsym(handle, "horizon_ios_pad_connected").map { unsafeBitCast($0, to: PadConnected.self) },
             padDisconnected: dlsym(handle, "horizon_ios_pad_disconnected").map { unsafeBitCast($0, to: PadDisconnected.self) },
             padState: dlsym(handle, "horizon_ios_pad_state").map { unsafeBitCast($0, to: PadState.self) },
-            saveNow: dlsym(handle, "horizon_ios_save_now").map { unsafeBitCast($0, to: SaveNow.self) })
+            saveNow: dlsym(handle, "horizon_ios_save_now").map { unsafeBitCast($0, to: SaveNow.self) },
+            setFrameCap: dlsym(handle, "horizon_ios_set_frame_cap").map { unsafeBitCast($0, to: SetFrameCap.self) })
     }
 
     /// Calls `horizon_ios_run` on the main thread, outside UIKit's own callout and outside a main
@@ -126,7 +130,8 @@ final class HorizonEngine: GameEngine {
         let library = try HorizonRuntime.load()
         Log.info(.engines, "Horizon library loaded")
         let instance = AppPaths.ensure(AppPaths.instance(profile))
-        try writeOptions(in: instance)
+        let saver = HorizonPowerSaver.Choice(rawValue: settings.settings.horizonPowerSaver) ?? .auto
+        try writeOptions(in: instance, saver: saver)
         HorizonTouchFile.write(for: profile)
         HorizonClientFeatures.stampClock(in: instance)
         guard FileManager.default.changeCurrentDirectoryPath(instance.path) else {
@@ -155,32 +160,37 @@ final class HorizonEngine: GameEngine {
         HorizonPadBridge.start(library)
         #endif
         HorizonAutosave.start(library.saveNow)
+        HorizonPowerMonitor.start(saver, setFrameCap: library.setFrameCap)
         #endif
         LaunchBreadcrumb.setArguments(arguments)
         HorizonRuntime.start(library.run, arguments: arguments, keepAwake: settings.settings.keepScreenAwake)
     }
 
-    /// Sets `renderDistance`, and `toggleCrouch` from the Touch panel's Sneak choice, in the
-    /// instance's options.txt, keeping every other line.
-    private func writeOptions(in instance: URL) throws {
+    /// Sets `renderDistance`, `toggleCrouch` from the Touch panel's Sneak choice, and the power saver's
+    /// values in the instance's options.txt, keeping every other line.
+    private func writeOptions(in instance: URL, saver: HorizonPowerSaver.Choice) throws {
         let file = instance.appendingPathComponent("options.txt")
         var lines: [String] = []
         if Files.exists(file) {
             lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
             while lines.last?.isEmpty == true { lines.removeLast() }
         }
-        let wanted = [
-            ("renderDistance", "\(min(max(settings.settings.horizonRenderDistance, 2), 128))"),
-            ("toggleCrouch", TouchStore.shared.settings.sneakToggles ? "true" : "false"),
-        ]
-        for (key, value) in wanted {
-            if let index = lines.firstIndex(where: { $0.hasPrefix(key + ":") }) {
-                lines[index] = key + ":" + value
-            } else {
-                lines.append(key + ":" + value)
-            }
+        let info = ProcessInfo.processInfo
+        let level = HorizonPowerSaver.level(saver, lowPower: info.isLowPowerModeEnabled, thermal: info.thermalState)
+        let savedFile = instance.appendingPathComponent(HorizonPowerSaver.savedFile)
+        let saved = (try? JSONDecoder().decode([String: HorizonPowerSaver.Saved].self,
+                                               from: Data(contentsOf: savedFile))) ?? [:]
+        let result = HorizonPowerSaver.rewrite(lines, saved: saved, level: level)
+        lines = result.lines
+        let distance = HorizonPowerSaver.renderDistance(settings.settings.horizonRenderDistance, level: level)
+        HorizonPowerSaver.set("renderDistance", to: String(distance), in: &lines)
+        HorizonPowerSaver.set("toggleCrouch", to: TouchStore.shared.settings.sneakToggles ? "true" : "false", in: &lines)
+        // The record goes first: without it the saver's values would pass for the player's.
+        if !result.saved.isEmpty {
+            try JSONEncoder().encode(result.saved).write(to: savedFile, options: .atomic)
         }
         try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        if result.saved.isEmpty { try? FileManager.default.removeItem(at: savedFile) }
     }
 
     /// Horizon reads this once and deletes it; it must be mode 0600.

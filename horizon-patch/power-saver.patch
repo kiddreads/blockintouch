@@ -1,0 +1,77 @@
+diff --git a/crates/horizon-client-render/src/graphics.rs b/crates/horizon-client-render/src/graphics.rs
+index d370b5c..b501330 100644
+--- a/crates/horizon-client-render/src/graphics.rs
++++ b/crates/horizon-client-render/src/graphics.rs
+@@ -1648,6 +1648,8 @@ impl Graphics {
+     /// The frame cap battery mode adds: 60 in a world, 30 in menus without a
+     /// world or while another window has focus.
+     pub fn battery_limit(&self, limit: i32, in_world: bool, focused: bool) -> i32 {
++        // Blockintouch: the host app's power saver, on top of Battery Mode.
++        let limit = host_power::limit(limit, in_world, focused);
+         if !self.battery {
+             limit
+         } else if in_world && focused {
+@@ -1658,6 +1660,27 @@ impl Graphics {
+     }
+ }
+ 
++/// Blockintouch: the host app's power saver. Its frame cap may change at any time, from any
++/// thread (iOS Low Power Mode, the thermal state).
++pub mod host_power {
++    use std::sync::atomic::{AtomicI32, Ordering};
++
++    static CAP: AtomicI32 = AtomicI32::new(0);
++
++    /// Caps frames in a world at `fps`, and in menus or behind other windows at 30; 0 lifts it.
++    pub fn set_frame_cap(fps: i32) {
++        CAP.store(fps.max(0), Ordering::Relaxed);
++    }
++
++    pub(super) fn limit(limit: i32, in_world: bool, focused: bool) -> i32 {
++        match CAP.load(Ordering::Relaxed) {
++            0 => limit,
++            cap if in_world && focused => limit.min(cap),
++            cap => limit.min(cap.min(30)),
++        }
++    }
++}
++
+ #[path = "graphics_preset.rs"]
+ mod preset;
+ pub use preset::{HardwareTier, apply_first_launch_tier, apply_preset, detect_hardware_tier};
+diff --git a/crates/horizon-client/src/game/interface/options.rs b/crates/horizon-client/src/game/interface/options.rs
+index 5cafc2f..99867b5 100644
+--- a/crates/horizon-client/src/game/interface/options.rs
++++ b/crates/horizon-client/src/game/interface/options.rs
+@@ -1010,9 +1010,12 @@ impl Game<'_> {
+         resolve_framerate_limit(
+             framerate_limit(self.settings.max_fps as i32, context),
+             |limit| {
++                // Blockintouch: the pause menu and its settings count as a menu, not a world.
++                let in_world = context.has_level
++                    && !matches!(self.screen, super::Screen::Paused | super::Screen::Options);
+                 self.settings
+                     .horizon
+-                    .battery_limit(limit, context.has_level, self.focused)
++                    .battery_limit(limit, in_world, self.focused)
+             },
+             self.title.is_some() && super::graphics_tuning::running(),
+             |hooked| {
+diff --git a/ios/rust/horizon-ios/src/lib.rs b/ios/rust/horizon-ios/src/lib.rs
+index 75bcf75..fd194ba 100644
+--- a/ios/rust/horizon-ios/src/lib.rs
++++ b/ios/rust/horizon-ios/src/lib.rs
+@@ -79,6 +79,13 @@ pub extern "C" fn horizon_ios_pad_disconnected() {
+     horizon_client::gamepad::platform::disconnect();
+ }
+ 
++/// Blockintouch: the app's power saver. Caps frames in a world at `fps`, and in menus or while
++/// the app isn't frontmost at 30; 0 lifts the cap. Safe from any thread, before or during a game.
++#[unsafe(no_mangle)]
++pub extern "C" fn horizon_ios_set_frame_cap(fps: c_int) {
++    horizon_client::graphics::host_power::set_frame_cap(fps);
++}
++
+ /// The current controller's whole state: `buttons` a bit set in `gamepad::Button`'s order
+ /// (south, east, west, north, LB, RB, LT, RT, select, start, LS, RS, D-pad up, down, left,
+ /// right), sticks with right and up positive (-1..1), triggers 0..1.

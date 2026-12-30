@@ -397,7 +397,7 @@ jobs:
           if-no-files-found: ignore
       - name: Publish release
         # Branch runs are build checks only: a release would become "Latest" for everyone.
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/everything'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

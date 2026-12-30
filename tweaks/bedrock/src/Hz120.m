@@ -25,6 +25,9 @@ static NSInteger targetFPS(void) {
     NSInteger screen = UIScreen.mainScreen.maximumFramesPerSecond;
     NSInteger cap = pace;
     if (isHot() && (cap <= 0 || hotPace < cap)) cap = hotPace;
+    // BatterySaver wins: unless the rate here is lower still, the game's own requests pass through to it.
+    NSInteger saver = BTTFrameCap();
+    if (saver > 0 && (cap <= 0 || cap >= saver)) return 0;
     if (cap > 0 && (screen <= 0 || cap < screen)) return cap;
     return screen > 60 ? screen : 0;
 }
@@ -111,7 +114,7 @@ void BTTInstallHz120(void) {
         [NSNotificationCenter.defaultCenter addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil
                                                          queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
             NSInteger fps = targetFPS() ?: UIScreen.mainScreen.maximumFramesPerSecond;
-            if (fps <= 0) return;
+            if (fps <= 0 || (BTTFrameCap() > 0 && !targetFPS())) return;
             NSArray<CADisplayLink *> *all;
             @synchronized (links) { all = links.allObjects; }
             for (CADisplayLink *each in all) setRange(each, rangeFor(fps));

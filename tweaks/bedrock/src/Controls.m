@@ -426,6 +426,19 @@ static void featuresMenu(void) {
         BTTSetSetting(@"renderScale", @(nextScale));
         later(^{ featuresMenu(); });
     }];
+    NSString *saver = BTTString(@"batterySaver", @"auto");
+    NSString *nextSaver = [saver isEqualToString:@"auto"] ? @"on" : [saver isEqualToString:@"on"] ? @"off" : @"auto";
+    [titles addObject:[@"Battery saver: " stringByAppendingString:saver]];
+    [actions addObject:^{
+        BTTSetSetting(@"batterySaver", nextSaver);
+        later(^{ featuresMenu(); });
+    }];
+    NSInteger saverScale = BTTInteger(@"batterySaverScale", 100);
+    [titles addObject:[NSString stringWithFormat:@"Saver render scale: %ld%%", (long)saverScale]];
+    [actions addObject:^{
+        BTTSetSetting(@"batterySaverScale", @(saverScale < 100 ? 100 : 90));
+        later(^{ featuresMenu(); });
+    }];
     NSArray *rates = @[@"max", @"120", @"90", @"60", @"stable90", @"stable60"];
     NSString *current = BTTString(@"frameRate", @"max");
     NSUInteger index = [rates indexOfObject:current];

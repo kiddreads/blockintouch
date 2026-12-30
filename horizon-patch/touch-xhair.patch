@@ -1,0 +1,1001 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 01485575..d76d6e68 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -2872,6 +2872,11 @@ impl Game<'_> {
+             let eye = [x, y + f64::from(e.eye_height), z];
+             return Some((eye, pick_view_vector(e.y_rot, e.x_rot)));
+         }
++        // Blockintouch: a tapped or held point on the screen (touch_input.rs).
++        #[cfg(target_os = "ios")]
++        if let Some(direction) = self.touch_aim_direction() {
++            return Some((self.eye_position()?, direction));
++        }
+         Some((self.eye_position()?, pick_view_vector(self.yaw, self.pitch)))
+     }
+     /// `Player.blockInteractionRange`: the block pick's and mining's reach.
+diff --git a/crates/horizon-client/src/game/interface/hud.rs b/crates/horizon-client/src/game/interface/hud.rs
+index aee5bc90..90abe9e7 100644
+--- a/crates/horizon-client/src/game/interface/hud.rs
++++ b/crates/horizon-client/src/game/interface/hud.rs
+@@ -341,7 +341,13 @@ impl Game<'_> {
+             let strength = self.hand_strength.scale(0.0, self.main_hand_attack_speed());
+             // The 3D crosshair (F3) takes the 2D one's place.
+             // Hud.extractCrosshair: a spectator only sees it over something to open.
++            // Blockintouch: Bedrock's tap aiming has no crosshair.
++            #[cfg(target_os = "ios")]
++            let tapping = self.touch_hides_crosshair();
++            #[cfg(not(target_os = "ios"))]
++            let tapping = false;
+             if self.camera_type.is_first_person()
++                && !tapping
+                 && (!spectator || self.spectator_crosshair())
+                 && !self.debug_crosshair()
+                 && !self.overlay_holds_view()
+diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
+index 82eb85b6..6f64896b 100644
+--- a/crates/horizon-client/src/game/interface/touch_input.rs
++++ b/crates/horizon-client/src/game/interface/touch_input.rs
+@@ -22,6 +22,12 @@
+ //! it) or, with vanilla's Toggle Crouch, toggled; a held hotbar slot drops its item, and a finger
+ //! sliding along the hotbar changes slot.
+ //!
++//! Blockintouch (horizon-patch/touch-xhair.patch), also from the `blockintouch` section:
++//! crosshair aiming (the world takes no taps or holds; a drag from Attack or Use turns the view);
++//! Bedrock's tap aiming (a tap or hold acts on what is under the finger); a fixed square movement
++//! pad or a D-pad; a sprint toggle; and the pixel button styles, drawn here from icon bitmaps the
++//! launcher sends.
++//!
+ //! State lives in a thread-local (the game runs on the main thread) so the upstream `Game`
+ //! struct stays untouched.
+ #![cfg(target_os = "ios")]
+@@ -103,6 +109,57 @@ struct Extra {
+     buttons: Vec<ExtraButton>,
+     /// The More button, which opens and closes the tray.
+     more: Option<layout::Placement>,
++    /// World touches only turn the view.
++    crosshair_only: bool,
++    /// A world tap or hold acts under the finger, not on the crosshair.
++    tap_aim: bool,
++    /// The movement pad stays where it is, its middle the stick's middle.
++    fixed_pad: bool,
++    /// The movement pad is a D-pad.
++    dpad: bool,
++    /// The Sprint button latches.
++    sprint_toggle: bool,
++    /// The pixel button style; `None` keeps the round text buttons.
++    look: Option<Look>,
++    icons: std::collections::HashMap<String, Icon>,
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Look {
++    Dark,
++    Clean,
++    /// Nothing drawn: the buttons are there, unseen.
++    Clear,
++    Classic,
++}
++
++/// A small one-colour bitmap, as runs of set pixels: column, row, length.
++#[derive(Clone)]
++struct Icon {
++    side: u8,
++    runs: Vec<[u8; 3]>,
++}
++
++impl Icon {
++    fn from_rows(rows: &[serde_json::Value]) -> Option<Self> {
++        let side = u8::try_from(rows.len()).ok().filter(|n| (1..=32).contains(n))?;
++        let mut runs = Vec::new();
++        for (y, row) in (0u8..).zip(rows) {
++            let pixels: Vec<bool> = row.as_str()?.bytes().take(32).map(|b| b == b'#').collect();
++            let mut x = 0;
++            while x < pixels.len() {
++                let start = x;
++                while x < pixels.len() && pixels[x] {
++                    x += 1;
++                }
++                if x > start {
++                    runs.push([start as u8, y, (x - start) as u8]);
++                }
++                x += 1;
++            }
++        }
++        Some(Self { side, runs })
++    }
+ }
+ 
+ impl Extra {
+@@ -135,13 +192,36 @@ impl Extra {
+                     .collect()
+             })
+             .unwrap_or_default();
++        let flag = |name: &str| section.get(name).and_then(|v| v.as_bool()).unwrap_or(false);
++        let look = match section.get("look").and_then(|v| v.as_str()) {
++            Some("dark") => Some(Look::Dark),
++            Some("clean") => Some(Look::Clean),
++            Some("clear") => Some(Look::Clear),
++            Some("classic") => Some(Look::Classic),
++            _ => None,
++        };
++        let icons = section
++            .get("icons")
++            .and_then(|i| i.as_object())
++            .map(|icons| {
++                icons
++                    .iter()
++                    .take(64)
++                    .filter_map(|(name, rows)| Some((name.clone(), Icon::from_rows(rows.as_array()?)?)))
++                    .collect()
++            })
++            .unwrap_or_default();
+         Self {
+-            sprint_lock: section
+-                .get("sprint_lock")
+-                .and_then(|v| v.as_bool())
+-                .unwrap_or(false),
++            sprint_lock: flag("sprint_lock"),
+             buttons,
+             more: section.get("more").and_then(placement_of),
++            crosshair_only: flag("crosshair_only"),
++            tap_aim: flag("tap_aim"),
++            fixed_pad: flag("fixed_pad"),
++            dpad: flag("dpad"),
++            sprint_toggle: flag("sprint_toggle"),
++            look,
++            icons,
+         }
+     }
+ }
+@@ -186,7 +266,8 @@ enum Role {
+         origin: [f32; 2],
+         last: [f32; 2],
+         drift: f32,
+-        attacking: bool,
++        /// What the still hold is holding: attack, or (tap aiming, an item used over time) use.
++        holding: Option<&'static str>,
+     },
+     /// A held layout button.
+     Button(Control),
+@@ -221,6 +302,13 @@ struct State {
+     sneak_tapped: Option<Instant>,
+     /// The joystick holds sprint (`SPRINT_RING`, or a double tap forward) until it lets go.
+     sprint_locked: bool,
++    /// The Sprint button's toggle is on.
++    sprint_latched: bool,
++    /// Tap aiming: the point (fractions of the surface) targeting goes through instead of the
++    /// crosshair, and the tick it was set in: a tap's click has to run first.
++    aim_point: Option<([f32; 2], u64)>,
++    /// The view's vertical field of view in degrees, for the ray through `aim_point`.
++    fov: f32,
+     /// When a quick forward push on the joystick last lifted, for the double tap.
+     forward_tapped: Option<Instant>,
+     /// Bound actions the touch controls hold (`input_holds`).
+@@ -451,6 +539,8 @@ impl Game<'_> {
+             s.scroll_from = None;
+             s.sneak_latched = false;
+             s.sprint_locked = false;
++            s.sprint_latched = false;
++            s.aim_point = None;
+             s.tray_open = false;
+             s.held.clear()
+         });
+@@ -491,6 +581,185 @@ impl Game<'_> {
+         }
+     }
+ 
++    /// The view ray through the tapped or held point, in place of the crosshair's (`Game::aim`).
++    /// First person only: further out, the crosshair's ray it is.
++    pub(super) fn touch_aim_direction(&self) -> Option<[f64; 3]> {
++        if self.forced_hit.is_some() || !self.camera_type.is_first_person() {
++            return None;
++        }
++        let size = self.touch_surface()?;
++        let (point, fov) = STATE.with(|s| {
++            let s = s.try_borrow().ok()?;
++            Some((s.aim_point?.0, s.fov))
++        })?;
++        let forward = pick_view_vector(self.yaw, self.pitch);
++        let up = pick_view_vector(self.yaw, self.pitch - 90.0);
++        let fov = if fov > 1.0 { f64::from(fov) } else { 70.0 };
++        Some(aim::screen_direction(
++            forward,
++            up,
++            point,
++            f64::from(size[0] / size[1].max(1.0)),
++            fov,
++        ))
++    }
++
++    /// Points targeting through `at` (surface pixels) until the next tick has run.
++    fn touch_aim_at(&mut self, at: [f32; 2], size: [f32; 2]) {
++        let fov = self
++            .camera_eye_position()
++            .map(|eye| self.fov_degrees(1.0, eye));
++        let point = [at[0] / size[0], at[1] / size[1]];
++        let tick = self.ticks;
++        with(|s| {
++            if let Some(fov) = fov {
++                s.fov = fov;
++            }
++            s.aim_point = Some((point, tick));
++        });
++    }
++
++    fn touch_tap_aims(&self) -> bool {
++        with(|s| s.extra.tap_aim)
++    }
++
++    /// Tap aiming hides the crosshair, except while an aimed item is held, as in Bedrock.
++    pub(super) fn touch_hides_crosshair(&self) -> bool {
++        with(|s| s.seen && s.extra.tap_aim)
++            && !self.pad.in_use
++            && !self
++                .held()
++                .is_some_and(|stack| aim::projectile_crosshair(&stack.item))
++    }
++
++    /// What a tap on the thing now aimed at does, as in Bedrock: use or place, but attack a
++    /// creature. Villagers, vehicles and the like are used (empty-handed or with anything but a
++    /// weapon), and so is a creature when the held item is for it (food, shears, a lead).
++    fn touch_tap_action(&self) -> &'static str {
++        let Some(Some(id)) = self.pick_entity_hit() else {
++            return "key.use";
++        };
++        let item = self
++            .held()
++            .map(|stack| String::from(&*stack.item))
++            .unwrap_or_default();
++        let item = item.strip_prefix("minecraft:").unwrap_or(&item);
++        let weapon = ["_sword", "_axe", "_spear"]
++            .iter()
++            .any(|end| item.ends_with(end))
++            || matches!(item, "mace" | "trident");
++        let kind = u32::try_from(id)
++            .ok()
++            .and_then(|id| self.mobs.iter().find(|m| m.id == id))
++            .map(|m| m.kind.id.to_string());
++        let used = match &kind {
++            Some(kind) => matches!(
++                kind.strip_prefix("minecraft:").unwrap_or(kind),
++                "villager" | "wandering_trader" | "horse" | "donkey" | "mule" | "camel" | "llama"
++            ),
++            // Not a creature: boats, minecarts, stands and frames; a player or the dragon is hit.
++            None => u32::try_from(id).ok().is_some_and(|id| {
++                self.boats.iter().any(|b| b.id == id)
++                    || self.carts.iter().any(|c| c.id == id)
++                    || self.armor_stands.iter().any(|a| a.id == id)
++                    || self.item_frames.iter().any(|f| f.id == id)
++            }),
++        };
++        let for_it = kind.is_some()
++            && (["_seeds", "_dye", "_horse_armor", "_harness"]
++                .iter()
++                .any(|end| item.ends_with(end))
++                || matches!(
++                    item,
++                    "wheat" | "carrot" | "golden_carrot" | "golden_apple" | "potato" | "beetroot"
++                        | "hay_block" | "sweet_berries" | "glow_berries" | "bamboo" | "cactus"
++                        | "slime_ball" | "spider_eye" | "seagrass" | "cod" | "salmon" | "bone"
++                        | "shears" | "name_tag" | "lead" | "saddle" | "brush" | "bowl" | "bucket"
++                        | "water_bucket" | "wolf_armor" | "honeycomb"
++                ));
++        if for_it || (used && !weapon) {
++            "key.use"
++        } else {
++            "key.attack"
++        }
++    }
++
++    /// A quick still tap on the world.
++    fn touch_world_tap(&mut self, at: [f32; 2], size: [f32; 2]) {
++        if with(|s| s.extra.crosshair_only) || !self.touch_playing() {
++            return;
++        }
++        let action = if self.touch_tap_aims() {
++            self.touch_aim_at(at, size);
++            self.touch_tap_action()
++        } else {
++            "key.use"
++        };
++        self.touch_act(action, true);
++        self.touch_act(action, false);
++    }
++
++    /// The movement finger `id` at `at`: the sprint lock and, on a D-pad, its diagonals.
++    fn touch_stick(&mut self, id: u64, at: [f32; 2], size: [f32; 2]) {
++        let Some((origin, start, forward)) = with(|s| {
++            s.fingers.iter().find_map(|f| match f.1 {
++                Role::Joystick {
++                    origin,
++                    start,
++                    forward,
++                } if f.0 == id => Some((origin, start, forward)),
++                _ => None,
++            })
++        }) else {
++            return;
++        };
++        let pushed = with(|s| {
++            let settings = s.settings.as_ref()?;
++            let radius = placed(settings, Control::Move, size).size / 2.0 * size[1];
++            Some([(at[0] - origin[0]) / radius, (origin[1] - at[1]) / radius])
++        });
++        let Some(v) = pushed else {
++            return;
++        };
++        let lock = with(|s| {
++            let (ahead, past_ring) = if s.extra.dpad {
++                (dpad_cell(v) == [0, 1], false)
++            } else {
++                let length = v[0].hypot(v[1]);
++                let ahead = length > 0.5 && v[1] > FORWARD * length;
++                (ahead, length > SPRINT_RING)
++            };
++            if ahead && !forward
++                && let Some(f) = s.fingers.iter_mut().find(|f| f.0 == id)
++            {
++                f.1 = Role::Joystick {
++                    origin,
++                    start,
++                    forward: true,
++                };
++            }
++            let double = s
++                .forward_tapped
++                .is_some_and(|t| start.duration_since(t) < DOUBLE_TAP);
++            // A D-pad's double tap forward always sprints, as Bedrock's does.
++            let lock = !s.sprint_locked
++                && ahead
++                && if s.extra.dpad {
++                    double
++                } else {
++                    s.extra.sprint_lock && (past_ring || double)
++                };
++            if lock {
++                s.sprint_locked = true;
++                s.forward_tapped = None;
++            }
++            lock
++        });
++        if lock && self.touch_playing() {
++            self.touch_act("key.sprint", true);
++        }
++    }
++
+     /// The pointer at `at` (surface pixels), as the window's mouse would move it.
+     fn touch_pointer(&mut self, event_loop: &dyn EventLoopCtl, at: [f32; 2], press: Option<bool>) {
+         let Some(id) = self.window.as_ref().map(|w| w.id()) else {
+@@ -611,17 +880,34 @@ impl Game<'_> {
+     /// Whether a finger landing at `at` in play is on the joystick's side.
+     fn touch_starts_joystick(&self, at: [f32; 2], size: [f32; 2]) -> bool {
+         with(|s| {
++            let fixed = s.extra.fixed_pad || s.extra.dpad;
+             s.settings.as_ref().is_some_and(|settings| {
+-                layout::starts_joystick(
+-                    placed(settings, Control::Move, size),
+-                    size[0] / size[1],
+-                    JOYSTICK_AREA,
+-                    [at[0] / size[0], at[1] / size[1]],
+-                )
++                let mut pad = placed(settings, Control::Move, size);
++                let point = [at[0] / size[0], at[1] / size[1]];
++                if fixed {
++                    // The rest of its side is free to look around with.
++                    pad.size *= 1.1;
++                    return layout::contains(pad.rect(size[0] / size[1]), point);
++                }
++                layout::starts_joystick(pad, size[0] / size[1], JOYSTICK_AREA, point)
+             })
+         })
+     }
+ 
++    /// Where a stick starting at `at` is measured from: a fixed pad's middle, else the finger.
++    fn touch_stick_origin(&self, at: [f32; 2], size: [f32; 2]) -> [f32; 2] {
++        with(|s| {
++            if !(s.extra.fixed_pad || s.extra.dpad) {
++                return at;
++            }
++            let Some(settings) = s.settings.as_ref() else {
++                return at;
++            };
++            let pad = placed(settings, Control::Move, size);
++            [pad.center[0] * size[0], pad.center[1] * size[1]]
++        })
++    }
++
+     /// winit's `WindowEvent::Touch`.
+     pub(super) fn touch_event(&mut self, event_loop: &dyn EventLoopCtl, touch: Touch) {
+         let Some(size) = self.touch_surface() else {
+@@ -731,6 +1017,12 @@ impl Game<'_> {
+                     if !self.touch_holds(action) {
+                         self.touch_act(action, true);
+                     }
++                } else if control == Control::Sprint && self.touch_sprint_toggles() {
++                    let on = with(|s| {
++                        s.sprint_latched = !s.sprint_latched;
++                        s.sprint_latched
++                    });
++                    self.touch_act(action, on);
+                 } else {
+                     self.touch_act(action, true);
+                 }
+@@ -746,7 +1038,7 @@ impl Game<'_> {
+                 && !roles.iter().any(|r| matches!(r, Role::Joystick { .. }))
+             {
+                 Role::Joystick {
+-                    origin: at,
++                    origin: self.touch_stick_origin(at, size),
+                     start: Instant::now(),
+                     forward: false,
+                 }
+@@ -756,13 +1048,16 @@ impl Game<'_> {
+                     origin: at,
+                     last: at,
+                     drift: 0.0,
+-                    attacking: false,
++                    holding: None,
+                 }
+             } else {
+                 Role::Ignored
+             }
+         };
+         with(|s| s.fingers.push((id, role, at)));
++        if matches!(role, Role::Joystick { .. }) {
++            self.touch_stick(id, at, size);
++        }
+         if matches!(role, Role::Scroll) {
+             let mid = Self::touch_scroll_mid();
+             with(|s| s.scroll_from = mid);
+@@ -776,10 +1071,11 @@ impl Game<'_> {
+         at: [f32; 2],
+         size: [f32; 2],
+     ) {
+-        let Some(role) = with(|s| {
++        let Some((role, was)) = with(|s| {
+             let finger = s.fingers.iter_mut().find(|f| f.0 == id)?;
++            let was = finger.2;
+             finger.2 = at;
+-            Some(finger.1)
++            Some((finger.1, was))
+         }) else {
+             return;
+         };
+@@ -817,7 +1113,7 @@ impl Game<'_> {
+                 origin,
+                 last,
+                 drift,
+-                attacking,
++                holding,
+             } => {
+                 let delta = [(at[0] - last[0]) / size[0], (at[1] - last[1]) / size[1]];
+                 let drift = drift.max((at[0] - origin[0]).hypot(at[1] - origin[1]) / size[1]);
+@@ -828,58 +1124,17 @@ impl Game<'_> {
+                             origin,
+                             last: at,
+                             drift,
+-                            attacking,
++                            holding,
+                         };
+                     }
+                 });
+-                if self.touch_playing() {
+-                    let turn = with(|s| {
+-                        let settings = s.settings.as_ref().expect("touch settings");
+-                        aim::camera_delta(delta, size[0] as u32, size[1] as u32, settings)
+-                    });
+-                    self.look_turn(f64::from(turn[0] / 0.15), f64::from(turn[1] / 0.15));
+-                }
+-            }
+-            Role::Joystick {
+-                origin,
+-                start,
+-                forward,
+-            } => {
+-                let pushed = with(|s| {
+-                    let settings = s.settings.as_ref()?;
+-                    let radius = placed(settings, Control::Move, size).size / 2.0 * size[1];
+-                    Some([(at[0] - origin[0]) / radius, (origin[1] - at[1]) / radius])
+-                });
+-                let Some(v) = pushed else {
+-                    return;
+-                };
+-                let length = v[0].hypot(v[1]);
+-                let ahead = length > 0.5 && v[1] > FORWARD * length;
+-                let lock = with(|s| {
+-                    if ahead && !forward
+-                        && let Some(f) = s.fingers.iter_mut().find(|f| f.0 == id)
+-                    {
+-                        f.1 = Role::Joystick {
+-                            origin,
+-                            start,
+-                            forward: true,
+-                        };
+-                    }
+-                    let double = s.forward_tapped.is_some_and(|t| start.duration_since(t) < DOUBLE_TAP);
+-                    let lock = s.extra.sprint_lock
+-                        && !s.sprint_locked
+-                        && ahead
+-                        && (length > SPRINT_RING || double);
+-                    if lock {
+-                        s.sprint_locked = true;
+-                        s.forward_tapped = None;
+-                    }
+-                    lock
+-                });
+-                if lock && self.touch_playing() {
+-                    self.touch_act("key.sprint", true);
++                self.touch_turn(delta, size);
++                // Bedrock's hold follows the finger.
++                if holding.is_some() && self.touch_tap_aims() {
++                    self.touch_aim_at(at, size);
+                 }
+             }
++            Role::Joystick { .. } => self.touch_stick(id, at, size),
+             Role::Hotbar {
+                 slot,
+                 since: _,
+@@ -910,6 +1165,13 @@ impl Game<'_> {
+                     });
+                 }
+             }
++            Role::Button(Control::Attack | Control::Use) => {
++                // Aim with the thumb that is mining or placing.
++                if with(|s| s.extra.crosshair_only) {
++                    let delta = [(at[0] - was[0]) / size[0], (at[1] - was[1]) / size[1]];
++                    self.touch_turn(delta, size);
++                }
++            }
+             Role::Button(_)
+             | Role::ExtraButton(_)
+             | Role::More
+@@ -918,6 +1180,23 @@ impl Game<'_> {
+         }
+     }
+ 
++    /// Turns the view by a drag of `delta` (fractions of the surface).
++    fn touch_turn(&mut self, delta: [f32; 2], size: [f32; 2]) {
++        if !self.touch_playing() {
++            return;
++        }
++        let turn = with(|s| {
++            let settings = s.settings.as_ref().expect("touch settings");
++            aim::camera_delta(delta, size[0] as u32, size[1] as u32, settings)
++        });
++        self.look_turn(f64::from(turn[0] / 0.15), f64::from(turn[1] / 0.15));
++    }
++
++    fn touch_sprint_toggles(&self) -> bool {
++        // With vanilla's own Toggle Sprint on, a press already toggles.
++        !self.settings.toggle_sprint && with(|s| s.extra.sprint_toggle)
++    }
++
+     fn touch_hotbar_select(&mut self, slot: usize) {
+         let action = HOTBAR_ACTIONS[slot.min(8)];
+         self.touch_act(action, true);
+@@ -951,14 +1230,18 @@ impl Game<'_> {
+             Role::Look {
+                 start,
+                 drift,
+-                attacking,
++                holding,
+                 ..
+             } => {
+-                if attacking {
+-                    self.touch_act("key.attack", false);
+-                } else if ended && start.elapsed() < TAP && drift < STILL && self.touch_playing() {
+-                    self.touch_act("key.use", true);
+-                    self.touch_act("key.use", false);
++                if let Some(action) = holding {
++                    self.touch_act(action, false);
++                    with(|s| s.aim_point = None);
++                } else if ended
++                    && start.elapsed() < TAP
++                    && drift < STILL
++                    && let Some(size) = self.touch_surface()
++                {
++                    self.touch_world_tap(at, size);
+                 }
+             }
+             Role::MenuButton(button) => {
+@@ -975,6 +1258,8 @@ impl Game<'_> {
+                     self.touch_act("key.sneak", false);
+                 }
+             }
++            // The toggle stays as the press left it.
++            Role::Button(Control::Sprint) if self.touch_sprint_toggles() => {}
+             Role::Button(control) => {
+                 if let Some(action) = binding(control) {
+                     self.touch_act(action, false);
+@@ -996,7 +1281,21 @@ impl Game<'_> {
+                     self.touch_act("key.drop", false);
+                 }
+             }
+-            Role::Joystick { start, forward, .. } => {
++            Role::Joystick {
++                origin,
++                start,
++                forward,
++            } => {
++                // Tap aiming: a quick still tap where the joystick would start is a tap too.
++                if ended
++                    && !forward
++                    && start.elapsed() < TAP
++                    && with(|s| s.extra.tap_aim && !s.extra.fixed_pad && !s.extra.dpad)
++                    && let Some(size) = self.touch_surface()
++                    && (at[0] - origin[0]).hypot(at[1] - origin[1]) / size[1] < STILL
++                {
++                    self.touch_world_tap(at, size);
++                }
+                 let locked = with(|s| {
+                     // A quick push forward: the first of a double tap.
+                     let locked = std::mem::take(&mut s.sprint_locked);
+@@ -1021,11 +1320,17 @@ impl Game<'_> {
+         let size = self.touch_surface()?;
+         with(|s| {
+             let radius = placed(s.settings.as_ref()?, Control::Move, size).size / 2.0 * size[1];
++            let dpad = s.extra.dpad;
+             s.fingers.iter().find_map(|(_, role, at)| match role {
+-                Role::Joystick { origin, .. } => {
+-                    let v = [(at[0] - origin[0]) / radius, (at[1] - origin[1]) / radius];
++                Role::Joystick { origin, forward, .. } => {
++                    let v = [(at[0] - origin[0]) / radius, (origin[1] - at[1]) / radius];
++                    let v = if dpad {
++                        dpad_move(v, *forward).map(f32::from)
++                    } else {
++                        v
++                    };
+                     let k = 1.0 / v[0].hypot(v[1]).max(1.0);
+-                    Some([v[0] * k, -v[1] * k])
++                    Some([v[0] * k, v[1] * k])
+                 }
+                 _ => None,
+             })
+@@ -1045,30 +1350,55 @@ impl Game<'_> {
+             return;
+         }
+         self.touch_late_releases();
+-        if !self.touch_playing() {
++        // A tapped point is let go once a tick has run its click.
++        let tick = self.ticks;
++        let playing = self.touch_playing();
++        with(|s| {
++            let holding = s
++                .fingers
++                .iter()
++                .any(|f| matches!(f.1, Role::Look { holding: Some(_), .. }));
++            if !playing || (!holding && s.aim_point.is_some_and(|(_, set)| tick > set)) {
++                s.aim_point = None;
++            }
++        });
++        if !playing {
+             return;
+         }
+-        let start_attack = with(|s| {
+-            let mut start = false;
+-            for f in &mut s.fingers {
+-                if let Role::Look {
+-                    start: began,
++        // A finger held still on the world.
++        let held_still = with(|s| {
++            if s.extra.crosshair_only {
++                return None;
++            }
++            s.fingers.iter().find_map(|f| match f.1 {
++                Role::Look {
++                    start,
+                     drift,
+-                    attacking,
++                    holding: None,
+                     ..
+-                } = &mut f.1
+-                    && !*attacking
+-                    && *drift < STILL
+-                    && began.elapsed() >= HOLD
+-                {
+-                    *attacking = true;
+-                    start = true;
++                } if drift < STILL && start.elapsed() >= HOLD => Some((f.0, f.2)),
++                _ => None,
++            })
++        });
++        if let Some((id, at)) = held_still {
++            let mut action = "key.attack";
++            if self.touch_tap_aims()
++                && let Some(size) = self.touch_surface()
++            {
++                self.touch_aim_at(at, size);
++                // Food, bows, shields and the like are used by holding, there being no Use button.
++                if self.held().is_some_and(|stack| self.use_duration(stack) > 0) {
++                    action = "key.use";
+                 }
+             }
+-            start
+-        });
+-        if start_attack {
+-            self.touch_act("key.attack", true);
++            with(|s| {
++                if let Some(f) = s.fingers.iter_mut().find(|f| f.0 == id)
++                    && let Role::Look { holding, .. } = &mut f.1
++                {
++                    *holding = Some(action);
++                }
++            });
++            self.touch_act(action, true);
+         }
+         // A hotbar slot held still drops its item, held: the pad's held drop repeats it, and
+         // after a second throws the stack (`gamepad::HeldDrop`).
+@@ -1126,6 +1456,10 @@ impl Game<'_> {
+                 return;
+             };
+             let sneaking = toggled.unwrap_or(s.sneak_latched || s.held.contains("key.sneak"));
++            let look = s.extra.look;
++            let icons = &s.extra.icons;
++            // GUI pixels to one of the screen's.
++            let pixel = batch.width / size[0];
+             let held: Vec<Control> = s
+                 .fingers
+                 .iter()
+@@ -1142,7 +1476,15 @@ impl Game<'_> {
+                 let [x, y, bw, bh] = p.rect(aspect);
+                 let centre = [(x + bw / 2.0) * w, (y + bh / 2.0) * h];
+                 let radius = bh * h / 2.0;
+-                let lit = held.contains(&control) || (control == Control::Sneak && sneaking);
++                let lit = held.contains(&control)
++                    || (control == Control::Sneak && sneaking)
++                    || (control == Control::Sprint && s.sprint_latched);
++                if let Some(look) = look {
++                    let icon = binding(control).and_then(|name| icons.get(name));
++                    let plate = Plate::new(look, [x * w, y * h, bw * w, bh * h], p, pixel);
++                    plate.button(batch, atlas, icon, &touch::label(control, false, false), lit);
++                    continue;
++                }
+                 let alpha = (p.opacity * if lit { 255.0 } else { 150.0 }) as u32;
+                 let fill = (alpha << 24) | if lit { 0x00_60_60_60 } else { 0x00_20_20_20 };
+                 batch.fill_disc(atlas, centre, radius, fill);
+@@ -1180,11 +1522,16 @@ impl Game<'_> {
+                 .filter(|(_, b)| b.tray && s.tray_open);
+             let extras = rest
+                 .chain(tray)
+-                .map(|(i, b)| (b.place, b.label.as_str(), pressed.contains(&i)))
+-                .chain(more);
+-            for (place, label, lit) in extras {
++                .map(|(i, b)| (b.place, b.label.as_str(), pressed.contains(&i), b.action))
++                .chain(more.map(|(p, label, lit)| (p, label, lit, "more")));
++            for (place, label, lit, name) in extras {
+                 let p = placed_extra(settings, place, size);
+                 let [x, y, bw, bh] = p.rect(aspect);
++                if let Some(look) = look {
++                    let plate = Plate::new(look, [x * w, y * h, bw * w, bh * h], p, pixel);
++                    plate.button(batch, atlas, icons.get(name), label, lit);
++                    continue;
++                }
+                 let centre = [(x + bw / 2.0) * w, (y + bh / 2.0) * h];
+                 let radius = bh * h / 2.0;
+                 let alpha = (p.opacity * if lit { 255.0 } else { 150.0 }) as u32;
+@@ -1221,6 +1568,47 @@ impl Game<'_> {
+                     let c = [move_p.center[0] * w, move_p.center[1] * h];
+                     (c, c)
+                 });
++            if let Some(look) = look {
++                let side = radius * 2.0;
++                let square = [base[0] - radius, base[1] - radius, side, side];
++                if s.extra.dpad {
++                    // The centre is the Sneak button, drawn with the others.
++                    let cell = side / 3.0;
++                    let (held, forward) = s
++                        .fingers
++                        .iter()
++                        .find_map(|(_, role, at)| match role {
++                            Role::Joystick { origin, forward, .. } => {
++                                let half = move_p.size / 2.0 * size[1];
++                                let v = [(at[0] - origin[0]) / half, (origin[1] - at[1]) / half];
++                                Some((dpad_move(v, *forward), *forward))
++                            }
++                            _ => None,
++                        })
++                        .unwrap_or(([0, 0], false));
++                    for (name, col, row) in DPAD_ARMS {
++                        // Diagonals show only once the thumb has gone forward.
++                        if col != 0 && row != 0 && !forward {
++                            continue;
++                        }
++                        let x = square[0] + (col + 1) as f32 * cell;
++                        let y = square[1] + (1 - row) as f32 * cell;
++                        let plate = Plate::new(look, [x, y, cell, cell], move_p, pixel);
++                        plate.button(batch, atlas, icons.get(name), "", held == [col, row]);
++                    }
++                } else {
++                    let nub = side * 0.48;
++                    let reach = (side - nub) / 2.0 / radius;
++                    let centre = [
++                        base[0] + (knob[0] - base[0]) * reach,
++                        base[1] + (knob[1] - base[1]) * reach,
++                    ];
++                    Plate::new(look, square, move_p, pixel).pad(batch, atlas);
++                    Plate::new(look, [centre[0] - nub / 2.0, centre[1] - nub / 2.0, nub, nub], move_p, pixel)
++                        .thumb(batch, atlas, s.sprint_locked || s.sprint_latched);
++                }
++                return;
++            }
+             // Green while the sprint lock holds.
+             let (ring, nub) = if s.sprint_locked {
+                 (0x60_20_70_30, 0xC0_70_E0_70)
+@@ -1292,6 +1680,176 @@ impl Game<'_> {
+     }
+ }
+ 
++/// The D-pad's arms: icon, column (left -1) and row (forward 1).
++const DPAD_ARMS: [(&str, i8, i8); 6] = [
++    ("up", 0, 1),
++    ("left", -1, 0),
++    ("right", 1, 0),
++    ("down", 0, -1),
++    ("up_left", -1, 1),
++    ("up_right", 1, 1),
++];
++
++/// The D-pad cell under a thumb at `v` (right and forward positive, the pad's edge 1).
++fn dpad_cell(v: [f32; 2]) -> [i8; 2] {
++    v.map(|a| i8::from(a > 1.0 / 3.0) - i8::from(a < -1.0 / 3.0))
++}
++
++/// Which way a thumb at `v` moves: the forward diagonals only for one that has been forward, the
++/// back corners not at all.
++fn dpad_move(v: [f32; 2], forward: bool) -> [i8; 2] {
++    match dpad_cell(v) {
++        [x, y] if x != 0 && y != 0 && (y < 0 || !forward) => [0, 0],
++        cell => cell,
++    }
++}
++
++/// One square of the pixel styles: a pressed or resting button, the movement pad or its thumb.
++/// Our own drawing: flat rectangles with the corner pixels left out.
++struct Plate {
++    look: Look,
++    /// `[x, y, w, h]` in GUI pixels, on screen pixels.
++    rect: [f32; 4],
++    /// The border's width.
++    line: f32,
++    /// One screen pixel.
++    pixel: f32,
++    opacity: f32,
++    /// In the top bar, which is more solid.
++    top: bool,
++}
++
++/// `rgb` at `alpha` (0..1) as ARGB.
++fn ink(rgb: u32, alpha: f32) -> u32 {
++    (((alpha.clamp(0.0, 1.0) * 255.0) as u32) << 24) | rgb
++}
++
++impl Plate {
++    fn new(look: Look, [x, y, w, h]: [f32; 4], place: layout::Placement, pixel: f32) -> Self {
++        let snap = |v: f32| (v / pixel).round() * pixel;
++        Self {
++            look,
++            rect: [snap(x), snap(y), snap(w), snap(h)],
++            line: snap(w.min(h) * 0.04).max(pixel),
++            pixel,
++            // The launcher's default opacity (0.85) is this style as designed.
++            opacity: (place.opacity / 0.85).min(1.18),
++            top: place.center[1] < 0.12,
++        }
++    }
++
++    fn alpha(&self, alpha: f32) -> f32 {
++        alpha * self.opacity * if self.top { 1.35 } else { 1.0 }
++    }
++
++    /// The border (corners left out), its inside, and the inside's rectangle.
++    fn frame(&self, batch: &mut HudBatch, atlas: &horizon_client::hud::HudAtlas, border: u32) -> [f32; 4] {
++        let ([x, y, w, h], b) = (self.rect, self.line);
++        batch.fill(atlas, x + b, y, w - 2.0 * b, b, border);
++        batch.fill(atlas, x + b, y + h - b, w - 2.0 * b, b, border);
++        batch.fill(atlas, x, y + b, b, h - 2.0 * b, border);
++        batch.fill(atlas, x + w - b, y + b, b, h - 2.0 * b, border);
++        [x + b, y + b, w - 2.0 * b, h - 2.0 * b]
++    }
++
++    fn button(
++        &self,
++        batch: &mut HudBatch,
++        atlas: &horizon_client::hud::HudAtlas,
++        icon: Option<&Icon>,
++        label: &str,
++        lit: bool,
++    ) {
++        let [x, y, w, h] = self.rect;
++        let b = self.line;
++        // (border, face, light edge, shaded edge, icon)
++        let (face_ink, shadow) = match self.look {
++            Look::Clear => return,
++            Look::Clean => {
++                let (front, back) = if lit { (0xFF_FF_FF, 0x00_00_00) } else { (0x00_00_00, 0xFF_FF_FF) };
++                (ink(front, self.alpha(0.9)), Some(ink(back, self.alpha(0.35))))
++            }
++            Look::Dark | Look::Classic => {
++                let dark = self.look == Look::Dark;
++                let [ix, iy, iw, ih] = self.frame(batch, atlas, ink(0x10_10_10, self.alpha(if dark { 0.8 } else { 0.65 })));
++                let (face, light, shade) = match (dark, lit) {
++                    (true, false) => (ink(0x72_72_72, self.alpha(0.55)), ink(0x9A_9A_9A, self.alpha(0.6)), ink(0x38_38_38, self.alpha(0.7))),
++                    (true, true) => (ink(0x34_34_34, self.alpha(0.75)), ink(0x50_50_50, self.alpha(0.75)), ink(0x20_20_20, self.alpha(0.8))),
++                    (false, false) => (ink(0xA8_A8_A8, self.alpha(0.55)), ink(0xE0_E0_E0, self.alpha(0.65)), ink(0x58_58_58, self.alpha(0.65))),
++                    (false, true) => (ink(0xD8_D8_D8, self.alpha(0.75)), ink(0x70_70_70, self.alpha(0.7)), ink(0xF0_F0_F0, self.alpha(0.7))),
++                };
++                // A thick bottom lip on the dark plates, an even bevel on the classic ones.
++                let lip = if dark { 2.0 * b } else { b };
++                batch.fill(atlas, ix, iy, iw, b, light);
++                batch.fill(atlas, ix, iy + b, b, ih - b - lip, light);
++                batch.fill(atlas, ix + iw - b, iy + b, b, ih - b - lip, if dark { light } else { shade });
++                batch.fill(atlas, ix + b, iy + b, iw - 2.0 * b, ih - b - lip, face);
++                batch.fill(atlas, ix, iy + ih - lip, iw, lip, shade);
++                let front = if dark && lit { 0xFF_FF_FF } else { 0x08_08_08 };
++                (ink(front, self.alpha(0.88)), None)
++            }
++        };
++        let Some(icon) = icon else {
++            if label.is_empty() {
++                return;
++            }
++            let tw = HudBatch::text_width(atlas, label);
++            let scale = (w * 0.86 / tw).min(1.0);
++            batch.text_styled_scaled(
++                atlas,
++                &horizon_client::text::Text::literal(label.to_owned()),
++                x + w / 2.0 - tw * scale / 2.0,
++                y + h / 2.0 - 4.0 * scale,
++                0xE0_FF_FF_FF,
++                true,
++                scale,
++            );
++            return;
++        };
++        let cells = f32::from(icon.side);
++        let cell = ((w.min(h) * 0.62 / cells / self.pixel).floor() * self.pixel).max(self.pixel);
++        let snap = |v: f32| (v / self.pixel).round() * self.pixel;
++        let at = [snap(x + (w - cell * cells) / 2.0), snap(y + (h - cell * cells) / 2.0 - b / 2.0)];
++        let mut stamp = |offset: f32, color: u32| {
++            for &[col, row, length] in &icon.runs {
++                batch.fill(
++                    atlas,
++                    at[0] + f32::from(col) * cell + offset,
++                    at[1] + f32::from(row) * cell + offset,
++                    f32::from(length) * cell,
++                    cell,
++                    color,
++                );
++            }
++        };
++        if let Some(shadow) = shadow {
++            stamp(cell * 0.6, shadow);
++        }
++        stamp(0.0, face_ink);
++    }
++
++    /// The movement pad: faint, so the world shows through.
++    fn pad(&self, batch: &mut HudBatch, atlas: &horizon_client::hud::HudAtlas) {
++        if self.look == Look::Clear {
++            return;
++        }
++        let [x, y, w, h] = self.frame(batch, atlas, ink(0x30_30_30, self.alpha(0.45)));
++        if self.look != Look::Clean {
++            batch.fill(atlas, x, y, w, h, ink(0xD0_D0_D0, self.alpha(0.14)));
++        }
++    }
++
++    /// The pad's thumb, green while sprint is held on.
++    fn thumb(&self, batch: &mut HudBatch, atlas: &horizon_client::hud::HudAtlas, sprinting: bool) {
++        if self.look == Look::Clear {
++            return;
++        }
++        let [x, y, w, h] = self.frame(batch, atlas, ink(0x20_20_20, self.alpha(0.6)));
++        let face = if sprinting { 0x60_D0_60 } else { 0x80_80_80 };
++        batch.fill(atlas, x, y, w, h, ink(face, self.alpha(0.4)));
++    }
++}
++
+ const HOTBAR_ACTIONS: [&str; 9] = [
+     "key.hotbar.1",
+     "key.hotbar.2",

@@ -246,6 +246,16 @@ struct TouchLayout: Codable, Identifiable, Hashable, Sendable {
     var sprintWithJoystick = false
     /// Buttons stay nearly opaque, whatever the opacity setting says.
     var solid = false
+    /// Crosshair aiming whatever the setting says: touches on the world only turn the camera, and
+    /// Attack and Use act on what the crosshair points at.
+    var crosshairAim = false
+    /// Bedrock's tap to interact: a tap or a hold acts on what is under the finger.
+    var tapAim = false
+    /// The pixel look (TouchPixelArt): square buttons with pixel icons, and a square movement pad
+    /// or D-pad. The pad stays where it is unless the joystick is a dynamic one.
+    var pixelLook = false
+    /// Sneak and Sprint toggle, as Bedrock's buttons do (TouchSettings.bedrockToggles).
+    var bedrockToggles = false
     var controls: [TouchControl]
 
     var isPreset: Bool { TouchLayout.presets.contains { $0.id == id } }
@@ -270,6 +280,7 @@ struct TouchLayout: Codable, Identifiable, Hashable, Sendable {
 
     init(id: String, name: String, base: String? = nil, worldGestures: Bool = true, scheme: TouchScheme? = nil,
          mirrored: Bool = false, dynamicJoystick: Bool = false, sprintWithJoystick: Bool = false, solid: Bool = false,
+         crosshairAim: Bool = false, tapAim: Bool = false, pixelLook: Bool = false, bedrockToggles: Bool = false,
          controls: [TouchControl]) {
         self.id = id
         self.name = name
@@ -280,6 +291,10 @@ struct TouchLayout: Codable, Identifiable, Hashable, Sendable {
         self.dynamicJoystick = dynamicJoystick
         self.sprintWithJoystick = sprintWithJoystick
         self.solid = solid
+        self.crosshairAim = crosshairAim
+        self.tapAim = tapAim
+        self.pixelLook = pixelLook
+        self.bedrockToggles = bedrockToggles
         self.controls = controls
     }
 
@@ -294,6 +309,10 @@ struct TouchLayout: Codable, Identifiable, Hashable, Sendable {
         dynamicJoystick = (try? c.decode(Bool.self, forKey: .dynamicJoystick)) ?? false
         sprintWithJoystick = (try? c.decode(Bool.self, forKey: .sprintWithJoystick)) ?? false
         solid = (try? c.decode(Bool.self, forKey: .solid)) ?? false
+        crosshairAim = (try? c.decode(Bool.self, forKey: .crosshairAim)) ?? false
+        tapAim = (try? c.decode(Bool.self, forKey: .tapAim)) ?? false
+        pixelLook = (try? c.decode(Bool.self, forKey: .pixelLook)) ?? false
+        bedrockToggles = (try? c.decode(Bool.self, forKey: .bedrockToggles)) ?? false
         controls = Array(try c.decode(LossyArray<TouchControl>.self, forKey: .controls).elements.prefix(48))
     }
 }
@@ -317,6 +336,29 @@ extension TouchLayout {
         [b(.jump, 0.91, 0.72, 0.135), b(.sneak, 0.81, 0.83, 0.1), b(.sprint, 0.91, 0.54, 0.09)]
     }
 
+    // The pixel layouts. Positions follow the game's own touch screen: movement half-way down the
+    // left edge, the actions in two staggered columns on the right, a short bar at the top.
+
+    /// Attack and Use on the crosshair, with Sprint, Jump and Sneak.
+    private static var crosshairButtons: [TouchControl] {
+        [b(.sprint, 0.775, 0.46, 0.14), b(.attack, 0.775, 0.69, 0.14),
+         b(.jump, 0.917, 0.34, 0.14), b(.sneak, 0.917, 0.575, 0.14), b(.use, 0.917, 0.81, 0.14)]
+    }
+    /// A centred row of top buttons.
+    private static func bar(_ actions: [TouchAction]) -> [TouchControl] {
+        actions.enumerated().map { i, action in
+            b(action, 0.5 + (Double(i) - Double(actions.count - 1) / 2) * 0.046, 0.04, 0.058)
+        }
+    }
+    private static var pixelBag: TouchControl { b(.inventory, 0.82, 0.945, 0.075) }
+    private static func crosshairPreset(id: String, name: String, bedrockToggles: Bool) -> TouchLayout {
+        TouchLayout(id: id, name: name, worldGestures: false, scheme: .crosshair, crosshairAim: true,
+                    pixelLook: true, bedrockToggles: bedrockToggles,
+                    controls: [stick(0.155, 0.545, 0.34)] + crosshairButtons
+                        + bar([.perspective, .quickActions, .chat, .pause, .hideHUD]) + [pixelBag, hotbar])
+            .completed(more: (0.05, 0.06))
+    }
+
     /// The layout with every official control: the ones it leaves out go in its More tray, behind a
     /// More button at `more`, in a grid over the middle of the screen (clear of both thumbs, shown
     /// only while open). A D-pad's centre is its Sneak.
@@ -335,6 +377,59 @@ extension TouchLayout {
         return layout
     }
 
+    /// This layout with crosshair aiming on. Taps on the world no longer act, so Attack and Use
+    /// must be on screen: one that is missing (or only in the More tray) gets a free spot by the
+    /// right thumb.
+    func aimingWithCrosshair() -> TouchLayout {
+        var layout = self
+        layout.crosshairAim = true
+        layout.tapAim = false
+        layout.worldGestures = false
+        let size = 0.12
+        let spots: [(x: Double, y: Double)] = [(0.775, 0.69), (0.775, 0.5), (0.92, 0.36), (0.68, 0.69), (0.68, 0.5), (0.69, 0.81)]
+        for action in [TouchAction.attack, .use]
+        where !layout.controls.contains(where: { $0.action == action && !$0.hidden && !$0.tray }) {
+            // Measured on a 4:3 screen, the narrowest an iPad has in landscape.
+            let spot = spots.first { spot in
+                !layout.controls.contains { other in
+                    guard !other.hidden, !other.tray, other.kind != .hotbar else { return false }
+                    let apart = (size + other.size) / 2
+                    return abs(spot.x - other.x) * 4 / 3 < apart && abs(spot.y - other.y) < apart
+                }
+            } ?? spots[0]
+            layout.controls.removeAll { $0.action == action }
+            layout.controls.append(TouchControl(action: action, x: spot.x, y: spot.y, size: size))
+        }
+        return layout
+    }
+
+    /// Moves a top-bar button into the More tray.
+    mutating func tuck(_ action: TouchAction) {
+        guard let index = controls.firstIndex(where: {
+            $0.action == action && !$0.hidden && !$0.tray && $0.y < Self.topBar
+        }) else { return }
+        let slot = controls.filter(\.tray).count
+        controls[index].tray = true
+        controls[index].x = Self.trayX + Double(slot % Self.trayColumns) * Self.trayStep
+        controls[index].y = Self.trayY + Double(slot / Self.trayColumns) * 0.12
+        controls[index].size = 0.07
+        if !controls.contains(where: { $0.action == .more && !$0.hidden }) {
+            controls.append(TouchControl(action: .more, x: 0.05, y: 0.06, size: 0.075))
+        }
+    }
+
+    /// Puts an F1 button at the right end of the top bar (and takes it out of the More tray).
+    mutating func addHideHUDButton() {
+        guard !controls.contains(where: { $0.action == .hideHUD && !$0.hidden && !$0.tray }),
+              let last = controls.filter({ $0.kind == .button && !$0.tray && !$0.hidden && $0.action != .more
+                  && $0.y < Self.topBar }).max(by: { $0.x < $1.x }) else { return }
+        controls.removeAll { $0.action == .hideHUD }
+        controls.append(TouchControl(action: .hideHUD, x: last.x + 0.046, y: last.y, size: last.size))
+    }
+
+    /// Buttons centred above this are the top bar.
+    static let topBar = 0.15
+
     static let trayColumns = 6, trayX = 0.31, trayY = 0.2, trayStep = 0.07
 
     /// Ids that were presets once, and the preset each one is now.
@@ -346,6 +441,10 @@ extension TouchLayout {
     /// The picker's line under each preset.
     static let details: [String: String] = [
         "joystick": "Bedrock-style: joystick, tap the world to place, hold still to mine.",
+        "crosshair": "Aim with the crosshair: drag to look, and only the Attack and Use buttons act. Square move pad and pixel buttons.",
+        "bedrock-joystick": "The joystick appears under your left thumb. Tap a block or creature to use or hit it; hold to mine.",
+        "bedrock-dpad": "A D-pad with Sneak in its middle; push forward twice to sprint. Tap to use or hit, hold to mine.",
+        "bedrock-split": "Move pad on the left, crosshair in the middle, separate Attack and Use buttons.",
         "pvp": "Crosshair aim, a big Attack button under your thumb, and Sprint.",
         "builder": "Tap to place, a big Use button, and Pick block beside it.",
         "miner": "Crosshair aim with a large Attack button; Sneak toggles on and off.",
@@ -364,6 +463,21 @@ extension TouchLayout {
         TouchLayout(id: "joystick", name: "Classic", scheme: .tap, controls: [
             stick(), hotbar,
         ] + classicRight + top + bag).completed(),
+        // Crosshair aiming with the pixel look.
+        crosshairPreset(id: "crosshair", name: "Crosshair", bedrockToggles: false),
+        // Bedrock's three: joystick and tap, D-pad and tap, and split controls.
+        TouchLayout(id: "bedrock-joystick", name: "Bedrock – Joystick", scheme: .tap, dynamicJoystick: true,
+                    tapAim: true, pixelLook: true, bedrockToggles: true,
+                    controls: [stick(0.155, 0.545, 0.34), b(.sprint, 0.917, 0.34, 0.14), b(.jump, 0.917, 0.575, 0.14),
+                               b(.sneak, 0.917, 0.81, 0.14)]
+                        + bar([.perspective, .quickActions, .chat, .pause]) + [pixelBag, hotbar])
+            .completed(more: (0.05, 0.06)),
+        TouchLayout(id: "bedrock-dpad", name: "Bedrock – D-pad", scheme: .dpadTap, tapAim: true, pixelLook: true,
+                    bedrockToggles: true,
+                    controls: [dpad(0.165, 0.545, 0.4), b(.jump, 0.9, 0.78, 0.16)]
+                        + bar([.perspective, .quickActions, .chat, .pause]) + [pixelBag, hotbar])
+            .completed(more: (0.05, 0.06)),
+        crosshairPreset(id: "bedrock-split", name: "Bedrock – Split", bedrockToggles: true),
         // 2. Joystick & crosshair, compact, attack by the right thumb.
         TouchLayout(id: "pvp", name: "PvP", worldGestures: false, scheme: .crosshair, controls: [
             stick(0.12, 0.72, 0.23), b(.attack, 0.8, 0.63, 0.165), b(.use, 0.93, 0.47, 0.115),
@@ -437,6 +551,23 @@ enum TouchStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// How the pixel buttons are drawn. All our own drawing.
+enum TouchPixelStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// Each layout's own: dark plates on the pixel layouts, round text buttons on the rest.
+    case automatic
+    case dark, clean, clear, classic
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .automatic: "Layout’s own"
+        case .dark: "A&S"
+        case .clean: "Clean"
+        case .clear: "Transparent"
+        case .classic: "Old"
+        }
+    }
+}
+
 struct TouchSettings: Codable, Equatable, Sendable {
     /// "Blockintouch overlay (beta)". Off (for now, always): no overlay, and Horizon's own touch
     /// controls run from Documents/touch-controls.json (HorizonTouchFile), so input never doubles.
@@ -458,6 +589,18 @@ struct TouchSettings: Codable, Equatable, Sendable {
     /// Sprint lock: pushing the joystick past its ring, or a double tap forward, sprints until the
     /// thumb lets go.
     var sprintLock = true
+    /// Crosshair aiming in every layout (TouchLayout.aimingWithCrosshair); off, a tap on the world
+    /// uses and a hold mines. The Crosshair and Split layouts aim this way either way.
+    var crosshairAim = false
+    /// The Sprint button toggles instead of being held.
+    var sprintToggles = false
+    /// The Bedrock layouts toggle Sneak and Sprint whatever the two choices say.
+    var bedrockToggles = true
+    var buttonStyle = TouchPixelStyle.automatic
+    /// Camera and quick actions in the pixel layouts' top bar; off, they are behind More.
+    var topButtons = true
+    /// An F1 (hide HUD) button in the pixel layouts' top bar.
+    var f1Button = true
     /// Sneak toggles with one tap (the game's own toggleCrouch option); off, it is held, and a
     /// double tap latches it on and off.
     var sneakToggles = false
@@ -486,6 +629,12 @@ struct TouchSettings: Codable, Equatable, Sendable {
         get(.hideHints, &hideHints)
         get(.tapUses, &tapUses)
         get(.sprintLock, &sprintLock)
+        get(.crosshairAim, &crosshairAim)
+        get(.sprintToggles, &sprintToggles)
+        get(.bedrockToggles, &bedrockToggles)
+        get(.buttonStyle, &buttonStyle)
+        get(.topButtons, &topButtons)
+        get(.f1Button, &f1Button)
         get(.sneakToggles, &sneakToggles)
         get(.defaultLayout, &defaultLayout)
         get(.profileLayouts, &profileLayouts)
@@ -493,6 +642,35 @@ struct TouchSettings: Codable, Equatable, Sendable {
         defaultLayout = TouchLayout.resolve(defaultLayout)
         profileLayouts = profileLayouts.mapValues(TouchLayout.resolve)
         layouts = (try? c.decode(LossyArray<TouchLayout>.self, forKey: .layouts).elements) ?? []
+    }
+}
+
+/// A layout as these settings play it.
+extension TouchSettings {
+    func aims(_ layout: TouchLayout) -> Bool { crosshairAim || layout.crosshairAim }
+
+    func sneakToggles(in layout: TouchLayout) -> Bool { sneakToggles || (bedrockToggles && layout.bedrockToggles) }
+
+    func sprintToggles(in layout: TouchLayout) -> Bool { sprintToggles || (bedrockToggles && layout.bedrockToggles) }
+
+    /// The pixel style `layout` is drawn in; nil keeps the round text buttons.
+    func pixelStyle(for layout: TouchLayout) -> TouchPixelStyle? {
+        buttonStyle == .automatic ? (layout.pixelLook ? .dark : nil) : buttonStyle
+    }
+
+    func prepared(_ chosen: TouchLayout) -> TouchLayout {
+        var layout = aims(chosen) ? chosen.aimingWithCrosshair() : chosen
+        guard layout.pixelLook else { return layout }
+        if !topButtons {
+            layout.tuck(.perspective)
+            layout.tuck(.quickActions)
+        }
+        if f1Button {
+            layout.addHideHUDButton()
+        } else {
+            layout.tuck(.hideHUD)
+        }
+        return layout
     }
 }
 

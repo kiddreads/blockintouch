@@ -11,7 +11,7 @@ enum HorizonTouchFile {
     /// the layout in Horizon's own editor and our choice is the same, their edits stay.
     private static let stampKey = "horizonTouchStamp"
     /// Raised whenever `json` changes what it writes for the same choice.
-    private static let formatVersion = "4"
+    private static let formatVersion = "5"
 
     /// Horizon's `Control` order (an index into each layout row and `button_visibility`).
     private enum Slot: Int, CaseIterable {
@@ -80,7 +80,9 @@ enum HorizonTouchFile {
     /// shown or hidden outright, never left to follow the scheme. Its own custom buttons need a key
     /// token per button and have no tray, so ours go in a `blockintouch` section that our patch
     /// (horizon-patch/touch-set.patch) reads: the extra buttons, the More tray, sprint lock.
-    static func json(for layout: TouchLayout, settings: TouchSettings) -> [String: Any] {
+    static func json(for chosen: TouchLayout, settings: TouchSettings) -> [String: Any] {
+        let layout = settings.prepared(chosen)
+        let style = settings.pixelStyle(for: layout)
         let visible = layout.controls.filter { !$0.hidden }
         let scheme = layout.effectiveScheme
         let mode = scheme.usesDpad ? 2 : scheme == .tap ? 1 : 0
@@ -101,8 +103,10 @@ enum HorizonTouchFile {
             defaults.map { place($0[0], $0[1], $0[2] * scale, baseOpacity) }
         }
         let pad = visible.first { $0.kind == .dpad || $0.kind == .joystick }
+        // The pixel layouts' D-pad is a real one (elsewhere Horizon plays a D-pad as a joystick).
+        let pixelDpad = layout.pixelLook && hasDpad && pad?.kind == .dpad
         if hasDpad { // Horizon's D-pad row: sneak is the pad's centre, wherever the pad is
-            let x = pad?.x ?? 0.13, y = pad?.y ?? 0.76, size = (pad?.size ?? 0.32) * 0.3
+            let x = pad?.x ?? 0.13, y = pad?.y ?? 0.76, size = (pad?.size ?? 0.32) * (pixelDpad ? 1.0 / 3 : 0.3)
             rows[2][Slot.sneak.rawValue] = place(x, y, size * scale, opacity(pad))
             rows[2][Slot.jump.rawValue] = place(0.90, 0.78, 0.14 * scale, baseOpacity)
         }
@@ -173,6 +177,14 @@ enum HorizonTouchFile {
             "custom_buttons": [] as [Any],
             "blockintouch": [
                 "sprint_lock": settings.sprintLock,
+                // The rest is read by horizon-patch/touch-xhair.patch.
+                "crosshair_only": settings.aims(chosen),
+                "tap_aim": layout.tapAim,
+                "fixed_pad": layout.pixelLook && !layout.dynamicJoystick && !hasDpad,
+                "dpad": pixelDpad,
+                "sprint_toggle": settings.sprintToggles(in: chosen),
+                "look": style.map { $0.rawValue as Any } ?? NSNull(),
+                "icons": style == nil ? [String: [String]]() : TouchPixelArt.engineIcons,
                 "buttons": extras,
                 // No tray buttons, no More.
                 "more": extras.contains { $0["tray"] as? Bool == true } ? (more ?? NSNull()) as Any : NSNull(),

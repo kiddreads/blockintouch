@@ -125,6 +125,31 @@ struct HorizonPage: View {
     }
 }
 
+/// How the pixel buttons look and where the player aims: shared by both Java engines' settings.
+struct TouchAimingOptions: View {
+    @ObservedObject private var store = TouchStore.shared
+    @Environment(\.look) private var look
+
+    var body: some View {
+        ChunkyToggle(title: "Crosshair aiming",
+                     detail: "Drag anywhere free to look. Tapping the world does nothing: only Attack and Use act, on what the crosshair points at. The Crosshair and Split layouts always aim this way.",
+                     isOn: $store.settings.crosshairAim)
+        Text("Button style").font(look.font(17, .bold))
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(140)), spacing: look.s(8))], spacing: look.s(8)) {
+            ForEach(TouchPixelStyle.allCases) { style in
+                ChunkyChoice(title: style.title, selected: store.settings.buttonStyle == style) {
+                    store.settings.buttonStyle = style
+                }
+            }
+        }
+        ChunkyToggle(title: "Top buttons",
+                     detail: "Camera and quick actions in the top bar of the Crosshair and Bedrock layouts. Off: behind More.",
+                     isOn: $store.settings.topButtons)
+        ChunkyToggle(title: "F1 button", detail: "Hide HUD, in the top bar of the Crosshair and Bedrock layouts.",
+                     isOn: $store.settings.f1Button)
+    }
+}
+
 /// Horizon's built-in touch controls, set up from a Blockintouch layout (written as touch-controls.json
 /// when the game starts). Horizon on iOS has no in-game touch editor: the layout is chosen here.
 struct HorizonTouchPanel: View {
@@ -135,7 +160,7 @@ struct HorizonTouchPanel: View {
         let chosen = store.layout(store.settings.defaultLayout)
         LauncherPanel(title: "TOUCH CONTROLS") {
             Text("Layout").font(look.font(19, .bold))
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(110)), spacing: look.s(8))], spacing: look.s(8)) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(140)), spacing: look.s(8))], spacing: look.s(8)) {
                 ForEach(store.layouts) { layout in
                     ChunkyChoice(title: layout.name, selected: chosen.id == layout.id) {
                         store.choose(layout.id)
@@ -144,8 +169,15 @@ struct HorizonTouchPanel: View {
             }
             Text(chosen.name + " · " + chosen.effectiveScheme.title).font(look.font(17, .bold))
             LauncherNote(chosen.detail)
-            LauncherNote("In every layout: tap the world to use or place, hold a finger still on it to mine, drag to look. Both act where the crosshair points. Hold a hotbar slot to drop its item (keep holding to drop the stack); slide along the hotbar to change slot. Controls a layout has no room for are behind its More button.")
+            LauncherNote((store.settings.aims(chosen)
+                          ? "Drag to look; only Attack and Use act. Drag from either to turn while you hold it."
+                          : chosen.tapAim
+                          ? "Drag to look. Tap a block or creature to use or hit it, hold to mine it (or to eat or draw what you hold)."
+                          : "Tap the world to use or place, hold a finger still on it to mine, drag to look. Both act where the crosshair points.")
+                         + " Hold a hotbar slot to drop its item (keep holding to drop the stack); slide along the hotbar to change slot. Controls a layout has no room for are behind its More button.")
             LauncherNote("Switching: the layout picked here is used the next time you press Play. To switch while playing, close Blockintouch from the app switcher, open it again, pick a layout here and press Play.")
+            LauncherDivider()
+            TouchAimingOptions()
             LauncherDivider()
             ChunkyToggle(title: "Left-handed", detail: "Mirror every control.", isOn: $store.settings.leftHanded)
             ChunkyToggle(title: "Sprint lock",
@@ -159,13 +191,21 @@ struct HorizonTouchPanel: View {
             LauncherNote(store.settings.sneakToggles
                          ? "One tap starts sneaking, the next stops. This is the game's own Toggle Crouch option."
                          : "Sneak while you hold the button. Double-tap it to stay sneaking; double-tap again to stop.")
+            Text("Sprint").font(look.font(17, .bold))
+            HStack(spacing: look.s(8)) {
+                ChunkyChoice(title: "Hold", selected: !store.settings.sprintToggles) { store.settings.sprintToggles = false }
+                ChunkyChoice(title: "Toggle", selected: store.settings.sprintToggles) { store.settings.sprintToggles = true }
+            }
+            ChunkyToggle(title: "Toggle sneak and sprint in Bedrock layouts",
+                         detail: "As Bedrock’s buttons do, whatever the two choices above say.",
+                         isOn: $store.settings.bedrockToggles)
             LauncherDivider()
             ChunkyStepper(title: "Button size", value: percent(\.buttonScale), range: 50...200, step: 10, unit: "%")
             ChunkyStepper(title: "Look speed", value: percent(\.sensitivity), range: 10...300, step: 10, unit: "%")
             ChunkyStepper(title: "Button opacity", value: percent(\.opacity), range: 10...100, step: 5, unit: "%")
             LauncherDivider()
             ChunkyToggle(title: "Blockintouch overlay",
-                         detail: "Custom button styles aren’t available. Horizon’s own controls are used.",
+                         detail: "The overlay isn’t available. Horizon’s own controls are used.",
                          isOn: .constant(false))
                 .disabled(true)
                 .opacity(0.5)

@@ -13,7 +13,7 @@
 static NSInteger pace, hotPace; // 0: the screen's maximum / no drop when hot
 static BOOL stable;
 static __thread BOOL applying;
-static IMP origSetRange, origSetFPS, origSetInterval;
+static IMP origSetRange;
 static NSHashTable<CADisplayLink *> *links; // weak, to re-pace when the iPad heats up or cools down
 
 static BOOL isHot(void) {
@@ -55,16 +55,15 @@ static void track(CADisplayLink *link) {
     applyToLink(link);
 }
 
-static void forceFramesPerSecond(NSString *className) {
-    Class cls = NSClassFromString(className);
+static void forceFramesPerSecond(const char *className) {
     SEL sel = NSSelectorFromString(@"setPreferredFramesPerSecond:");
-    if (!cls) return;
-    __block IMP original = NULL;
-    original = BTTReplace(cls, sel, ^(id view, NSInteger fps) {
-        ((void (*)(id, SEL, NSInteger))original)(view, sel, targetFPS() ?: fps);
+    BTTHook(objc_getClass(className), sel, ^id(IMP original) {
+        return ^(id view, NSInteger fps) { ((void (*)(id, SEL, NSInteger))original)(view, sel, targetFPS() ?: fps); };
     });
 }
 
+// Called from the constructor: the game makes its display link while it launches. Only runtime calls
+// here; UIKit isn't touched until a hook runs, which is after UIApplication exists.
 void BTTInstallHz120(void) {
     if (!BTTBool(@"hz120", YES) || !BTTClaim("hz120")) return;
     NSString *rate = BTTString(@"frameRate", @"max");
@@ -72,39 +71,45 @@ void BTTInstallHz120(void) {
     pace = MAX(0, [stable ? [rate substringFromIndex:6] : rate integerValue]); // "max" reads as 0
     hotPace = MAX(0, BTTInteger(@"hotFrameRate", 0));
     links = [NSHashTable weakObjectsHashTable];
-    Class link = CADisplayLink.class;
+    Class link = objc_getClass("CADisplayLink");
 
-    origSetRange = BTTReplace(link, @selector(setPreferredFrameRateRange:), ^(CADisplayLink *me, CAFrameRateRange range) {
-        NSInteger fps = applying ? 0 : targetFPS();
-        setRange(me, fps ? rangeFor(fps) : range);
+    BOOL hooked = BTTHook(link, @selector(setPreferredFrameRateRange:), ^id(IMP original) {
+        origSetRange = original;
+        return ^(CADisplayLink *me, CAFrameRateRange range) {
+            NSInteger fps = applying ? 0 : targetFPS();
+            setRange(me, fps ? rangeFor(fps) : range);
+        };
     });
-    origSetFPS = BTTReplace(link, @selector(setPreferredFramesPerSecond:), ^(CADisplayLink *me, NSInteger fps) {
-        if (!applying && targetFPS()) applyToLink(me);
-        else ((void (*)(id, SEL, NSInteger))origSetFPS)(me, @selector(setPreferredFramesPerSecond:), fps);
+    if (!hooked) return;
+    BTTHook(link, @selector(setPreferredFramesPerSecond:), ^id(IMP original) {
+        return ^(CADisplayLink *me, NSInteger fps) {
+            if (!applying && targetFPS()) applyToLink(me);
+            else ((void (*)(id, SEL, NSInteger))original)(me, @selector(setPreferredFramesPerSecond:), fps);
+        };
     });
     SEL interval = NSSelectorFromString(@"setFrameInterval:"); // what old builds used
-    origSetInterval = BTTReplace(link, interval, ^(CADisplayLink *me, NSInteger value) {
-        BOOL force = !applying && targetFPS();
-        ((void (*)(id, SEL, NSInteger))origSetInterval)(me, interval, force ? 1 : value);
-        if (force) applyToLink(me);
+    BTTHook(link, interval, ^id(IMP original) {
+        return ^(CADisplayLink *me, NSInteger value) {
+            BOOL force = !applying && targetFPS();
+            ((void (*)(id, SEL, NSInteger))original)(me, interval, force ? 1 : value);
+            if (force) applyToLink(me);
+        };
     });
 
     // new links start at the maximum even if the game never sets a rate
     SEL factory = @selector(displayLinkWithTarget:selector:);
-    __block IMP origLink = NULL, origScreenLink = NULL;
-    origLink = BTTReplace(object_getClass(link), factory, ^CADisplayLink *(id me, id target, SEL action) {
-        CADisplayLink *made = ((id (*)(id, SEL, id, SEL))origLink)(me, factory, target, action);
-        track(made);
-        return made;
-    });
-    origScreenLink = BTTReplace(UIScreen.class, factory, ^CADisplayLink *(id me, id target, SEL action) {
-        CADisplayLink *made = ((id (*)(id, SEL, id, SEL))origScreenLink)(me, factory, target, action);
-        track(made);
-        return made;
-    });
+    id (^made)(IMP) = ^id(IMP original) {
+        return ^CADisplayLink *(id me, id target, SEL action) {
+            CADisplayLink *each = ((id (*)(id, SEL, id, SEL))original)(me, factory, target, action);
+            track(each);
+            return each;
+        };
+    };
+    BTTHook(object_getClass(link), factory, made);
+    BTTHook(objc_getClass("UIScreen"), factory, made);
 
-    forceFramesPerSecond(@"MTKView");
-    forceFramesPerSecond(@"GLKViewController");
+    forceFramesPerSecond("MTKView");
+    forceFramesPerSecond("GLKViewController");
     if (hotPace > 0) {
         [NSNotificationCenter.defaultCenter addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil
                                                          queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {

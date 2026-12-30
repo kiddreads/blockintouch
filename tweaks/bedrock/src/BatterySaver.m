@@ -23,7 +23,8 @@ static NSInteger screenMaximum = 60;
 static NSTimer *timer;
 static NSHashTable<CADisplayLink *> *links; // weak
 static __thread BOOL applying, reapplying;
-static IMP origSetRange, origSetFPS;
+static IMP origSetRange;
+static BOOL installed;
 static const void *requestedKey = &requestedKey;
 
 // MARK: - Display links
@@ -169,44 +170,51 @@ static void pace(const void *layer) {
 
 // MARK: - Installing
 
+// Called from the constructor, like Hz120's: the game makes its display link while it launches. Only
+// runtime calls here; UIKit isn't touched until a hook runs, which is after UIApplication exists.
 static void hookLinks(void) {
-    Class link = CADisplayLink.class;
-    origSetRange = BTTReplace(link, @selector(setPreferredFrameRateRange:), ^(CADisplayLink *me, CAFrameRateRange range) {
-        if (!applying && !reapplying) remember(me, range);
-        ((void (*)(id, SEL, CAFrameRateRange))origSetRange)(me, @selector(setPreferredFrameRateRange:),
-                                                            applying ? range : capped(range));
+    Class link = objc_getClass("CADisplayLink");
+    SEL range = @selector(setPreferredFrameRateRange:);
+    BOOL hooked = BTTHook(link, range, ^id(IMP original) {
+        origSetRange = original;
+        return ^(CADisplayLink *me, CAFrameRateRange wish) {
+            if (!applying && !reapplying) remember(me, wish);
+            ((void (*)(id, SEL, CAFrameRateRange))original)(me, range, applying ? wish : capped(wish));
+        };
     });
-    origSetFPS = BTTReplace(link, @selector(setPreferredFramesPerSecond:), ^(CADisplayLink *me, NSInteger fps) {
-        BOOL was = applying;
-        if (!was) remember(me, CAFrameRateRangeMake(fps, fps, fps));
-        applying = YES; // the system's setter may go through the range setter
-        if (!was && atomic_load(&limit) > 0) {
-            ((void (*)(id, SEL, CAFrameRateRange))origSetRange)(me, @selector(setPreferredFrameRateRange:),
-                                                                capped(CAFrameRateRangeMake(fps, fps, fps)));
-        } else {
-            ((void (*)(id, SEL, NSInteger))origSetFPS)(me, @selector(setPreferredFramesPerSecond:), fps);
-        }
-        applying = was;
+    if (!hooked) return;
+    SEL rate = @selector(setPreferredFramesPerSecond:);
+    BTTHook(link, rate, ^id(IMP original) {
+        return ^(CADisplayLink *me, NSInteger fps) {
+            BOOL was = applying;
+            if (!was) remember(me, CAFrameRateRangeMake(fps, fps, fps));
+            applying = YES; // the system's setter may go through the range setter
+            if (!was && atomic_load(&limit) > 0) {
+                ((void (*)(id, SEL, CAFrameRateRange))origSetRange)(me, range, capped(CAFrameRateRangeMake(fps, fps, fps)));
+            } else {
+                ((void (*)(id, SEL, NSInteger))original)(me, rate, fps);
+            }
+            applying = was;
+        };
     });
 
     SEL factory = @selector(displayLinkWithTarget:selector:);
-    __block IMP origLink = NULL, origScreenLink = NULL;
-    origLink = BTTReplace(object_getClass(link), factory, ^CADisplayLink *(id me, id target, SEL action) {
-        CADisplayLink *made = ((id (*)(id, SEL, id, SEL))origLink)(me, factory, target, action);
-        track(made);
-        return made;
-    });
-    origScreenLink = BTTReplace(UIScreen.class, factory, ^CADisplayLink *(id me, id target, SEL action) {
-        CADisplayLink *made = ((id (*)(id, SEL, id, SEL))origScreenLink)(me, factory, target, action);
-        track(made);
-        return made;
-    });
+    id (^made)(IMP) = ^id(IMP original) {
+        return ^CADisplayLink *(id me, id target, SEL action) {
+            CADisplayLink *each = ((id (*)(id, SEL, id, SEL))original)(me, factory, target, action);
+            track(each);
+            return each;
+        };
+    };
+    BTTHook(object_getClass(link), factory, made);
+    BTTHook(objc_getClass("UIScreen"), factory, made);
 
     SEL next = @selector(nextDrawable);
-    __block IMP origNext = NULL;
-    origNext = BTTReplace(CAMetalLayer.class, next, ^id(id layer) {
-        pace((__bridge const void *)layer);
-        return ((id (*)(id, SEL))origNext)(layer, next);
+    BTTHook(objc_getClass("CAMetalLayer"), next, ^id(IMP original) {
+        return ^id(id layer) {
+            pace((__bridge const void *)layer);
+            return ((id (*)(id, SEL))original)(layer, next);
+        };
     });
 }
 
@@ -264,19 +272,28 @@ void BTTInstallBatterySaver(NSString *defaultMode) {
     lastInput = CACurrentMediaTime();
     BTTInstallRenderScale(BTTInteger(@"batterySaverScale", 100));
     hookLinks();
+    installed = YES;
+    BTTLog(@"Battery saver: on (%@, idle after %g s)", mode, idleSeconds);
+}
+
+/// Input, app state, heat and Low Power Mode: everything that needs the app to have launched.
+void BTTStartBatterySaver(void) {
+    if (!installed) return;
+    screenMaximum = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
 
     SEL send = @selector(sendEvent:);
-    __block IMP original = NULL;
-    original = BTTReplace(UIApplication.class, send, ^(UIApplication *app, UIEvent *event) {
-        if (event.type == UIEventTypeTouches) {
-            BOOL down = NO;
-            for (UITouch *touch in event.allTouches) {
-                if (touch.phase != UITouchPhaseEnded && touch.phase != UITouchPhaseCancelled) down = YES;
+    BTTHook(UIApplication.class, send, ^id(IMP original) {
+        return ^(UIApplication *app, UIEvent *event) {
+            if (event.type == UIEventTypeTouches) {
+                BOOL down = NO;
+                for (UITouch *touch in event.allTouches) {
+                    if (touch.phase != UITouchPhaseEnded && touch.phase != UITouchPhaseCancelled) down = YES;
+                }
+                touchesDown = down;
             }
-            touchesDown = down;
-        }
-        if (event.type != UIEventTypeMotion && event.type != UIEventTypeRemoteControl) input();
-        ((void (*)(id, SEL, id))original)(app, send, event);
+            if (event.type != UIEventTypeMotion && event.type != UIEventTypeRemoteControl) input();
+            ((void (*)(id, SEL, id))original)(app, send, event);
+        };
     });
     // the on-screen keyboard's touches never reach this app: its text does
     observe(UITextFieldTextDidChangeNotification, ^{ input(); });
@@ -311,5 +328,4 @@ void BTTInstallBatterySaver(NSString *defaultMode) {
     observe(NSProcessInfoThermalStateDidChangeNotification, ^{ refresh(); });
     observe(NSProcessInfoPowerStateDidChangeNotification, ^{ refresh(); });
     refresh(); // also reads thermalState once, which starts its notifications
-    BTTLog(@"Battery saver: on (%@, idle after %g s)", mode, idleSeconds);
 }

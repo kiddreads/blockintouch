@@ -21,8 +21,7 @@ void BTTSetSetting(NSString *key, id value);
 NSInteger BTTInteger(NSString *key, NSInteger fallback);
 NSString *BTTString(NSString *key, NSString *fallback);
 
-/// NSLog, plus Documents/BedrockTweaks.log (started fresh every launch).
-void BTTStartLog(void);
+/// NSLog, plus Documents/BedrockTweaks.log (started fresh every launch, synchronous so it survives a crash).
 void BTTLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 
 /// True the first time per process: keeps Essentials and a single tweak from both hooking.
@@ -32,9 +31,18 @@ BOOL BTTClaim(const char *feature);
 void BTTWant(const char *feature);
 BOOL BTTWanted(const char *feature);
 
-/// Replaces (or adds, when inherited) `sel` on `cls` with `block`; returns the previous implementation,
-/// or NULL when the class has no such method.
-IMP BTTReplace(Class cls, SEL sel, id block);
+/// Replaces (or adds, when inherited) `sel` on `cls` with the block that `make` returns. `make` gets
+/// the previous implementation *before* the swap, so a call on another thread can't find it missing.
+/// Returns NO, and doesn't call `make`, when the class has no such method.
+BOOL BTTHook(Class cls, SEL sel, id (^make)(IMP original));
+
+/// The launch guard: the first dylib starts the log and, if the last launch died within 15 seconds,
+/// sets BTTWanted("safe") so that nothing is installed, and says so once.
+void BTTGuardBegin(void);
+/// Runs `block` once on the main thread, when the app has finished launching.
+void BTTAtLaunch(dispatch_block_t block);
+/// Logs one install step around `block`, and keeps an Objective-C exception in it from ending the game.
+void BTTStep(NSString *name, dispatch_block_t block);
 
 /// Runs `block` on the main thread now if the app is active, and each time it becomes active.
 void BTTWhenActive(void (^block)(void));
@@ -60,7 +68,9 @@ void BTTInstallThermal(void);
 void BTTInstallPerformance(NSInteger defaultScale);
 /// Holds the game's Metal views to `percent` of native resolution (the lowest asked for wins).
 void BTTInstallRenderScale(NSInteger percent);
+/// Frame pacing and render scale swaps, early; BTTStartBatterySaver does the rest once the app has launched.
 void BTTInstallBatterySaver(NSString *defaultMode);
+void BTTStartBatterySaver(void);
 void BTTInstallShareWorlds(void);
 void BTTInstallHUD(BOOL onByDefault);
 void BTTInstallPvP(BOOL onByDefault);

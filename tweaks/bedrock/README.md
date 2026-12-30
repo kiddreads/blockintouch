@@ -33,6 +33,17 @@ Essentials does no harm: it just switches that feature on.
 
 Downloads: the `bedrock-tweaks-N` releases of this repository (highest N).
 
+## If Minecraft crashes
+
+1. **Delete the dylibs from earlier releases** before adding new ones. `bedrock-tweaks-1`'s `Audio.dylib`
+   and `MinecraftEssentials.dylib` crash at launch, and old copies skip safe mode. Keep one copy of each:
+   not both in `global` and in Minecraft's own folder.
+2. **Safe mode** (release 4 on): if Minecraft closed within 15 seconds of starting, the next launch
+   installs nothing and says so. The launch after that tries the tweaks again.
+3. Send the logs from Minecraft's `Documents` folder: `BedrockTweaks.crash.log` (the launch that died,
+   written by the safe-mode launch) and `BedrockTweaks.log`. Each line is written as it happens, so the
+   last `installing` without a `step finished`, or the last `applying`, points at the culprit.
+
 ## Install in LiveContainer
 
 1. **Tweaks** tab → **+** → *New folder* (say `Minecraft`) → open it → **+** → *Import Tweak* and pick the
@@ -91,7 +102,7 @@ is allowed.
 
 ## Settings
 
-Read once at launch from `Documents/BedrockTweaks.plist` in Minecraft's data container
+Read at launch from `Documents/BedrockTweaks.plist` in Minecraft's data container
 ([example](BedrockTweaks.plist)), then from `NSUserDefaults` keys `BTTweaks.<key>`, then the default.
 
 - LiveContainer: the container is under *Files → LiveContainer → Data → Application*.
@@ -99,7 +110,8 @@ Read once at launch from `Documents/BedrockTweaks.plist` in Minecraft's data con
   settings screen can write the same plist to `<container>/Documents/BedrockTweaks.plist`.
 
 Button layouts and presets are in `Documents/BedrockControls.plist`; the log of the last launch is
-`Documents/BedrockTweaks.log`.
+`Documents/BedrockTweaks.log`, and of the last one that crashed early `BedrockTweaks.crash.log`.
+(`BedrockTweaks.launching` is the marker safe mode goes by.)
 
 "Default" is for Essentials. A feature's own dylib turns that feature on by default.
 
@@ -141,6 +153,7 @@ Button layouts and presets are in `Documents/BedrockControls.plist`; the log of 
 | `showTouches` | false | |
 | `hud` | false (`HUD` true) | |
 | `log` | true | |
+| `safeMode` | true | false = never skip the tweaks after an early crash |
 
 ## Limits, and what was left out
 

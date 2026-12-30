@@ -145,6 +145,7 @@ void BTTInstallShareWorlds(void) {
         static const void *added = &added;
         if (objc_getAssociatedObject(window, added)) return;
         objc_setAssociatedObject(window, added, @YES, OBJC_ASSOCIATION_RETAIN);
+        BTTLog(@"Share worlds: adding the gesture to %@", NSStringFromClass(window.class));
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:target action:@selector(tapped:)];
         tap.numberOfTouchesRequired = 3;
         tap.numberOfTapsRequired = 2;

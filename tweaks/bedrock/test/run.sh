@@ -30,6 +30,10 @@ run() {
 </dict></plist>
 PLIST
     echo "== $1"
+    if [ "$1" = "safe mode" ]; then
+        : > "$home/Documents/BedrockTweaks.launching"
+        echo "from the launch that died" > "$home/Documents/BedrockTweaks.log"
+    fi
     shift
     HOME="$home" CFFIXED_USER_HOME="$home" TMPDIR="$work/tmp" "$work/minecraftpe" "$@" 2>"$work/stderr" || {
         status=1
@@ -38,9 +42,14 @@ PLIST
 }
 b="$root/build/catalyst"
 run "Minecraft Essentials" "$b/MinecraftEssentials.dylib"
-run "single tweaks together" "$b/Hz120.dylib" "$b/NoDim.dylib" "$b/FullScreen.dylib" "$b/Input.dylib" "$b/Audio.dylib" \
-    "$b/Thermal.dylib" "$b/ShareWorlds.dylib" "$b/Performance.dylib" "$b/HUD.dylib" "$b/PvP.dylib" \
-    "$b/TouchPlus.dylib" "$b/AutoTap.dylib" "$b/BatterySaver.dylib"
+singles=""
+for name in Hz120 NoDim FullScreen Input Audio Thermal ShareWorlds Performance HUD PvP TouchPlus AutoTap BatterySaver; do
+    singles="$singles $b/$name.dylib"
+done
+# the build folder's path has no spaces to split on
+run "single tweaks together" $singles
+run "Essentials and every single tweak" "$b/MinecraftEssentials.dylib" $singles
+run "safe mode" --safe "$b/MinecraftEssentials.dylib" $singles
 
 cat > "$work/saver.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

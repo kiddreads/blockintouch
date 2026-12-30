@@ -69,9 +69,30 @@ static UIView *viewOfClass(UIView *root, NSString *prefix) {
     return nil;
 }
 
-static void post(NSNotificationName name) {
-    [NSNotificationCenter.defaultCenter postNotificationName:name object:nil];
+static NSString *documents(NSString *name) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:[@"Documents/" stringByAppendingString:name]];
+}
+
+static NSString *contents(NSString *name) {
+    return [NSString stringWithContentsOfFile:documents(name) encoding:NSUTF8StringEncoding error:nil] ?: @"";
+}
+
+static IMP rootSetter(void) {
+    return class_getMethodImplementation(UIWindow.class, @selector(setRootViewController:));
+}
+
+static void post(NSNotificationName name, id object) {
+    [NSNotificationCenter.defaultCenter postNotificationName:name object:object];
     spin(0.1);
+}
+
+static CADisplayLink *newLink(void) {
+    return [CADisplayLink displayLinkWithTarget:[Link new] selector:@selector(tick:)];
+}
+
+static int finish(void) {
+    printf(failures ? "%d FAILED\n" : "all passed\n", failures);
+    return failures ? 1 : 0;
 }
 
 /// Seconds a render thread takes to ask for `count` drawables.
@@ -92,56 +113,82 @@ static double drawables(int count) {
 }
 
 /// The battery saver beside Hz120, with a 2 s idle time.
-static void batterySaver(void) {
-    Link *target = [Link new];
-    post(UIApplicationDidBecomeActiveNotification);
-    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:target selector:@selector(tick:)];
-    CHECK(link.preferredFrameRateRange.preferred == 60, @"a new link is held to 60 (%g)", link.preferredFrameRateRange.preferred);
+static int batterySaver(void) {
+    CADisplayLink *link = newLink(); // made while the app is still launching, like the game's
+    post(UIApplicationDidFinishLaunchingNotification, nil);
+    post(UIApplicationDidBecomeActiveNotification, nil);
+    CHECK(link.preferredFrameRateRange.preferred == 60, @"a link made during launch is held to 60 (%g)",
+          link.preferredFrameRateRange.preferred);
     link.preferredFramesPerSecond = 120;
     CHECK(link.preferredFrameRateRange.preferred == 60, @"the game can't raise it past Hz120 or itself (%g)",
           link.preferredFrameRateRange.preferred);
     spin(3.5);
     CHECK(link.preferredFrameRateRange.preferred == 30, @"30 after 2 s without input (%g)", link.preferredFrameRateRange.preferred);
-    post(UITextFieldTextDidChangeNotification);
+    post(UITextFieldTextDidChangeNotification, nil);
     CHECK(link.preferredFrameRateRange.preferred == 60, @"input restores 60 at once (%g)", link.preferredFrameRateRange.preferred);
-    post(UIApplicationWillResignActiveNotification);
+    post(UIApplicationWillResignActiveNotification, nil);
     CHECK(link.preferredFrameRateRange.preferred == 30, @"30 when not in front (%g)", link.preferredFrameRateRange.preferred);
     double slow = drawables(16);
     CHECK(slow > 0.4, @"a render thread is paced to 30 (15 frames in %.2f s)", slow);
-    post(UIApplicationDidEnterBackgroundNotification);
+    post(UIApplicationDidEnterBackgroundNotification, nil);
     CHECK(link.preferredFrameRateRange.preferred == 10, @"10 in the background (%g)", link.preferredFrameRateRange.preferred);
-    post(UIApplicationWillEnterForegroundNotification);
-    post(UIApplicationDidBecomeActiveNotification);
+    post(UIApplicationWillEnterForegroundNotification, nil);
+    post(UIApplicationDidBecomeActiveNotification, nil);
     CHECK(link.preferredFrameRateRange.preferred == 60, @"and 60 again in front (%g)", link.preferredFrameRateRange.preferred);
     [link invalidate];
+    return finish();
+}
+
+/// The last launch "died": nothing may be installed, and its log must be kept.
+static int safeModeRun(IMP setterBefore) {
+    CHECK([contents(@"BedrockTweaks.log") containsString:@"Safe mode"], @"log says safe mode");
+    CHECK([contents(@"BedrockTweaks.crash.log") containsString:@"from the launch that died"], @"the dead launch's log is kept");
+    post(UIApplicationDidFinishLaunchingNotification, nil);
+    CHECK(rootSetter() == setterBefore, @"no window hook");
+    CADisplayLink *link = newLink();
+    CHECK(link.preferredFrameRateRange.preferred != 30, @"no frame pacing");
+    CHECK(![contents(@"BedrockTweaks.log") containsString:@": installing"], @"no install step ran");
+    CHECK([NSFileManager.defaultManager fileExistsAtPath:documents(@"BedrockTweaks.launching")], @"marker stays at first");
+    spin(16);
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:documents(@"BedrockTweaks.launching")],
+          @"marker goes after 15 s, so the next launch tries again");
+    return finish();
 }
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     catchCrashes();
     @autoreleasepool {
-        BOOL saverOnly = getenv("BT_SMOKE_SAVER") != NULL;
-        for (int i = 1; i < argc; i++) {
+        BOOL safe = argc > 1 && !strcmp(argv[1], "--safe");
+        IMP setterBefore = rootSetter();
+        for (int i = safe ? 2 : 1; i < argc; i++) {
             void *handle = dlopen(argv[i], RTLD_NOW | RTLD_GLOBAL);
             CHECK(handle != NULL, @"loads %s %s", strrchr(argv[i], '/') + 1, handle ? "" : dlerror());
         }
-        if (saverOnly) {
-            batterySaver();
-            printf(failures ? "%d FAILED\n" : "all passed\n", failures);
-            return failures ? 1 : 0;
-        }
-        NSString *log = [NSString stringWithContentsOfFile:
-            [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/BedrockTweaks.log"]
-                                                  encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        if (safe) return safeModeRun(setterBefore);
+        if (getenv("BT_SMOKE_SAVER")) return batterySaver();
+
+        // before the app has launched: only the hooks the game needs early
+        CHECK([NSFileManager.defaultManager fileExistsAtPath:documents(@"BedrockTweaks.launching")], @"launch marker written");
+        CHECK(rootSetter() == setterBefore, @"no UIKit hook before launch");
+        CHECK(![contents(@"BedrockTweaks.log") containsString:@"Full screen: installing"], @"UIKit features wait for launch");
+        CADisplayLink *early = newLink();
+        CHECK(early.preferredFrameRateRange.preferred == 30, @"a link made during launch is already paced");
+        [early invalidate];
+        post(UIApplicationDidFinishLaunchingNotification, nil);
+        post(UIApplicationDidBecomeActiveNotification, nil); // a second signal must not install twice
+        CHECK(rootSetter() != setterBefore, @"the window hook is in after launch");
+
+        NSString *log = contents(@"BedrockTweaks.log");
+        CHECK([log containsString:@"Full screen: step finished"] && ![log containsString:@"FAILED"], @"every step finished");
         for (NSString *expected in @[@"120 Hz: on", @"No dimming: on", @"Full screen: on", @"Input: on",
                                      @"Audio: on", @"Thermal: on", @"Share worlds: on", @"Performance: render scale 75%",
-                                     @"Controls: on", @"HUD: on", @"PvP widgets: on", @"Touch: low latency on",
-                                     @"Battery saver: on"]) {
+                                     @"Controls: on", @"HUD: on", @"Battery saver: on", @"PvP widgets: on", @"Touch: low latency on"]) {
             CHECK([log containsString:expected], @"log says \"%@\"", expected);
         }
 
         // frame pacing (the plist asks for stable30, below any screen)
-        CADisplayLink *link = [CADisplayLink displayLinkWithTarget:[Link new] selector:@selector(tick:)];
+        CADisplayLink *link = newLink();
         CAFrameRateRange range = link.preferredFrameRateRange;
         CHECK(range.preferred == 30 && range.minimum == 30, @"new display link is locked at 30 (%g..%g, %g)",
               range.minimum, range.maximum, range.preferred);
@@ -212,6 +259,15 @@ int main(int argc, char **argv) {
               (unsigned long)game.began.count, (unsigned long)game.ended.count);
         CHECK(fabs(game.lastPoint.x - 528) < 1 && fabs(game.lastPoint.y - 564) < 1, @"at the target (%g, %g)",
               game.lastPoint.x, game.lastPoint.y);
+        // the game may handle touches above the view that was hit: UIKit's own forwarding has to work
+        UIView *child = [[UIView alloc] initWithFrame:CGRectMake(428, 464, 200, 136)];
+        [game addSubview:child];
+        [overlay performSelector:@selector(press:) withObject:buttons[@"Inv"]];
+        spin(0.2);
+        CHECK(game.began.count == 2 && game.ended.count == 2, @"a touch on a child view reaches its parent");
+        [child removeFromSuperview];
+        [game.began removeLastObject];
+        [game.ended removeLastObject];
         // a toggle: down on the first press, up on the second
         [overlay performSelector:@selector(press:) withObject:buttons[@"Sneak"]];
         spin(0.2);
@@ -240,8 +296,9 @@ int main(int argc, char **argv) {
         CHECK(game.ended.count == game.began.count, @"every touch was released (%lu of %lu)",
               (unsigned long)game.ended.count, (unsigned long)game.began.count);
 #pragma clang diagnostic pop
-
-        printf(failures ? "%d FAILED\n" : "all passed\n", failures);
-        return failures ? 1 : 0;
+        post(UIApplicationDidEnterBackgroundNotification, nil);
+        CHECK(![NSFileManager.defaultManager fileExistsAtPath:documents(@"BedrockTweaks.launching")],
+              @"leaving the game removes the launch marker");
+        return finish();
     }
 }

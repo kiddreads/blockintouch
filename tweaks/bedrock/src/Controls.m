@@ -259,7 +259,12 @@ static NSMutableArray<NSMutableDictionary *> *buttonsFrom(id value) {
     for (id item in value) {
         if ([item isKindOfClass:NSDictionary.class] && [item[@"kind"] isKindOfClass:NSString.class]
             && [item[@"title"] isKindOfClass:NSString.class]) {
-            [out addObject:[item mutableCopy]];
+            // a hand-edited number that isn't one would crash on -doubleValue
+            NSMutableDictionary *copy = [item mutableCopy];
+            for (NSString *key in @[@"x", @"y", @"tx", @"ty", @"ux", @"uy", @"size", @"alpha"]) {
+                if (copy[key] && ![copy[key] respondsToSelector:@selector(doubleValue)]) [copy removeObjectForKey:key];
+            }
+            [out addObject:copy];
         }
     }
     return out;
@@ -752,6 +757,7 @@ static void markAutoButtons(void) {
 static void attach(UIWindow *window) {
     if (!window.rootViewController) return;
     if (!overlay) {
+        BTTLog(@"Controls: making the overlay");
         overlay = [[Overlay alloc] initWithFrame:window.bounds];
         id saved = savedLayouts()[@"buttons"];
         overlay->buttons = saved ? buttonsFrom(saved) : [defaultButtons() mutableCopy];

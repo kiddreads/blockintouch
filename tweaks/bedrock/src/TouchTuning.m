@@ -63,26 +63,27 @@ static void update(UITouch *touch) {
     state->last = now;
 }
 
-static IMP hookLocation(SEL sel, BOOL previous) {
-    __block IMP original = NULL;
-    original = BTTReplace(UITouch.class, sel, ^CGPoint(UITouch *touch, UIView *view) {
-        TouchState *state = stateOf(touch);
-        if (!state) return ((CGPoint (*)(id, SEL, id))original)(touch, sel, view);
-        CGPoint point = previous ? state->previous : state->shown;
-        return view ? [view convertPoint:point fromView:nil] : point;
+static void hookLocation(SEL sel, BOOL previous) {
+    BTTHook(UITouch.class, sel, ^id(IMP original) {
+        return ^CGPoint(UITouch *touch, UIView *view) {
+            TouchState *state = stateOf(touch);
+            if (!state) return ((CGPoint (*)(id, SEL, id))original)(touch, sel, view);
+            CGPoint point = previous ? state->previous : state->shown;
+            return view ? [view convertPoint:point fromView:nil] : point;
+        };
     });
-    return original;
 }
 
 static void installCurve(void) {
     rawLocation = class_getMethodImplementation(UITouch.class, @selector(locationInView:));
     SEL send = @selector(sendEvent:);
-    __block IMP original = NULL;
-    original = BTTReplace(UIApplication.class, send, ^(UIApplication *app, UIEvent *event) {
-        if (event.type == UIEventTypeTouches) {
-            for (UITouch *touch in event.allTouches) update(touch);
-        }
-        ((void (*)(id, SEL, id))original)(app, send, event);
+    BTTHook(UIApplication.class, send, ^id(IMP original) {
+        return ^(UIApplication *app, UIEvent *event) {
+            if (event.type == UIEventTypeTouches) {
+                for (UITouch *touch in event.allTouches) update(touch);
+            }
+            ((void (*)(id, SEL, id))original)(app, send, event);
+        };
     });
     hookLocation(@selector(locationInView:), NO);
     hookLocation(@selector(preciseLocationInView:), NO);
@@ -90,19 +91,17 @@ static void installCurve(void) {
     hookLocation(@selector(precisePreviousLocationInView:), YES);
     // coalesced samples are separate objects that would bypass the curve
     SEL coalesced = @selector(coalescedTouchesForTouch:);
-    __block IMP originalCoalesced = NULL;
-    originalCoalesced = BTTReplace(UIEvent.class, coalesced, ^NSArray *(UIEvent *event, UITouch *touch) {
-        if (stateOf(touch)) return @[touch];
-        return ((id (*)(id, SEL, id))originalCoalesced)(event, coalesced, touch);
-    });
-    Class touches = NSClassFromString(@"UITouchesEvent"); // overrides the method itself
-    if (touches && class_getMethodImplementation(touches, coalesced) != class_getMethodImplementation(UIEvent.class, coalesced)) {
-        __block IMP originalTouches = NULL;
-        originalTouches = BTTReplace(touches, coalesced, ^NSArray *(UIEvent *event, UITouch *touch) {
+    id (^single)(IMP) = ^id(IMP original) {
+        return ^NSArray *(UIEvent *event, UITouch *touch) {
             if (stateOf(touch)) return @[touch];
-            return ((id (*)(id, SEL, id))originalTouches)(event, coalesced, touch);
-        });
-    }
+            return ((id (*)(id, SEL, id))original)(event, coalesced, touch);
+        };
+    };
+    Class touches = NSClassFromString(@"UITouchesEvent"); // overrides the method itself
+    BOOL overrides = touches && class_getMethodImplementation(touches, coalesced)
+        != class_getMethodImplementation(UIEvent.class, coalesced);
+    BTTHook(UIEvent.class, coalesced, single);
+    if (overrides) BTTHook(touches, coalesced, single);
 }
 
 static void lowerLatency(UIWindow *window) {
@@ -116,8 +115,13 @@ static void lowerLatency(UIWindow *window) {
     Class cls = [root class];
     if (!objc_getAssociatedObject(cls, done)) {
         objc_setAssociatedObject(cls, done, @YES, OBJC_ASSOCIATION_RETAIN);
-        BTTReplace(cls, @selector(preferredScreenEdgesDeferringSystemGestures), ^UIRectEdge(id me) { return UIRectEdgeAll; });
-        BTTReplace(cls, @selector(childViewControllerForScreenEdgesDeferringSystemGestures), ^UIViewController *(id me) { return nil; });
+        BTTLog(@"Touch: applying edge deferral to %@", NSStringFromClass(cls));
+        BTTHook(cls, @selector(preferredScreenEdgesDeferringSystemGestures), ^id(IMP original) {
+            return ^UIRectEdge(id me) { return UIRectEdgeAll; };
+        });
+        BTTHook(cls, @selector(childViewControllerForScreenEdgesDeferringSystemGestures), ^id(IMP original) {
+            return ^UIViewController *(id me) { return nil; };
+        });
         [root setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
     }
 }

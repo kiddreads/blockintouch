@@ -451,7 +451,7 @@ static BOOL isNamed(NSDictionary *item, NSString *title) {
 }
 
 static BOOL sneakHolds(void) {
-    return [BTTString(@"sneakMode", @"toggle") isEqualToString:@"hold"];
+    return ![BTTString(@"sneakMode", @"hold") isEqualToString:@"toggle"];
 }
 
 @implementation Overlay {

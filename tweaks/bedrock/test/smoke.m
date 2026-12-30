@@ -158,11 +158,11 @@ int main(int argc, char **argv) {
               (unsigned long)game.began.count, (unsigned long)game.ended.count);
         CHECK(fabs(game.lastPoint.x - 528) < 1 && fabs(game.lastPoint.y - 564) < 1, @"at the target (%g, %g)",
               game.lastPoint.x, game.lastPoint.y);
-        // a toggle: down on the first press, up on the second
-        [overlay performSelector:@selector(press:) withObject:buttons[@"Sneak"]];
+        // a toggle (Sprint, locked by default): down on the first press, up on the second
+        [overlay performSelector:@selector(press:) withObject:buttons[@"Sprint"]];
         spin(0.2);
         CHECK(game.began.count == 2 && game.ended.count == 1, @"toggle holds");
-        [overlay performSelector:@selector(press:) withObject:buttons[@"Sneak"]];
+        [overlay performSelector:@selector(press:) withObject:buttons[@"Sprint"]];
         CHECK(game.ended.count == 2, @"and lets go on the second press");
 
         // the More tray: closed until asked for, closed again once a button in it has been used

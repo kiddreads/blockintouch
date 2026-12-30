@@ -63,9 +63,9 @@ the version's Minecraft settings; **Play without tweaks** is the way out if some
   one of them has been used. Drop is Bedrock's own way of dropping, holding a hotbar slot: put its **⌖**
   on a slot and hold the button. View only works if your version of the game shows a perspective button
   to aim it at. In edit mode, **To More** / **Out of More** moves the selected button.
-- **Sneak:** by default one tap holds it and the next lets go. In hold mode it is held while you press,
-  and a double tap latches it on or off. Select Sneak in edit mode and tap **Sneak: toggle** / **Sneak:
-  hold** to change it (at once).
+- **Sneak:** by default it is held while you press, and a double tap latches it on or off. In toggle
+  mode one tap holds it and the next lets go. Select Sneak in edit mode and tap **Sneak: toggle** /
+  **Sneak: hold** to change it (at once).
 - **Sprint:** moving stays with Minecraft's own joystick or d-pad, which the tweak can't see, so Sprint
   is a button with a lock: tap to hold the game's sprint, tap again to let go. **Lock: off** (select
   Sprint in edit mode) holds it only while pressed.
@@ -116,7 +116,7 @@ Button layouts and presets are in `Documents/BedrockControls.plist`; the log of 
 | `touchDeadZone` | 0 | 0–40 points |
 | `touchCurveArea` | `right` | `right`, `left`, `all` |
 | `touchControls` | false (`TouchPlus` true) | |
-| `sneakMode` | `toggle` | `toggle` (tap on, tap off), `hold` (held while pressed, double tap latches) |
+| `sneakMode` | `hold` | `hold` (held while pressed, double tap latches), `toggle` (tap on, tap off) |
 | `sprintLock` | true | true: tap toggles sprint; false: held while pressed |
 | `haptics` | true | iPhone only (iPads have no Taptic Engine) |
 | `autoTap` | false (`AutoTap` true) | |

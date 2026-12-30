@@ -84,7 +84,8 @@ final class AmethystEngine: GameEngine {
         }
         progress(TaskProgress(title: "Starting Minecraft \(profile.version)", detail: "Java takes over the screen"))
         Log.notice(.engines, "Classic Java: launching \(versionID) (\(EmbeddedJava.runtimes.map(String.init).joined(separator: ", ")))")
-        ClassicSession.begin(profile: profile, version: versionID)
+        JITService.shared.prepareJavaLaunch()
+        ClassicSession.begin(profile: profile, version: versionID, jit: JITService.shared.state)
         do {
             try EmbeddedJava.launch()
         } catch {

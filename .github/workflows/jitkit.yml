@@ -1,0 +1,49 @@
+name: JITKit check
+
+# Compile check for the built-in JIT enabler on any branch that changes it. The IPA build
+# (build.yml) builds and embeds the same dylib.
+on:
+  push:
+    paths: ['JITKit/**', '.github/workflows/jitkit.yml']
+
+concurrency:
+  group: jitkit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  jit:
+    name: JITKit (aarch64-apple-ios)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            JITKit/target
+          key: cargo-jit-${{ hashFiles('JITKit/Cargo.toml', 'JITKit/Cargo.lock') }}
+          restore-keys: cargo-jit-
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios
+          rustup default stable
+          cd JITKit
+          if [ -f Cargo.lock ]; then LOCKED=--locked; else LOCKED=; fi
+          cargo build $LOCKED --release --target aarch64-apple-ios 2>&1 | tee ../jit-build.log
+          nm -gU target/aarch64-apple-ios/release/libblockintouch_jit.dylib | grep -q _bit_jit_run
+      - name: Keep the lockfile and log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: jitkit-cargo-lock
+          path: |
+            JITKit/Cargo.lock
+            jit-build.log
+          retention-days: 3
+          if-no-files-found: ignore

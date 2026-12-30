@@ -208,6 +208,18 @@ static id btAuthInit(id self, SEL _cmd, NSURL *url, NSString *scheme, void (^com
     return origAuthInit(self, _cmd, url, scheme, wrapped);
 }
 
+// iOS 17.4's form, with an ASWebAuthenticationSessionCallback instead of a scheme
+static id (*origAuthInitCallback)(id, SEL, NSURL *, id, id);
+static id btAuthInitCallback(id self, SEL _cmd, NSURL *url, id callback, void (^completion)(NSURL *, NSError *)) {
+    BTSignInLog(@"web sign-in: starts at %@ (callback %@)", describeURL(url), callback ? NSStringFromClass([callback class]) : @"-");
+    void (^wrapped)(NSURL *, NSError *) = completion ? ^(NSURL *answer, NSError *error) {
+        if (error) BTSignInLog(@"web sign-in: ended with error %@ %ld", error.domain, (long)error.code);
+        else BTSignInLog(@"web sign-in: answered %@", describeURL(answer));
+        completion(answer, error);
+    } : nil;
+    return origAuthInitCallback(self, _cmd, url, callback, wrapped);
+}
+
 static BOOL (*origAuthStart)(id, SEL);
 static BOOL btAuthStart(id self, SEL _cmd) {
     BOOL started = origAuthStart(self, _cmd);
@@ -238,6 +250,8 @@ void BTSignInLogInit(void) {
 
     replace(NSClassFromString(@"ASWebAuthenticationSession"), @selector(initWithURL:callbackURLScheme:completionHandler:),
             (IMP)btAuthInit, (IMP *)&origAuthInit);
+    replace(NSClassFromString(@"ASWebAuthenticationSession"), NSSelectorFromString(@"initWithURL:callback:completionHandler:"),
+            (IMP)btAuthInitCallback, (IMP *)&origAuthInitCallback);
     replace(NSClassFromString(@"ASWebAuthenticationSession"), @selector(start), (IMP)btAuthStart, (IMP *)&origAuthStart);
     replace(UIApplication.class, @selector(openURL:options:completionHandler:), (IMP)btOpenURL, (IMP *)&origOpenURL);
 }

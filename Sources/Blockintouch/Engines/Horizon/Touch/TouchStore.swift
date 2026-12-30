@@ -17,14 +17,20 @@ final class TouchStore: ObservableObject {
     var layouts: [TouchLayout] { TouchLayout.presets + settings.layouts }
 
     func layout(_ id: String) -> TouchLayout {
-        layouts.first { $0.id == id } ?? TouchLayout.presets[0]
+        let id = TouchLayout.resolve(id)
+        return layouts.first { $0.id == id } ?? TouchLayout.presets[0]
     }
 
-    /// This profile's choice, else the profile's own `touchLayout` option, else the default.
+    /// This profile's own choice (the Web engine's settings set one), else the Touch panel's.
     func layoutID(for profile: GameProfile?) -> String {
-        let choice = profile.flatMap { settings.profileLayouts[$0.id.uuidString] ?? $0.options["touchLayout"] }
+        let choice = profile.flatMap { settings.profileLayouts[$0.id.uuidString] }.map(TouchLayout.resolve)
         if let choice, layouts.contains(where: { $0.id == choice }) { return choice }
         return layout(settings.defaultLayout).id
+    }
+
+    /// The Touch panel's pick: Horizon plays it from the next Play on (HorizonTouchFile.write).
+    func choose(_ id: String) {
+        settings.defaultLayout = TouchLayout.resolve(id)
     }
 
     /// Saves an edited layout. A preset stays as it is: the edit becomes a copy, whose id returns.
@@ -71,9 +77,13 @@ final class TouchStore: ObservableObject {
     /// A custom layout goes back to the preset it came from.
     func reset(_ id: String) {
         guard let index = settings.layouts.firstIndex(where: { $0.id == id }),
-              let base = TouchLayout.presets.first(where: { $0.id == settings.layouts[index].base }) else { return }
-        settings.layouts[index].controls = base.controls
-        settings.layouts[index].worldGestures = base.worldGestures
+              let wanted = settings.layouts[index].base.map(TouchLayout.resolve),
+              let base = TouchLayout.presets.first(where: { $0.id == wanted }) else { return }
+        var layout = base
+        layout.id = settings.layouts[index].id
+        layout.name = settings.layouts[index].name
+        layout.base = base.id
+        settings.layouts[index] = layout
     }
 
     func export(_ layout: TouchLayout) throws -> URL {

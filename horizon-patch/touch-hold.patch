@@ -1,0 +1,59 @@
+diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
+index aafce6bd5a..9ee12684aa 100644
+--- a/crates/horizon-client/src/game/interface/touch_input.rs
++++ b/crates/horizon-client/src/game/interface/touch_input.rs
+@@ -30,11 +30,14 @@ use winit::event::{Touch, TouchPhase};
+ /// How far from the edge on the joystick's side a finger may land to start it (fraction of the
+ /// width).
+ const JOYSTICK_AREA: f32 = 0.4;
+-/// A tap on the world: shorter than this, and moving less than [`STILL`].
+-const TAP: Duration = Duration::from_millis(250);
++/// A tap on the world: shorter than this, and moving less than [`STILL`]. Blockintouch: as long as
++/// [`HOLD`], so no touch falls between a tap (use) and a hold (attack) and does nothing.
++const TAP: Duration = HOLD;
+ /// A finger held this long on the world without moving starts attacking.
+ const HOLD: Duration = Duration::from_millis(350);
+-/// How far a finger may drift (fraction of the height) and still count as still.
++/// How far a finger may drift (fraction of the height) and still count as still. Blockintouch: the
++/// farthest it got from where it landed, not the length of its path: a finger resting on a real
++/// screen reports a stream of tiny moves, whose sum went past this before a hold could start.
+ const STILL: f32 = 0.025;
+ 
+ /// Actions the game reads once a tick, not by their presses: a tap shorter than a tick holds
+@@ -54,6 +57,8 @@ enum Role {
+     /// Turning the view; a tap uses, a still hold attacks.
+     Look {
+         start: Instant,
++        /// Where it landed (pixels).
++        origin: [f32; 2],
+         last: [f32; 2],
+         drift: f32,
+         attacking: bool,
+@@ -517,6 +522,7 @@ impl Game<'_> {
+             } else if !roles.iter().any(|r| matches!(r, Role::Look { .. })) {
+                 Role::Look {
+                     start: Instant::now(),
++                    origin: at,
+                     last: at,
+                     drift: 0.0,
+                     attacking: false,
+@@ -577,16 +583,18 @@ impl Game<'_> {
+             }
+             Role::Look {
+                 start,
++                origin,
+                 last,
+                 drift,
+                 attacking,
+             } => {
+                 let delta = [(at[0] - last[0]) / size[0], (at[1] - last[1]) / size[1]];
+-                let drift = drift + (at[0] - last[0]).hypot(at[1] - last[1]) / size[1];
++                let drift = drift.max((at[0] - origin[0]).hypot(at[1] - origin[1]) / size[1]);
+                 with(|s| {
+                     if let Some(f) = s.fingers.iter_mut().find(|f| f.0 == id) {
+                         f.1 = Role::Look {
+                             start,
++                            origin,
+                             last: at,
+                             drift,
+                             attacking,

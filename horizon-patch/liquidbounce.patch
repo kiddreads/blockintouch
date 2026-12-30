@@ -1,0 +1,403 @@
+diff --git a/extras/mods/liquidbounce/Cargo.toml b/extras/mods/liquidbounce/Cargo.toml
+new file mode 100644
+index 0000000..846a37e
+--- /dev/null
++++ b/extras/mods/liquidbounce/Cargo.toml
+@@ -0,0 +1,16 @@
++[package]
++name = "horizon-liquidbounce"
++version = "0.1.0"
++edition.workspace = true
++# LiquidBounce is GPL-3.0-or-later; this port keeps its licence (see NOTICE).
++license = "GPL-3.0-or-later"
++rust-version.workspace = true
++description = "Blockintouch: LiquidBounce's modules (CCBlueX, GPL-3.0) ported to Horizon on Ultimate Client's module API"
++
++[dependencies]
++mod_api = { package = "horizon-mod-api", path = "../../../crates/horizon-mod-api" }
++ultimate = { package = "horizon-ultimate", path = "../ultimate" }
++ultimate_hooks = { package = "horizon-ultimate-hooks", path = "../../../crates/horizon-ultimate-hooks" }
++
++[lints]
++workspace = true
+diff --git a/extras/mods/liquidbounce/NOTICE b/extras/mods/liquidbounce/NOTICE
+new file mode 100644
+index 0000000..f9b18f3
+--- /dev/null
++++ b/extras/mods/liquidbounce/NOTICE
+@@ -0,0 +1,21 @@
++LiquidBounce for Horizon (Blockintouch)
++
++A port of LiquidBounce's modules into Horizon, on Ultimate Client's module API (the module
++registry, Anarchy gate, packet filters and click GUIs of extras/mods/ultimate).
++
++LiquidBounce
++Copyright (c) 2015 - 2026 CCBlueX
++https://github.com/CCBlueX/LiquidBounce (ported from commit b39ff5c09233ff3dd95dc8330401eba104faa1fe)
++
++LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++GNU General Public License as published by the Free Software Foundation, either version 3 of the
++License, or (at your option) any later version. LiquidBounce is distributed in the hope that it
++will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++
++Every file of this crate is derived from LiquidBounce and carries its notice and an SPDX
++GPL-3.0-or-later line at the top. The Kotlin was rewritten in Rust against Horizon's mod API;
++what could not be ported (the web ClickGUI's server, the script API, Discord RPC, the account and
++proxy managers) is listed in src/lib.rs. Horizon is LGPL-3.0-or-later; combined with GPL-3.0
++code the whole is distributed under the GPL-3.0-or-later (AGPL-3.0 for Blockintouch's
++distribution).
+diff --git a/extras/mods/liquidbounce/src/lib.rs b/extras/mods/liquidbounce/src/lib.rs
+new file mode 100644
+index 0000000..250f2f5
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/lib.rs
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! LiquidBounce in Horizon (Blockintouch): LiquidBounce nextgen's modules, rewritten in Rust on
++//! Ultimate Client's module API (`horizon_ultimate::api`). They join Ultimate's module list at
++//! start ([`register`]) and run from its hooks, so they share its Anarchy gate, live list, packet
++//! filters, pause-menu page and both click GUIs (native, and Blockintouch's LiquidBounce GUI).
++//! Their switches and settings live in `liquidbounce.json` in the game folder.
++//!
++//! Every module that gives an advantage is an Anarchy module (`Def::lb(.., true, ..)`): off by
++//! default, live only with Anarchy mode on, in single player, LAN, or a server the player
++//! confirmed. A module with the same effect as one of Ultimate's gives way to it while that one
++//! runs (`Module::yields_to`).
++//!
++//! Not ported, by design: the web/Ultralight ClickGUI's server and themes (Blockintouch shows its
++//! own LiquidBounce GUI, and the native GUI), the JS script API, Discord RPC, the account manager
++//! and altening, the proxy manager. Module by module, `MODULES.md` lists what is partial and why.
++#![forbid(unsafe_code)]
++
++mod modules;
++mod targets;
++mod util;
++
++use ultimate::api::Module;
++
++/// Adds LiquidBounce's modules to Ultimate Client's list. Call before the game starts, before
++/// `horizon_ultimate::register`.
++pub fn register() {
++    let list: Vec<&'static dyn Module> = modules::all();
++    if !ultimate::api::add_client(&list) {
++        eprintln!("LiquidBounce: registered too late; its modules are left out");
++    }
++}
+diff --git a/extras/mods/liquidbounce/src/modules/combat/mod.rs b/extras/mods/liquidbounce/src/modules/combat/mod.rs
+new file mode 100644
+index 0000000..9bfba68
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/modules/combat/mod.rs
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! LiquidBounce's Combat modules (category [`ultimate::api::Cat::LbCombat`]).
++use ultimate::api::Module;
++
++/// This area's modules, in GUI order.
++pub static LIST: &[&dyn Module] = &[];
+diff --git a/extras/mods/liquidbounce/src/modules/exploit/mod.rs b/extras/mods/liquidbounce/src/modules/exploit/mod.rs
+new file mode 100644
+index 0000000..8070f5d
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/modules/exploit/mod.rs
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! LiquidBounce's Exploit modules (category [`ultimate::api::Cat::LbExploit`]).
++use ultimate::api::Module;
++
++/// This area's modules, in GUI order.
++pub static LIST: &[&dyn Module] = &[];
+diff --git a/extras/mods/liquidbounce/src/modules/fun/mod.rs b/extras/mods/liquidbounce/src/modules/fun/mod.rs
+new file mode 100644
+index 0000000..1574ea5
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/modules/fun/mod.rs
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! LiquidBounce's Fun modules (category [`ultimate::api::Cat::LbFun`]).
++use ultimate::api::Module;
++
++/// This area's modules, in GUI order.
++pub static LIST: &[&dyn Module] = &[];
+diff --git a/extras/mods/liquidbounce/src/modules/misc/mod.rs b/extras/mods/liquidbounce/src/modules/misc/mod.rs
+new file mode 100644
+index 0000000..4e5d0db
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/modules/misc/mod.rs
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! LiquidBounce's Misc modules (category [`ultimate::api::Cat::LbMisc`]).
++use ultimate::api::Module;
++
++/// This area's modules, in GUI order.
++pub static LIST: &[&dyn Module] = &[];
+diff --git a/extras/mods/liquidbounce/src/modules/mod.rs b/extras/mods/liquidbounce/src/modules/mod.rs
+new file mode 100644
+index 0000000..3516e7f
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/modules/mod.rs
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! Every module, by LiquidBounce's categories. Each area's `mod.rs` lists its own (`LIST`).
++use ultimate::api::Module;
++
++pub mod combat;
++pub mod exploit;
++pub mod fun;
++pub mod misc;
++pub mod movement;
++pub mod player;
++pub mod render;
++pub mod world;
++
++/// Every module, in LiquidBounce's category order.
++pub fn all() -> Vec<&'static dyn Module> {
++    let mut v: Vec<&'static dyn Module> = Vec::new();
++    v.extend_from_slice(combat::LIST);
++    v.extend_from_slice(movement::LIST);
++    v.extend_from_slice(player::LIST);
++    v.extend_from_slice(render::LIST);
++    v.extend_from_slice(world::LIST);
++    v.extend_from_slice(misc::LIST);
++    v.extend_from_slice(exploit::LIST);
++    v.extend_from_slice(fun::LIST);
++    v
++}
++
++#[cfg(test)]
++mod tests {
++    use ultimate::api::Kind;
++
++    #[test]
++    fn ids_and_keys_are_unique_and_categories_are_liquidbounce() {
++        let all = super::all();
++        for (i, m) in all.iter().enumerate() {
++            let d = m.def();
++            assert!(!d.id.contains('.') && !d.id.is_empty(), "{}", d.id);
++            assert_eq!(d.client, ultimate::api::Client::LiquidBounce, "{}", d.id);
++            assert!(ultimate::api::Cat::LB.contains(&d.cat), "{}", d.id);
++            for n in all.iter().skip(i + 1) {
++                assert_ne!(d.id, n.def().id);
++            }
++            for (j, s) in d.settings.iter().enumerate() {
++                assert!(!s.key.contains('.'), "{}.{}", d.id, s.key);
++                if let Kind::Num { min, max, .. } = s.kind {
++                    assert!(min <= s.default && s.default <= max, "{}.{}", d.id, s.key);
++                }
++                for t in d.settings.iter().skip(j + 1) {
++                    assert_ne!(s.key, t.key, "{}", d.id);
++                }
++            }
++        }
++    }
++}
+diff --git a/extras/mods/liquidbounce/src/modules/movement/mod.rs b/extras/mods/liquidbounce/src/modules/movement/mod.rs
+new file mode 100644
+index 0000000..dcf6287
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/modules/movement/mod.rs
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! LiquidBounce's Movement modules (category [`ultimate::api::Cat::LbMovement`]).
++use ultimate::api::Module;
++
++/// This area's modules, in GUI order.
++pub static LIST: &[&dyn Module] = &[];
+diff --git a/extras/mods/liquidbounce/src/modules/player/mod.rs b/extras/mods/liquidbounce/src/modules/player/mod.rs
+new file mode 100644
+index 0000000..7d3841e
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/modules/player/mod.rs
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! LiquidBounce's Player modules (category [`ultimate::api::Cat::LbPlayer`]).
++use ultimate::api::Module;
++
++/// This area's modules, in GUI order.
++pub static LIST: &[&dyn Module] = &[];
+diff --git a/extras/mods/liquidbounce/src/modules/render/mod.rs b/extras/mods/liquidbounce/src/modules/render/mod.rs
+new file mode 100644
+index 0000000..3e459a4
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/modules/render/mod.rs
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! LiquidBounce's Render modules (category [`ultimate::api::Cat::LbRender`]).
++use ultimate::api::Module;
++
++/// This area's modules, in GUI order.
++pub static LIST: &[&dyn Module] = &[];
+diff --git a/extras/mods/liquidbounce/src/modules/world/mod.rs b/extras/mods/liquidbounce/src/modules/world/mod.rs
+new file mode 100644
+index 0000000..85bb3fa
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/modules/world/mod.rs
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! LiquidBounce's World modules (category [`ultimate::api::Cat::LbWorld`]).
++use ultimate::api::Module;
++
++/// This area's modules, in GUI order.
++pub static LIST: &[&dyn Module] = &[];
+diff --git a/extras/mods/liquidbounce/src/targets.rs b/extras/mods/liquidbounce/src/targets.rs
+new file mode 100644
+index 0000000..a79953b
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/targets.rs
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! Who counts as a target: LiquidBounce's AntiBot and Teams (category Misc), which KillAura and
++//! the other combat modules ask before they pick an entity.
+diff --git a/extras/mods/liquidbounce/src/util.rs b/extras/mods/liquidbounce/src/util.rs
+new file mode 100644
+index 0000000..b5100e7
+--- /dev/null
++++ b/extras/mods/liquidbounce/src/util.rs
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of LiquidBounce for Horizon (Blockintouch), ported from LiquidBounce
++// (https://github.com/CCBlueX/LiquidBounce). Copyright (c) 2015 - 2026 CCBlueX.
++//
++// LiquidBounce is free software: you can redistribute it and/or modify it under the terms of the
++// GNU General Public License as published by the Free Software Foundation, either version 3 of
++// the License, or (at your option) any later version. It is distributed in the hope that it will
++// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++// FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
++// You should have received a copy of the GNU General Public License along with it. If not, see
++// <https://www.gnu.org/licenses/>.
++
++//! Helpers shared by LiquidBounce's areas (none of Ultimate's: those are in `ultimate::api`).

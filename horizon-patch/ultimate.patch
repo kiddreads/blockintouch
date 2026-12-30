@@ -1,13 +1,15 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 6f617be..b94b60c 100644
+index 6f617be..6645ef8 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -12,6 +12,9 @@ members = [
+@@ -12,6 +12,11 @@ members = [
      "crates/horizon-game",
      "crates/horizon-official",
      "extras/mods/inventory",
 +    # Blockintouch: Ultimate Client, built into the iOS game (horizon-patch/ultimate.patch).
 +    "extras/mods/ultimate",
++    # Blockintouch: LiquidBounce's modules (horizon-patch/liquidbounce.patch).
++    "extras/mods/liquidbounce",
 +    "crates/horizon-ultimate-hooks",
      "crates/horizon-heartbeat",
      "crates/horizon-name-tag",
@@ -396,10 +398,10 @@ index 0000000..f8a5c3c
 +whole is distributed under the GPL-3.0-or-later (AGPL-3.0 for the owner's distribution).
 diff --git a/extras/mods/ultimate/assets/lang/en_us.json b/extras/mods/ultimate/assets/lang/en_us.json
 new file mode 100644
-index 0000000..ace6325
+index 0000000..1983f4c
 --- /dev/null
 +++ b/extras/mods/ultimate/assets/lang/en_us.json
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,85 @@
 +{
 +  "ultimate.title": "Ultimate Client",
 +  "key.ultimate_client.zoom": "Zoom (Ultimate Client)",
@@ -470,6 +472,15 @@ index 0000000..ace6325
 +  "ultimate.open_gui": "Open click GUI (all modules)",
 +  "ultimate.open_gui.tooltip": "Every module by category. Also on Right Shift and the Mods touch button.",
 +  "ultimate.open_editor": "HUD editor",
++  "ultimate.header.clients": "Clients",
++  "ultimate.client.ultimate": "Ultimate Client modules",
++  "ultimate.client.liquidbounce": "LiquidBounce modules",
++  "ultimate.client.liquidbounce.tooltip": "LiquidBounce's modules (GPL-3.0, CCBlueX), ported to Horizon. Its hacks sit behind Anarchy mode like Ultimate's.",
++  "ultimate.open_liquidbounce": "Open click GUI (LiquidBounce)",
++  "ultimate.gui.style": "Click GUI",
++  "ultimate.gui.native": "Native",
++  "ultimate.gui.liquidbounce": "LiquidBounce GUI",
++  "ultimate.gui.style.tooltip": "Native: the game's own click GUI. LiquidBounce GUI: LiquidBounce's click GUI, shown by Blockintouch over the game (its floating button, Right Shift or the Mods touch button).",
 +  "ultimate.header.anarchy": "Anarchy",
 +  "ultimate.anarchy.mode": "Anarchy mode",
 +  "ultimate.anarchy.mode.tooltip": "Shows the hack modules (movement, combat, render, world) for anarchy servers and single player. Hacks get you banned on most servers: on a server, they stay off until you confirm it in the click GUI's Anarchy tab.",
@@ -509,23 +520,348 @@ index 0000000..751d461
 +builtin = true
 +default_enabled = true
 +capabilities = ["registries"]
+diff --git a/extras/mods/ultimate/src/bridge.rs b/extras/mods/ultimate/src/bridge.rs
+new file mode 100644
+index 0000000..cb1f11d
+--- /dev/null
++++ b/extras/mods/ultimate/src/bridge.rs
+@@ -0,0 +1,315 @@
++//! Blockintouch's side of the click GUI: the app can show its own GUI over the game (the
++//! "LiquidBounce GUI", a web view on the iPad) instead of the native one. The app reads every
++//! module of both clients with [`state_json`] (fetched again when [`version`] moves) and changes
++//! them with [`command`]; `horizon-ios` exports both as C functions. The GUI's key, its touch
++//! button and the pause menu's button ask for the app's GUI ([`take_open_request`]) while the
++//! style is [`Style::LiquidBounce`].
++//!
++//! Everything runs on the game's thread (the app calls in from the main thread, where the game
++//! runs between frames), and every change goes through the same setters as the native GUI.
++use crate::gate;
++use crate::json::{Value, quote};
++use crate::module::{Client, Kind, Module};
++use std::fmt::Write;
++use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
++
++/// Which click GUI the key, the touch button and the pause menu open.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Style {
++    /// The game's own screen (`crate::gui`).
++    Native,
++    /// Blockintouch's LiquidBounce-style GUI over the game.
++    LiquidBounce,
++}
++
++impl Style {
++    pub const fn key(self) -> &'static str {
++        match self {
++            Style::Native => "native",
++            Style::LiquidBounce => "liquidbounce",
++        }
++    }
++}
++
++static STYLE: AtomicU8 = AtomicU8::new(0);
++static OPEN: AtomicBool = AtomicBool::new(false);
++static VERSION: AtomicU64 = AtomicU64::new(1);
++
++pub fn style() -> Style {
++    if STYLE.load(Ordering::Relaxed) == 1 { Style::LiquidBounce } else { Style::Native }
++}
++
++pub fn set_style(style: Style) {
++    STYLE.store(if style == Style::LiquidBounce { 1 } else { 0 }, Ordering::Relaxed);
++    crate::config::save();
++}
++
++/// Asks the app for its GUI (taken by [`take_open_request`]).
++pub fn request_open() {
++    OPEN.store(true, Ordering::Release);
++    changed();
++}
++
++/// Whether the GUI was asked for since the last call.
++pub fn take_open_request() -> bool {
++    OPEN.swap(false, Ordering::AcqRel)
++}
++
++/// Something the app shows changed: it fetches [`state_json`] again.
++pub fn changed() {
++    VERSION.fetch_add(1, Ordering::Relaxed);
++}
++
++/// Moves whenever what [`state_json`] says may have changed.
++pub fn version() -> u64 {
++    VERSION.load(Ordering::Relaxed)
++}
++
++// ---- The file (`gui.style` in ultimate-client.json) ----
++
++pub fn pairs(out: &mut Vec<(String, Value)>) {
++    out.push(("gui.style".into(), Value::Str(style().key().into())));
++}
++
++pub fn reset() {
++    STYLE.store(0, Ordering::Relaxed);
++}
++
++pub fn take(key: &str, v: &Value) -> bool {
++    if key != "gui.style" {
++        return false;
++    }
++    let lb = v.as_str() == Some(Style::LiquidBounce.key());
++    STYLE.store(u8::from(lb), Ordering::Relaxed);
++    true
++}
++
++// ---- What the app reads ----
++
++fn num(out: &mut String, v: f32) {
++    if v.is_finite() {
++        let _ = write!(out, "{v}");
++    } else {
++        out.push('0');
++    }
++}
++
++fn client_of(key: &str) -> Option<Client> {
++    Client::ALL.into_iter().find(|c| c.key() == key)
++}
++
++/// Every module of both clients, with their settings, the clients' switches, Anarchy mode and
++/// where the game is, as one JSON object:
++///
++/// `{"version", "style", "anarchy": {"mode", "allowed", "place", "listed"}, "clients": [{"key",
++/// "name", "enabled", "present"}], "modules": [{"client", "id", "name", "desc", "category",
++/// "anarchy", "enabled", "live", "held", "settings": [{"key", "name", "kind" ("bool", "num",
++/// "choice"), "value", "default", "min", "max", "step", "options"}]}]}`
++///
++/// `held`: switched on but not running (its client off, Anarchy blocked here, or Ultimate's
++/// module with the same effect running).
++pub fn state_json() -> String {
++    let _ = crate::config::active();
++    let mut out = String::with_capacity(64 * 1024);
++    let _ = write!(out, "{{\"version\":{},\"style\":", version());
++    quote(&mut out, style().key());
++    let place = gate::place();
++    let (place_name, listed) = match &place {
++        gate::Place::Nowhere => ("nowhere", false),
++        gate::Place::Local => ("local", true),
++        gate::Place::Server(a) => ("server", gate::listed(a)),
++    };
++    let _ = write!(
++        out,
++        ",\"anarchy\":{{\"mode\":{},\"allowed\":{},\"place\":\"{}\",\"listed\":{}",
++        gate::mode(),
++        gate::allowed(),
++        place_name,
++        listed
++    );
++    if let gate::Place::Server(a) = &place {
++        out.push_str(",\"server\":");
++        quote(&mut out, a);
++    }
++    out.push_str("},\"clients\":[");
++    for (n, c) in Client::ALL.into_iter().enumerate() {
++        if n > 0 {
++            out.push(',');
++        }
++        out.push_str("{\"key\":");
++        quote(&mut out, c.key());
++        out.push_str(",\"name\":");
++        quote(&mut out, c.name());
++        let _ = write!(out, ",\"enabled\":{},\"present\":{}}}", c.enabled(), c.present());
++    }
++    out.push_str("],\"modules\":[");
++    for (n, m) in crate::modules::all().iter().enumerate() {
++        if n > 0 {
++            out.push(',');
++        }
++        module_json(&mut out, *m);
++    }
++    out.push_str("]}");
++    out
++}
++
++fn module_json(out: &mut String, m: &'static dyn Module) {
++    let d = m.def();
++    out.push_str("{\"client\":");
++    quote(out, d.client.key());
++    out.push_str(",\"id\":");
++    quote(out, d.id);
++    out.push_str(",\"name\":");
++    quote(out, d.name);
++    out.push_str(",\"desc\":");
++    quote(out, d.desc);
++    out.push_str(",\"category\":");
++    quote(out, d.cat.name());
++    let live = crate::module::is_live(m);
++    let _ = write!(
++        out,
++        ",\"anarchy\":{},\"enabled\":{},\"live\":{},\"held\":{},\"settings\":[",
++        d.anarchy,
++        d.enabled(),
++        live,
++        d.enabled() && !live
++    );
++    for (n, s) in d.settings.iter().enumerate() {
++        if n > 0 {
++            out.push(',');
++        }
++        out.push_str("{\"key\":");
++        quote(out, s.key);
++        out.push_str(",\"name\":");
++        quote(out, s.name);
++        match s.kind {
++            Kind::Bool => {
++                let _ = write!(out, ",\"kind\":\"bool\",\"value\":{},\"default\":{}", s.on(), s.default > 0.5);
++            }
++            Kind::Num { min, max, step } => {
++                out.push_str(",\"kind\":\"num\",\"value\":");
++                num(out, s.get());
++                out.push_str(",\"default\":");
++                num(out, s.default);
++                out.push_str(",\"min\":");
++                num(out, min);
++                out.push_str(",\"max\":");
++                num(out, max);
++                out.push_str(",\"step\":");
++                num(out, step);
++            }
++            Kind::Choice(opts) => {
++                out.push_str(",\"kind\":\"choice\",\"value\":");
++                quote(out, s.choice_name());
++                out.push_str(",\"default\":");
++                quote(out, opts.get(s.default as usize).copied().unwrap_or(""));
++                out.push_str(",\"options\":[");
++                for (k, o) in opts.iter().enumerate() {
++                    if k > 0 {
++                        out.push(',');
++                    }
++                    quote(out, o);
++                }
++                out.push(']');
++            }
++        }
++        out.push('}');
++    }
++    out.push_str("]}");
++}
++
++// ---- What the app changes ----
++
++/// Applies one change from the app, a flat JSON object with an `op`:
++///
++/// - `{"op":"toggle","client","id","enabled"}` switches a module.
++/// - `{"op":"set","client","id","key","value"}` sets a setting (a number, a switch, or a
++///   choice's option name).
++/// - `{"op":"reset","client","id"}` puts a module's settings back.
++/// - `{"op":"client","client","enabled"}` switches a whole client.
++/// - `{"op":"anarchy","mode"}`, `{"op":"confirm_server"}`, `{"op":"forget_server"}`: the gate.
++/// - `{"op":"style","style"}`: which GUI opens.
++///
++/// False when it named nothing this build has.
++pub fn command(json: &str) -> bool {
++    let _ = crate::config::active();
++    let pairs = crate::json::parse(json);
++    let get = |k: &str| pairs.iter().find(|(key, _)| key == k).map(|(_, v)| v);
++    let text = |k: &str| get(k).and_then(Value::as_str).unwrap_or("");
++    let module = || client_of(text("client")).and_then(|c| crate::module::find_in(c, text("id")));
++    let done = match text("op") {
++        "toggle" => match (module(), get("enabled").and_then(Value::as_bool)) {
++            (Some(m), Some(on)) => {
++                m.def().set_enabled(on);
++                true
++            }
++            (Some(m), None) => {
++                m.def().toggle();
++                true
++            }
++            _ => false,
++        },
++        "set" => {
++            let key = text("key");
++            match (module().and_then(|m| m.def().settings.iter().find(|s| s.key == key)), get("value")) {
++                (Some(s), Some(v)) => {
++                    let value = match (s.kind, v) {
++                        (Kind::Choice(opts), Value::Str(name)) => {
++                            opts.iter().position(|o| o.eq_ignore_ascii_case(name)).map(|i| i as f32)
++                        }
++                        (_, Value::Bool(b)) => Some(if *b { 1.0 } else { 0.0 }),
++                        (_, v) => v.as_f64().map(|n| n as f32),
++                    };
++                    if let Some(value) = value {
++                        s.set(value);
++                    }
++                    value.is_some()
++                }
++                _ => false,
++            }
++        }
++        "reset" => match module() {
++            Some(m) => {
++                m.def().reset();
++                true
++            }
++            None => false,
++        },
++        "client" => match (client_of(text("client")), get("enabled").and_then(Value::as_bool)) {
++            (Some(c), Some(on)) => {
++                c.set_enabled(on);
++                true
++            }
++            _ => false,
++        },
++        "anarchy" => match get("mode").and_then(Value::as_bool) {
++            Some(on) => {
++                gate::set_mode(on);
++                true
++            }
++            None => false,
++        },
++        "confirm_server" => {
++            gate::confirm_here();
++            true
++        }
++        "forget_server" => {
++            gate::forget_here();
++            true
++        }
++        "style" => {
++            set_style(if text("style") == Style::LiquidBounce.key() {
++                Style::LiquidBounce
++            } else {
++                Style::Native
++            });
++            true
++        }
++        _ => false,
++    };
++    if done {
++        crate::module::changed();
++        changed();
++    }
++    done
++}
 diff --git a/extras/mods/ultimate/src/config.rs b/extras/mods/ultimate/src/config.rs
 new file mode 100644
-index 0000000..0d42acc
+index 0000000..9b47483
 --- /dev/null
 +++ b/extras/mods/ultimate/src/config.rs
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,583 @@
 +//! The settings: `ultimate-client.json` in the game folder, which Blockintouch's Horizon Setup also
 +//! edits before a launch. Every feature is off by default. The values live in one `Settings`
 +//! (plain data, copied out in a few nanoseconds by the hooks that draw); the file is read once and
 +//! written only when the player changes something.
 +use crate::json::{self, Value};
++use crate::module::Client;
 +use std::path::PathBuf;
 +use std::sync::atomic::{AtomicU8, Ordering};
 +use std::sync::{Mutex, Once};
 +
 +/// The settings file, in the game folder.
 +pub const FILE: &str = "ultimate-client.json";
++
++/// LiquidBounce's modules' file, beside it (only once its crate added them).
++pub const LB_FILE: &str = "liquidbounce.json";
 +
 +/// Where a HUD sits: nowhere (off) or a corner.
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -926,18 +1262,23 @@ index 0000000..0d42acc
 +static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 +/// The file's pairs this build doesn't know (a newer build's, Blockintouch's own): written back.
 +static OTHERS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
++/// The same for LiquidBounce's file.
++static LB_OTHERS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
 +static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 +
 +fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 +    m.lock().unwrap_or_else(|e| e.into_inner())
 +}
 +
-+fn path() -> PathBuf {
-+    let dir = lock(&DIR)
++fn dir() -> PathBuf {
++    lock(&DIR)
 +        .clone()
 +        .or_else(|| std::env::current_dir().ok())
-+        .unwrap_or_default();
-+    dir.join(FILE)
++        .unwrap_or_default()
++}
++
++fn path() -> PathBuf {
++    dir().join(FILE)
 +}
 +
 +fn publish(s: &Settings) {
@@ -961,11 +1302,13 @@ index 0000000..0d42acc
 +    crate::gate::reset();
 +    crate::hudpos::reset();
 +    crate::modules::legit::waypoints::reset();
++    crate::bridge::reset();
 +    if let Ok(text) = std::fs::read_to_string(path()) {
 +        for (key, value) in json::parse(&text) {
 +            let taken = s.take(&key, &value)
-+                || crate::module::take(&key, &value)
++                || crate::module::take(&key, &value, Client::Ultimate)
 +                || crate::gate::take(&key, &value)
++                || crate::bridge::take(&key, &value)
 +                || crate::hudpos::take(&key, &value)
 +                || crate::modules::legit::waypoints::take(&key, &value);
 +            if !taken {
@@ -973,9 +1316,20 @@ index 0000000..0d42acc
 +            }
 +        }
 +    }
++    let mut lb_others = Vec::new();
++    if Client::LiquidBounce.present()
++        && let Ok(text) = std::fs::read_to_string(dir().join(LB_FILE))
++    {
++        for (key, value) in json::parse(&text) {
++            if !crate::module::take(&key, &value, Client::LiquidBounce) {
++                lb_others.push((key, value));
++            }
++        }
++    }
 +    publish(&s);
 +    *lock(&SETTINGS) = Some(s);
 +    *lock(&OTHERS) = others;
++    *lock(&LB_OTHERS) = lb_others;
 +}
 +
 +/// The game folder, when the game says it (before the first read, normally).
@@ -1023,16 +1377,27 @@ index 0000000..0d42acc
 +fn write(s: &Settings) {
 +    let mut pairs = s.pairs();
 +    crate::gate::pairs(&mut pairs);
-+    crate::module::pairs(&mut pairs);
++    crate::bridge::pairs(&mut pairs);
++    pairs.push(("client.enabled".into(), Value::Bool(Client::Ultimate.enabled())));
++    crate::module::pairs(&mut pairs, Client::Ultimate);
 +    crate::hudpos::pairs(&mut pairs);
 +    crate::modules::legit::waypoints::pairs(&mut pairs);
 +    pairs.extend(lock(&OTHERS).iter().cloned());
-+    let text = json::write(&pairs);
-+    let path = path();
-+    // Written beside it, then moved over it: a crash mid-write never leaves half a file.
++    put(&path(), &json::write(&pairs));
++    if Client::LiquidBounce.present() {
++        let mut pairs = vec![("client.enabled".to_owned(), Value::Bool(Client::LiquidBounce.enabled()))];
++        crate::module::pairs(&mut pairs, Client::LiquidBounce);
++        pairs.extend(lock(&LB_OTHERS).iter().cloned());
++        put(&dir().join(LB_FILE), &json::write(&pairs));
++    }
++    crate::bridge::changed();
++}
++
++/// Written beside it, then moved over it: a crash mid-write never leaves half a file.
++fn put(path: &std::path::Path, text: &str) {
 +    let tmp = path.with_extension("json.tmp");
 +    if std::fs::write(&tmp, text).is_ok() {
-+        let _ = std::fs::rename(&tmp, &path);
++        let _ = std::fs::rename(&tmp, path);
 +    }
 +}
 +
@@ -1154,7 +1519,7 @@ index 0000000..3e249a8
 +}
 diff --git a/extras/mods/ultimate/src/gate.rs b/extras/mods/ultimate/src/gate.rs
 new file mode 100644
-index 0000000..ea464af
+index 0000000..0a7341c
 --- /dev/null
 +++ b/extras/mods/ultimate/src/gate.rs
 @@ -0,0 +1,215 @@
@@ -1292,7 +1657,7 @@ index 0000000..ea464af
 +        let blocked = matches!(&now, Place::Server(a) if !listed(a));
 +        let any = crate::modules::all()
 +            .iter()
-+            .any(|m| m.def().cat.is_anarchy() && m.def().enabled());
++            .any(|m| m.def().anarchy && m.def().enabled() && m.def().client.enabled());
 +        if blocked && mode() && any && !here.warned {
 +            here.warned = true;
 +            true
@@ -1375,10 +1740,10 @@ index 0000000..ea464af
 +}
 diff --git a/extras/mods/ultimate/src/gui.rs b/extras/mods/ultimate/src/gui.rs
 new file mode 100644
-index 0000000..01b61aa
+index 0000000..3e10ba0
 --- /dev/null
 +++ b/extras/mods/ultimate/src/gui.rs
-@@ -0,0 +1,600 @@
+@@ -0,0 +1,667 @@
 +//! The click GUI and the HUD editor: the mod's own screen, drawn with its draw context and
 +//! worked by touch (a tap is a left click, a finger's drag a drag) as much as by mouse.
 +//!
@@ -1391,7 +1756,7 @@ index 0000000..01b61aa
 +//!
 +//! Opened by its key (Right Shift), its touch button, or the pause menu's "Ultimate Client" page.
 +use crate::gate;
-+use crate::module::{Cat, Def, Kind, Setting};
++use crate::module::{Cat, Client, Def, Kind, Setting};
 +use mod_api::{ClientHost, DrawContext};
 +use std::sync::Mutex;
 +use std::sync::atomic::{AtomicBool, Ordering};
@@ -1408,9 +1773,28 @@ index 0000000..01b61aa
 +
 +/// Asks for the GUI at the next client tick (from anywhere: a page button, a key).
 +pub fn request_open(editor: bool) {
++    if !editor && crate::bridge::style() == crate::bridge::Style::LiquidBounce {
++        // Blockintouch shows its LiquidBounce GUI over the game instead.
++        crate::bridge::request_open();
++        return;
++    }
 +    lock().mode = if editor { Mode::Editor } else { Mode::Modules };
 +    EDITING.store(editor, Ordering::Relaxed);
 +    OPEN_REQUEST.store(true, Ordering::Release);
++}
++
++/// Asks for the GUI on `client`'s categories.
++pub fn request_open_client(client: Client) {
++    {
++        let mut g = lock();
++        if g.client != client {
++            g.client = client;
++            g.cat = cats(client).next();
++            g.open = None;
++            g.scroll = 0.0;
++        }
++    }
++    request_open(false);
 +}
 +
 +pub fn editing() -> bool {
@@ -1462,7 +1846,9 @@ index 0000000..01b61aa
 +    None,
 +    Tab(Mode),
 +    Close,
-+    Cat(usize),
++    /// Shows the other client's categories.
++    Client,
++    Cat(Cat),
 +    /// The Anarchy tab (its own page).
 +    Anarchy,
 +    Toggle(usize),
@@ -1491,8 +1877,10 @@ index 0000000..01b61aa
 +
 +struct Gui {
 +    mode: Mode,
-+    /// Selected category (index in `Cat::ALL`), or `None` for the Anarchy page.
-+    cat: Option<usize>,
++    /// The client whose categories are listed.
++    client: Client,
++    /// Selected category, or `None` for the Anarchy page.
++    cat: Option<Cat>,
 +    /// The module whose settings are open (index in `modules::ALL`).
 +    open: Option<usize>,
 +    scroll: f32,
@@ -1508,7 +1896,8 @@ index 0000000..01b61aa
 +
 +static GUI: Mutex<Gui> = Mutex::new(Gui {
 +    mode: Mode::Modules,
-+    cat: Some(0),
++    client: Client::Ultimate,
++    cat: Some(Cat::Hud),
 +    open: None,
 +    scroll: 0.0,
 +    content: 0.0,
@@ -1573,10 +1962,25 @@ index 0000000..01b61aa
 +    draw.text(label, [r[0] + (r[2] - w) / 2.0, r[1] + (r[3] - 8.0) / 2.0], TEXT, false);
 +}
 +
-+/// The visible categories: the legit ones, and the Anarchy ones with Anarchy mode on.
-+fn cats() -> impl Iterator<Item = (usize, Cat)> {
++/// Whether a module shows: an anarchy one only with Anarchy mode on.
++fn shown(d: &Def) -> bool {
++    !d.anarchy || gate::mode()
++}
++
++/// The visible categories of `client`: Ultimate's legit ones and, with Anarchy mode on, its
++/// Anarchy ones; LiquidBounce's that hold a module to show.
++fn cats(client: Client) -> impl Iterator<Item = Cat> {
 +    let mode = gate::mode();
-+    Cat::ALL.into_iter().enumerate().filter(move |(_, c)| mode || !c.is_anarchy())
++    let list: &'static [Cat] = match client {
++        Client::Ultimate => &Cat::ALL,
++        Client::LiquidBounce => &Cat::LB,
++    };
++    list.iter().copied().filter(move |c| match c.client() {
++        Client::Ultimate => mode || !c.is_anarchy(),
++        Client::LiquidBounce => {
++            crate::modules::all().iter().any(|m| m.def().cat == *c && shown(m.def()))
++        }
++    })
 +}
 +
 +/// Draws the screen, if it's ours.
@@ -1594,9 +1998,20 @@ index 0000000..01b61aa
 +}
 +
 +fn top_bar(g: &mut Gui, draw: &mut dyn DrawContext, x: f32, y: f32, w: f32) {
-+    draw.text("Ultimate Client", [x + 6.0, y + 7.0], TEXT, true);
++    draw.text(g.client.name(), [x + 6.0, y + 7.0], TEXT, true);
 +    let bw = 62.0;
-+    let mut bx = x + w - 3.0 * (bw + 4.0);
++    let both = Client::LiquidBounce.present();
++    let mut bx = x + w - if both { 4.0 } else { 3.0 } * (bw + 4.0);
++    if both {
++        let other = match g.client {
++            Client::Ultimate => "LiquidBounce",
++            Client::LiquidBounce => "Ultimate",
++        };
++        let r = [bx, y + 2.0, bw, 18.0];
++        button(draw, r, other, false);
++        g.region(r, Hit::Client);
++        bx += bw + 4.0;
++    }
 +    for (label, hit, active) in [
 +        ("Modules", Hit::Tab(Mode::Modules), g.mode == Mode::Modules),
 +        ("HUD editor", Hit::Tab(Mode::Editor), g.mode == Mode::Editor),
@@ -1620,13 +2035,13 @@ index 0000000..01b61aa
 +    // Categories.
 +    let side = 92.0;
 +    let mut cy = py + 26.0;
-+    for (i, c) in cats() {
++    for c in cats(g.client) {
 +        let r = [px + 4.0, cy, side - 8.0, 20.0];
-+        let active = g.cat == Some(i);
++        let active = g.cat == Some(c);
 +        draw.fill(r, if active { ROW_ON } else { PANEL });
 +        let color = if c.is_anarchy() { WARN } else { TEXT };
 +        draw.text(c.name(), [r[0] + 6.0, r[1] + 6.0], color, false);
-+        g.region(r, Hit::Cat(i));
++        g.region(r, Hit::Cat(c));
 +        cy += 22.0;
 +    }
 +    let r = [px + 4.0, cy + 4.0, side - 8.0, 20.0];
@@ -1646,7 +2061,7 @@ index 0000000..01b61aa
 +    g.scroll = g.scroll.clamp(0.0, max_scroll);
 +    let top = ly + 2.0 - g.scroll;
 +    let end = match g.cat {
-+        Some(ci) => list(g, draw, Cat::ALL[ci], lx, top, lw, ly, ly + lh),
++        Some(c) => list(g, draw, c, lx, top, lw, ly, ly + lh),
 +        None => anarchy_page(g, draw, lx, top, lw),
 +    };
 +    g.content = end - top + 4.0;
@@ -1673,23 +2088,31 @@ index 0000000..01b61aa
 +    clip_bottom: f32,
 +) -> f32 {
 +    let visible = |y: f32, h: f32| y + h > clip_top && y < clip_bottom;
-+    if cat.is_anarchy() && !gate::allowed() {
++    let all = crate::modules::all();
++    if !cat.client().enabled() {
++        if visible(y, 20.0) {
++            draw.text("This client is switched off (pause menu).", [x + 6.0, y + 6.0], WARN, false);
++        }
++        y += 20.0;
++    }
++    let hacks = all.iter().any(|m| m.def().cat == cat && m.def().anarchy && shown(m.def()));
++    if hacks && !gate::allowed() {
 +        if visible(y, 20.0) {
 +            draw.text("Held off here: see the Anarchy tab.", [x + 6.0, y + 6.0], WARN, false);
 +        }
 +        y += 20.0;
 +    }
-+    let all = crate::modules::all();
 +    let mut buf = std::mem::take(&mut g.buf);
 +    for (i, m) in all.iter().enumerate() {
 +        let d = m.def();
-+        if d.cat != cat {
++        if d.cat != cat || !shown(d) {
 +            continue;
 +        }
 +        if visible(y, ROW_H) {
 +            let row = [x + 2.0, y, w - 6.0, ROW_H - 2.0];
 +            draw.fill(row, if d.enabled() { ROW_ON } else { ROW });
-+            draw.text(d.name, [x + 6.0, y + 3.0], TEXT, false);
++            let name_color = if d.anarchy && cat.client() == Client::LiquidBounce { WARN } else { TEXT };
++            draw.text(d.name, [x + 6.0, y + 3.0], name_color, false);
 +            draw.text_scaled(d.desc, [x + 6.0, y + 12.5], DIM, false, 0.75);
 +            let px = x + w - 32.0;
 +            pill(draw, px, y + 5.0, d.enabled());
@@ -1882,6 +2305,15 @@ index 0000000..01b61aa
 +            EDITING.store(mode == Mode::Editor, Ordering::Relaxed);
 +        }
 +        Hit::Close => CLOSE_REQUEST.store(true, Ordering::Release),
++        Hit::Client => {
++            g.client = match g.client {
++                Client::Ultimate => Client::LiquidBounce,
++                Client::LiquidBounce => Client::Ultimate,
++            };
++            g.cat = cats(g.client).next();
++            g.open = None;
++            g.scroll = 0.0;
++        }
 +        Hit::Cat(i) => {
 +            if g.cat != Some(i) {
 +                g.cat = Some(i);
@@ -2600,7 +3032,7 @@ index 0000000..a36aecc
 +}
 diff --git a/extras/mods/ultimate/src/json.rs b/extras/mods/ultimate/src/json.rs
 new file mode 100644
-index 0000000..4ec9778
+index 0000000..d73399c
 --- /dev/null
 +++ b/extras/mods/ultimate/src/json.rs
 @@ -0,0 +1,269 @@
@@ -2831,7 +3263,7 @@ index 0000000..4ec9778
 +    out
 +}
 +
-+fn quote(out: &mut String, s: &str) {
++pub(crate) fn quote(out: &mut String, s: &str) {
 +    out.push('"');
 +    for c in s.chars() {
 +        match c {
@@ -2875,10 +3307,10 @@ index 0000000..4ec9778
 +}
 diff --git a/extras/mods/ultimate/src/lib.rs b/extras/mods/ultimate/src/lib.rs
 new file mode 100644
-index 0000000..142003c
+index 0000000..c88b741
 --- /dev/null
 +++ b/extras/mods/ultimate/src/lib.rs
-@@ -0,0 +1,521 @@
+@@ -0,0 +1,571 @@
 +//! Ultimate Client in Horizon (Blockintouch): the client's HUDs, custom crosshair and zoom, compiled
 +//! into the game as a built-in client mod (`ultimate_client`), since the iPad game can load no
 +//! native or WebAssembly mod at run time. Its menu is the pause menu's "Ultimate Client" page;
@@ -2889,6 +3321,7 @@ index 0000000..142003c
 +//! once a client tick, and a frame formats into one reused buffer.
 +#![forbid(unsafe_code)]
 +
++pub mod bridge;
 +mod config;
 +mod crosshair;
 +mod gate;
@@ -2902,6 +3335,55 @@ index 0000000..142003c
 +mod net;
 +mod state;
 +mod zoom;
++
++/// What another client's crate builds its modules on (LiquidBounce's, `extras/mods/liquidbounce`):
++/// the module registry, the Anarchy gate, packets, the HUD boxes and Ultimate's helpers. Its
++/// modules join Ultimate's list ([`api::add_client`]) and run from this mod's hooks, so the gate,
++/// the live list, the packet filters and the click GUIs are shared.
++pub mod api {
++    pub use crate::hud::{module_box, module_panel};
++    pub use crate::module::*;
++    pub use crate::modules::add_client;
++
++    /// Where Anarchy modules may run.
++    pub mod gate {
++        pub use crate::gate::{allowed, mode};
++    }
++
++    /// Packets: see Ultimate's `net`.
++    pub mod net {
++        pub use crate::net::{
++            R, Teleport, W, accept_teleport, move_flags, move_pos, move_pos_rot, move_rot,
++            read_move, read_teleport, send, spoof_rotation, spoofed, write_move,
++        };
++    }
++
++    /// Ultimate's combat helpers: targets, rotations, clicks, inventory, silent aim.
++    pub mod combat {
++        pub use crate::modules::combat::silent::*;
++        pub use crate::modules::combat::util::*;
++    }
++
++    /// Ultimate's world helpers: blocks, aiming at a face, held items.
++    pub mod world {
++        pub use crate::modules::world::util::*;
++    }
++
++    /// Ultimate's movement helpers: the movement keys.
++    pub mod movement {
++        pub use crate::modules::movement::common::*;
++    }
++
++    /// Ultimate's render helpers: entity kinds and world lines.
++    pub mod render {
++        pub use crate::modules::render::common::*;
++    }
++
++    /// Ultimate's legit helpers.
++    pub mod legit {
++        pub use crate::modules::legit::common::*;
++    }
++}
 +
 +use config::active;
 +use mod_api::{
@@ -3402,14 +3884,15 @@ index 0000000..142003c
 +}
 diff --git a/extras/mods/ultimate/src/menu.rs b/extras/mods/ultimate/src/menu.rs
 new file mode 100644
-index 0000000..8afa8e3
+index 0000000..0d98e5f
 --- /dev/null
 +++ b/extras/mods/ultimate/src/menu.rs
-@@ -0,0 +1,342 @@
+@@ -0,0 +1,387 @@
 +//! The menu: an "Ultimate Client" button on the pause menu opening a page of every setting, drawn
 +//! by the game with its own widgets (so it works by touch, mouse, keyboard and controller). Each
 +//! change is saved to `ultimate-client.json` at once.
 +use crate::config::{self, COLORS, Hud, Place, SHAPES, Settings};
++use crate::module::Client;
 +use horizon_hooks::pages::{Act, Label, Page, Place as PagePlace, Row};
 +
 +#[derive(Clone, Copy)]
@@ -3417,6 +3900,12 @@ index 0000000..8afa8e3
 +    OpenGui,
 +    OpenEditor,
 +    Anarchy,
++    /// A whole client's modules on or off.
++    ClientOn(Client),
++    /// Which click GUI opens: the native one or Blockintouch's LiquidBounce GUI.
++    GuiStyle,
++    /// The native click GUI on LiquidBounce's categories.
++    OpenLiquidBounce,
 +    Heading(&'static str),
 +    Note(&'static str),
 +    Hud(Hud),
@@ -3486,6 +3975,12 @@ index 0000000..8afa8e3
 +    Item::ZoomSensitivity,
 +    Item::ZoomToggle,
 +    Item::ZoomButton,
++    Item::Heading("ultimate.header.clients"),
++    Item::Note("ultimate.clients.note"),
++    Item::ClientOn(Client::Ultimate),
++    Item::ClientOn(Client::LiquidBounce),
++    Item::OpenLiquidBounce,
++    Item::GuiStyle,
 +    Item::Heading("ultimate.header.anarchy"),
 +    Item::Anarchy,
 +];
@@ -3538,6 +4033,18 @@ index 0000000..8afa8e3
 +        Item::OpenGui => Row::button("ultimate.open_gui"),
 +        Item::OpenEditor => Row::button("ultimate.open_editor"),
 +        Item::Anarchy => toggle("ultimate.anarchy.mode", crate::gate::mode()),
++        Item::ClientOn(Client::Ultimate) => toggle("ultimate.client.ultimate", Client::Ultimate.enabled()),
++        Item::ClientOn(Client::LiquidBounce) => {
++            toggle("ultimate.client.liquidbounce", Client::LiquidBounce.enabled())
++        }
++        Item::OpenLiquidBounce => Row::button("ultimate.open_liquidbounce"),
++        Item::GuiStyle => cycle(
++            "ultimate.gui.style",
++            match crate::bridge::style() {
++                crate::bridge::Style::Native => "ultimate.gui.native",
++                crate::bridge::Style::LiquidBounce => "ultimate.gui.liquidbounce",
++            },
++        ),
 +        Item::Heading(key) => Row::Heading(key),
 +        Item::Note(key) => Row::text(horizon_hooks_text(key)).quiet(),
 +        Item::Hud(hud) => cycle(hud.label(), s.hud(hud).key()),
@@ -3600,6 +4107,9 @@ index 0000000..8afa8e3
 +        "ultimate.note" => {
 +            "Every feature is off until you turn it on. Saved to ultimate-client.json in this game folder; Blockintouch's Horizon Setup edits the same file."
 +        }
++        "ultimate.clients.note" => {
++            "Use Ultimate Client's modules, LiquidBounce's, or both. When both have a module with the same effect on, Ultimate's runs and LiquidBounce's waits. LiquidBounce's settings are in liquidbounce.json."
++        }
 +        _ => "",
 +    }
 +}
@@ -3615,7 +4125,12 @@ index 0000000..8afa8e3
 +    let z = &mut s.zoom;
 +    match item {
 +        Item::Heading(_) | Item::Note(_) => {}
-+        Item::OpenGui | Item::OpenEditor | Item::Anarchy => {}
++        Item::OpenGui
++        | Item::OpenEditor
++        | Item::Anarchy
++        | Item::ClientOn(_)
++        | Item::GuiStyle
++        | Item::OpenLiquidBounce => {}
 +        Item::Hud(hud) if press => {
 +            let p = &mut s.huds[hud.index()];
 +            // From off, the first press puts it in its home corner.
@@ -3700,6 +4215,16 @@ index 0000000..8afa8e3
 +            (Item::Anarchy, Act::Press | Act::PressBack) => {
 +                return crate::gate::set_mode(!crate::gate::mode());
 +            }
++            (Item::ClientOn(c), Act::Press | Act::PressBack) => return c.set_enabled(!c.enabled()),
++            (Item::OpenLiquidBounce, Act::Press) => return crate::gui::request_open_client(Client::LiquidBounce),
++            (Item::GuiStyle, Act::Press | Act::PressBack) => {
++                use crate::bridge::Style;
++                let next = match crate::bridge::style() {
++                    Style::Native => Style::LiquidBounce,
++                    Style::LiquidBounce => Style::Native,
++                };
++                return crate::bridge::set_style(next);
++            }
 +            _ => {}
 +        }
 +        let before = config::get();
@@ -3714,6 +4239,8 @@ index 0000000..8afa8e3
 +        let key = match ITEMS.get(row)? {
 +            Item::Glass => "ultimate.style.glass.tooltip",
 +            Item::Anarchy => "ultimate.anarchy.mode.tooltip",
++            Item::GuiStyle => "ultimate.gui.style.tooltip",
++            Item::ClientOn(Client::LiquidBounce) => "ultimate.client.liquidbounce.tooltip",
 +            Item::OpenGui => "ultimate.open_gui.tooltip",
 +            Item::ZoomToggle => "ultimate.zoom.toggle.tooltip",
 +            Item::ZoomButton => "ultimate.zoom.touch_button.tooltip",
@@ -3750,10 +4277,10 @@ index 0000000..8afa8e3
 +}
 diff --git a/extras/mods/ultimate/src/module.rs b/extras/mods/ultimate/src/module.rs
 new file mode 100644
-index 0000000..1badcfd
+index 0000000..eea3db9
 --- /dev/null
 +++ b/extras/mods/ultimate/src/module.rs
-@@ -0,0 +1,608 @@
+@@ -0,0 +1,787 @@
 +//! The modules: every feature past Stage 1's HUDs, crosshair and zoom is one [`Module`], a static
 +//! with its [`Def`] (id, name, category, settings) and the hooks it needs. A module's switch and
 +//! settings live in atomics inside its `Def` and `Setting`s, so a hook reads them with one load
@@ -3782,7 +4309,70 @@ index 0000000..1badcfd
 +    PlayerTurnEvent, RenderFogEvent, RenderLevelStageEvent, RenderNameTagEvent,
 +};
 +
-+/// A module's group in the click GUI. The last four are the Anarchy group.
++/// Which client a module comes from: Ultimate Client's own, or LiquidBounce's port
++/// (`extras/mods/liquidbounce`, registered with [`crate::modules::add_client`]). Each keeps its
++/// own settings file and can be switched off as a whole.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Client {
++    Ultimate,
++    LiquidBounce,
++}
++
++static CLIENT_ON: [AtomicBool; 2] = [AtomicBool::new(true), AtomicBool::new(true)];
++
++impl Client {
++    pub const ALL: [Client; 2] = [Client::Ultimate, Client::LiquidBounce];
++
++    pub const fn name(self) -> &'static str {
++        match self {
++            Client::Ultimate => "Ultimate Client",
++            Client::LiquidBounce => "LiquidBounce",
++        }
++    }
++
++    /// Its key in Blockintouch's GUI bridge.
++    pub const fn key(self) -> &'static str {
++        match self {
++            Client::Ultimate => "ultimate",
++            Client::LiquidBounce => "liquidbounce",
++        }
++    }
++
++    const fn index(self) -> usize {
++        match self {
++            Client::Ultimate => 0,
++            Client::LiquidBounce => 1,
++        }
++    }
++
++    /// The player uses this client's modules (both are on by default; every module is off).
++    #[inline]
++    pub fn enabled(self) -> bool {
++        CLIENT_ON[self.index()].load(Ordering::Relaxed)
++    }
++
++    /// Switches the whole client and saves; its modules start or stop at the next client tick.
++    pub fn set_enabled(self, on: bool) {
++        self.store_enabled(on);
++        crate::config::save();
++    }
++
++    pub(crate) fn store_enabled(self, on: bool) {
++        CLIENT_ON[self.index()].store(on, Ordering::Relaxed);
++        changed();
++    }
++
++    /// Whether a client was registered (LiquidBounce's crate adds its modules at start).
++    pub fn present(self) -> bool {
++        match self {
++            Client::Ultimate => true,
++            Client::LiquidBounce => crate::modules::all().iter().any(|m| m.def().client == self),
++        }
++    }
++}
++
++/// A module's group in the click GUI. Ultimate's last four are its Anarchy group; LiquidBounce's
++/// eight are its own categories (which of their modules are hacks says [`Def::anarchy`]).
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +pub enum Cat {
 +    Hud,
@@ -3794,6 +4384,14 @@ index 0000000..1badcfd
 +    Combat,
 +    Render,
 +    World,
++    LbCombat,
++    LbMovement,
++    LbPlayer,
++    LbRender,
++    LbWorld,
++    LbMisc,
++    LbExploit,
++    LbFun,
 +}
 +
 +impl Cat {
@@ -3809,7 +4407,35 @@ index 0000000..1badcfd
 +        Cat::World,
 +    ];
 +
-+    /// Hacks: off by default, behind Anarchy mode and the server check.
++    /// LiquidBounce's categories, in its click GUI's order.
++    pub const LB: [Cat; 8] = [
++        Cat::LbCombat,
++        Cat::LbMovement,
++        Cat::LbPlayer,
++        Cat::LbRender,
++        Cat::LbWorld,
++        Cat::LbMisc,
++        Cat::LbExploit,
++        Cat::LbFun,
++    ];
++
++    /// The client whose categories these are.
++    pub const fn client(self) -> Client {
++        match self {
++            Cat::LbCombat
++            | Cat::LbMovement
++            | Cat::LbPlayer
++            | Cat::LbRender
++            | Cat::LbWorld
++            | Cat::LbMisc
++            | Cat::LbExploit
++            | Cat::LbFun => Client::LiquidBounce,
++            _ => Client::Ultimate,
++        }
++    }
++
++    /// Ultimate's hack categories: off by default, behind Anarchy mode and the server check.
++    /// LiquidBounce's categories mix both kinds, so each of its modules says ([`Def::anarchy`]).
 +    pub const fn is_anarchy(self) -> bool {
 +        matches!(self, Cat::Movement | Cat::Combat | Cat::Render | Cat::World)
 +    }
@@ -3825,6 +4451,14 @@ index 0000000..1badcfd
 +            Cat::Combat => "Combat",
 +            Cat::Render => "Render",
 +            Cat::World => "World",
++            Cat::LbCombat => "Combat",
++            Cat::LbMovement => "Movement",
++            Cat::LbPlayer => "Player",
++            Cat::LbRender => "Render",
++            Cat::LbWorld => "World",
++            Cat::LbMisc => "Misc",
++            Cat::LbExploit => "Exploit",
++            Cat::LbFun => "Fun",
 +        }
 +    }
 +}
@@ -4000,6 +4634,10 @@ index 0000000..1badcfd
 +    pub desc: &'static str,
 +    pub cat: Cat,
 +    pub settings: &'static [&'static Setting],
++    /// The client it belongs to (its settings file and its section).
++    pub client: Client,
++    /// A hack: off by default, live only where [`crate::gate`] allows.
++    pub anarchy: bool,
 +    on: AtomicBool,
 +}
 +
@@ -4011,7 +4649,38 @@ index 0000000..1badcfd
 +        cat: Cat,
 +        settings: &'static [&'static Setting],
 +    ) -> Self {
-+        Self { id, name, desc, cat, settings, on: AtomicBool::new(false) }
++        Self {
++            id,
++            name,
++            desc,
++            cat,
++            settings,
++            client: Client::Ultimate,
++            anarchy: cat.is_anarchy(),
++            on: AtomicBool::new(false),
++        }
++    }
++
++    /// A LiquidBounce module: `cat` one of [`Cat::LB`], `anarchy` whether it gives an advantage
++    /// (then it sits behind the Anarchy gate as Ultimate's hacks do).
++    pub const fn lb(
++        id: &'static str,
++        name: &'static str,
++        desc: &'static str,
++        cat: Cat,
++        anarchy: bool,
++        settings: &'static [&'static Setting],
++    ) -> Self {
++        Self {
++            id,
++            name,
++            desc,
++            cat,
++            settings,
++            client: Client::LiquidBounce,
++            anarchy,
++            on: AtomicBool::new(false),
++        }
 +    }
 +
 +    /// Switched on by the player (an anarchy module may still be held off: see [`Def::live`]).
@@ -4020,10 +4689,11 @@ index 0000000..1badcfd
 +        self.on.load(Ordering::Relaxed)
 +    }
 +
-+    /// On and allowed here: what a module's hooks run under.
++    /// On, its client on, and allowed here: what a module's hooks run under (a LiquidBounce
++    /// module may still give way to Ultimate's: see [`Module::yields_to`]).
 +    #[inline]
 +    pub fn live(&self) -> bool {
-+        self.enabled() && (!self.cat.is_anarchy() || crate::gate::allowed())
++        self.enabled() && self.client.enabled() && (!self.anarchy || crate::gate::allowed())
 +    }
 +
 +    /// Switches it and saves the file; its hooks start or stop at the next client tick.
@@ -4055,6 +4725,12 @@ index 0000000..1badcfd
 +#[allow(unused_variables)]
 +pub trait Module: Sync {
 +    fn def(&self) -> &'static Def;
++
++    /// Ids of Ultimate modules with the same effect: while one of them is live this module is
++    /// held off, so the two never apply twice (both clients' Velocity, Reach, Timer...).
++    fn yields_to(&self) -> &'static [&'static str] {
++        &[]
++    }
 +
 +    /// Switched on (or allowed again): once, at the start of a client tick.
 +    fn enable(&self, host: &mut dyn ClientHost) {}
@@ -4181,6 +4857,16 @@ index 0000000..1badcfd
 +    LIVE_COUNT.load(Ordering::Acquire) != 0
 +}
 +
++/// Whether `m` runs now (in the live list: on, allowed, and not giving way to Ultimate's).
++pub fn is_live(m: &'static dyn Module) -> bool {
++    any_live()
++        && LIVE
++            .read()
++            .unwrap_or_else(|e| e.into_inner())
++            .iter()
++            .any(|l| std::ptr::eq(l.def(), m.def()))
++}
++
 +/// Runs `f` on each live module. Never call [`refresh`] from inside.
 +#[inline]
 +pub fn each(mut f: impl FnMut(&'static dyn Module)) {
@@ -4220,8 +4906,14 @@ index 0000000..1badcfd
 +    let mut live = Vec::new();
 +    let mut started = Vec::new();
 +    let mut stopped = Vec::new();
++    let ultimate_live = |id: &str| {
++        all.iter().any(|u| {
++            let d = u.def();
++            d.client == Client::Ultimate && d.id == id && d.live()
++        })
++    };
 +    for (i, m) in all.iter().enumerate() {
-+        let now = m.def().live();
++        let now = m.def().live() && !m.yields_to().iter().any(|id| ultimate_live(id));
 +        if now {
 +            live.push(*m);
 +        }
@@ -4246,6 +4938,7 @@ index 0000000..1badcfd
 +        (o || mo, i || mi)
 +    });
 +    crate::net::set_active(out, inbound);
++    crate::bridge::changed();
 +    {
 +        let mut list = LIVE.write().unwrap_or_else(|e| e.into_inner());
 +        LIVE_COUNT.store(live.len(), Ordering::Release);
@@ -4263,9 +4956,12 @@ index 0000000..1badcfd
 +
 +/// The modules' pairs for `ultimate-client.json`: `m.<id>` for a module switched on and
 +/// `m.<id>.<key>` for a setting away from its default.
-+pub fn pairs(out: &mut Vec<(String, Value)>) {
++pub fn pairs(out: &mut Vec<(String, Value)>, client: Client) {
 +    for m in crate::modules::all() {
 +        let d = m.def();
++        if d.client != client {
++            continue;
++        }
 +        if d.enabled() {
 +            out.push((format!("m.{}", d.id), Value::Bool(true)));
 +        }
@@ -4279,6 +4975,9 @@ index 0000000..1badcfd
 +
 +/// Back to defaults, all off (before the file is read).
 +pub fn reset_all() {
++    for c in Client::ALL {
++        CLIENT_ON[c.index()].store(true, Ordering::Relaxed);
++    }
 +    for m in crate::modules::all() {
 +        let d = m.def();
 +        d.on.store(false, Ordering::Relaxed);
@@ -4290,7 +4989,13 @@ index 0000000..1badcfd
 +}
 +
 +/// Takes one pair of the file; false for a key that isn't a module's.
-+pub fn take(key: &str, v: &Value) -> bool {
++pub fn take(key: &str, v: &Value, client: Client) -> bool {
++    if key == "client.enabled" {
++        if let Some(b) = v.as_bool() {
++            client.store_enabled(b);
++        }
++        return true;
++    }
 +    let Some(rest) = key.strip_prefix("m.") else {
 +        return false;
 +    };
@@ -4298,7 +5003,7 @@ index 0000000..1badcfd
 +        Some((id, s)) => (id, Some(s)),
 +        None => (rest, None),
 +    };
-+    let Some(m) = find(id) else {
++    let Some(m) = find_in(client, id) else {
 +        // A module this build doesn't have: keep the pair as it is.
 +        return false;
 +    };
@@ -4321,8 +5026,9 @@ index 0000000..1badcfd
 +    }
 +}
 +
-+pub fn find(id: &str) -> Option<&'static dyn Module> {
-+    crate::modules::all().iter().copied().find(|m| m.def().id == id)
++/// A module of `client` by its id.
++pub fn find_in(client: Client, id: &str) -> Option<&'static dyn Module> {
++    crate::modules::all().iter().copied().find(|m| m.def().client == client && m.def().id == id)
 +}
 +
 +#[cfg(test)]
@@ -4351,7 +5057,7 @@ index 0000000..1badcfd
 +            let d = m.def();
 +            assert!(!d.id.contains('.'), "{}", d.id);
 +            for n in all.iter().skip(i + 1) {
-+                assert_ne!(d.id, n.def().id);
++                assert!(d.client != n.def().client || d.id != n.def().id, "{}", d.id);
 +            }
 +            for (j, s) in d.settings.iter().enumerate() {
 +                assert!(!s.key.contains('.'), "{}.{}", d.id, s.key);
@@ -7427,7 +8133,7 @@ index 0000000..6c5feb3
 +}
 diff --git a/extras/mods/ultimate/src/modules/combat/mod.rs b/extras/mods/ultimate/src/modules/combat/mod.rs
 new file mode 100644
-index 0000000..9cc57d7
+index 0000000..7bd3df0
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/combat/mod.rs
 @@ -0,0 +1,63 @@
@@ -7451,8 +8157,8 @@ index 0000000..9cc57d7
 +mod heal;
 +mod mace;
 +mod motion;
-+mod silent;
-+mod util;
++pub(crate) mod silent;
++pub(crate) mod util;
 +
 +/// This area's modules, in GUI order.
 +pub static LIST: &[&dyn Module] = &[
@@ -10137,7 +10843,7 @@ index 0000000..7d603dc
 +}
 diff --git a/extras/mods/ultimate/src/modules/legit/mod.rs b/extras/mods/ultimate/src/modules/legit/mod.rs
 new file mode 100644
-index 0000000..c33f8a1
+index 0000000..02667e9
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/legit/mod.rs
 @@ -0,0 +1,42 @@
@@ -10146,7 +10852,7 @@ index 0000000..c33f8a1
 +
 +mod basics;
 +mod combat_huds;
-+mod common;
++pub(crate) mod common;
 +mod huds;
 +mod utility;
 +mod visual;
@@ -11519,17 +12225,17 @@ index 0000000..2b5f541
 +}
 diff --git a/extras/mods/ultimate/src/modules/mod.rs b/extras/mods/ultimate/src/modules/mod.rs
 new file mode 100644
-index 0000000..2b8a75f
+index 0000000..33f5a29
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/mod.rs
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,41 @@
 +//! Every module, by area. Each area's `mod.rs` lists its own (`LIST`), so the areas are worked on
 +//! apart; [`all`] joins them once.
 +//!
 +//! Legit areas (always shown): `legit`. Anarchy areas (behind Anarchy mode and the server check,
 +//! see `crate::gate`): `movement`, `combat`, `render`, `world`.
 +use crate::module::Module;
-+use std::sync::OnceLock;
++use std::sync::{Mutex, OnceLock};
 +
 +pub mod combat;
 +pub mod legit;
@@ -11537,9 +12243,22 @@ index 0000000..2b8a75f
 +pub mod render;
 +pub mod world;
 +
-+/// Every module, in GUI order within its category.
++/// Modules another client crate added (LiquidBounce's), before the list was first read.
++static ADDED: Mutex<Vec<&'static dyn Module>> = Mutex::new(Vec::new());
++static ALL: OnceLock<Vec<&'static dyn Module>> = OnceLock::new();
++
++/// Adds another client's modules (each `Def` names its client). Call before the game starts
++/// (`register`): the list is fixed once first read. False when it was too late.
++pub fn add_client(list: &[&'static dyn Module]) -> bool {
++    if ALL.get().is_some() {
++        return false;
++    }
++    ADDED.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(list);
++    true
++}
++
++/// Every module, in GUI order within its category: Ultimate's, then those added.
 +pub fn all() -> &'static [&'static dyn Module] {
-+    static ALL: OnceLock<Vec<&'static dyn Module>> = OnceLock::new();
 +    ALL.get_or_init(|| {
 +        let mut v: Vec<&'static dyn Module> = Vec::new();
 +        v.extend_from_slice(legit::LIST);
@@ -11547,6 +12266,7 @@ index 0000000..2b8a75f
 +        v.extend_from_slice(combat::LIST);
 +        v.extend_from_slice(render::LIST);
 +        v.extend_from_slice(world::LIST);
++        v.extend(ADDED.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
 +        v
 +    })
 +}
@@ -13277,7 +13997,7 @@ index 0000000..5aa61e6
 +}
 diff --git a/extras/mods/ultimate/src/modules/movement/mod.rs b/extras/mods/ultimate/src/modules/movement/mod.rs
 new file mode 100644
-index 0000000..431a968
+index 0000000..967cd42
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/movement/mod.rs
 @@ -0,0 +1,72 @@
@@ -13291,7 +14011,7 @@ index 0000000..431a968
 +
 +mod aoba;
 +mod auto;
-+mod common;
++pub(crate) mod common;
 +mod disabler;
 +mod flight;
 +mod jumps;
@@ -17275,7 +17995,7 @@ index 0000000..89b4de3
 +}
 diff --git a/extras/mods/ultimate/src/modules/render/info.rs b/extras/mods/ultimate/src/modules/render/info.rs
 new file mode 100644
-index 0000000..5722060
+index 0000000..a1ec3ec
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/render/info.rs
 @@ -0,0 +1,416 @@
@@ -17685,7 +18405,7 @@ index 0000000..5722060
 +        text.clear();
 +        for module in crate::modules::all() {
 +            let def = module.def();
-+            if def.cat.is_anarchy() && def.live() && def.id != LIST_DEF.id {
++            if def.anarchy && def.live() && def.id != LIST_DEF.id {
 +                if !text.is_empty() {
 +                    text.push('\n');
 +                }
@@ -17697,7 +18417,7 @@ index 0000000..5722060
 +}
 diff --git a/extras/mods/ultimate/src/modules/render/leg_look.rs b/extras/mods/ultimate/src/modules/render/leg_look.rs
 new file mode 100644
-index 0000000..417684b
+index 0000000..31a24ef
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/render/leg_look.rs
 @@ -0,0 +1,248 @@
@@ -17789,7 +18509,7 @@ index 0000000..417684b
 +fn other_camera() -> bool {
 +    ["freecam", "pov"]
 +        .iter()
-+        .any(|id| crate::module::find(id).is_some_and(|m| m.def().live()))
++        .any(|id| crate::module::find_in(crate::module::Client::Ultimate, id).is_some_and(|m| m.def().live()))
 +}
 +
 +impl LegLook {
@@ -21352,7 +22072,7 @@ index 0000000..c85c039
 +}
 diff --git a/extras/mods/ultimate/src/modules/world/mod.rs b/extras/mods/ultimate/src/modules/world/mod.rs
 new file mode 100644
-index 0000000..259e355
+index 0000000..2e1e9a5
 --- /dev/null
 +++ b/extras/mods/ultimate/src/modules/world/mod.rs
 @@ -0,0 +1,54 @@
@@ -21369,7 +22089,7 @@ index 0000000..259e355
 +mod random_place;
 +mod sign;
 +mod tile_breaker;
-+mod util;
++pub(crate) mod util;
 +
 +use crate::module::Module;
 +
@@ -23932,28 +24652,31 @@ index 0000000..fd43a7e
 +    }
 +}
 diff --git a/ios/rust/horizon-ios/Cargo.toml b/ios/rust/horizon-ios/Cargo.toml
-index add1353..3f0eedd 100644
+index add1353..6702888 100644
 --- a/ios/rust/horizon-ios/Cargo.toml
 +++ b/ios/rust/horizon-ios/Cargo.toml
-@@ -16,6 +16,8 @@ horizon-client = { path = "../../../crates/horizon-client", default-features = f
+@@ -16,6 +16,10 @@ horizon-client = { path = "../../../crates/horizon-client", default-features = f
  horizon-game = { path = "../../../crates/horizon-game", default-features = false, features = ["audio", "horizon-extras"] }
  horizon-mod-host = { path = "../../../crates/horizon-mod-host", default-features = false }
  horizon-mod-package = { path = "../../../crates/horizon-mod-package", default-features = false }
 +# Blockintouch: Ultimate Client's HUDs, crosshair and zoom, built in (extras/mods/ultimate).
 +horizon-ultimate = { path = "../../../extras/mods/ultimate" }
++# Blockintouch: LiquidBounce's modules, ported (extras/mods/liquidbounce, horizon-patch/liquidbounce.patch).
++horizon-liquidbounce = { path = "../../../extras/mods/liquidbounce" }
  
  [target.'cfg(target_os = "ios")'.dependencies]
  # The alert that says why loading failed (notice.rs); already in the tree through wgpu.
 diff --git a/ios/rust/horizon-ios/src/lib.rs b/ios/rust/horizon-ios/src/lib.rs
-index 1da7bc3..0aa14f9 100644
+index 18fea0a..a06ae47 100644
 --- a/ios/rust/horizon-ios/src/lib.rs
 +++ b/ios/rust/horizon-ios/src/lib.rs
-@@ -41,6 +41,21 @@ pub unsafe extern "C" fn horizon_ios_run(argc: c_int, argv: *const *const c_char
+@@ -41,6 +41,22 @@ pub unsafe extern "C" fn horizon_ios_run(argc: c_int, argv: *const *const c_char
      // As horizon-game's `main` starts it, minus the main-stack check: UIKit owns this thread's
      // stack, and no compile child runs on iOS.
      horizon_game::give_menu_look();
 +    // Blockintouch: Ultimate Client, a built-in mod (the iPad game loads no mod at run time) and
-+    // its pause-menu page.
++    // its pause-menu page. LiquidBounce's modules join its list first (extras/mods/liquidbounce).
++    horizon_liquidbounce::register();
 +    horizon_ultimate::register();
 +    horizon_mod_host::register_builtin(horizon_mod_host::BuiltinMod {
 +        built: horizon_ultimate::BUILT,
@@ -23970,3 +24693,56 @@ index 1da7bc3..0aa14f9 100644
      horizon_mod_host::register_platform();
      let startup = horizon_client::entry::prepare();
      horizon_mod_host::main_with(Vec::new(), &[], &[], startup);
+@@ -113,3 +129,52 @@ pub extern "C" fn horizon_ios_pad_state(
+ pub extern "C" fn horizon_ios_save_now() {
+     horizon_client::save_request::request();
+ }
++
++/// Blockintouch: every client module, its settings, the clients and the Anarchy gate as JSON
++/// (`horizon_ultimate::bridge::state_json`), for the app's LiquidBounce GUI. Free it with
++/// `horizon_ios_client_free`. Call on the main thread (the game's).
++#[unsafe(no_mangle)]
++pub extern "C" fn horizon_ios_client_state() -> *mut c_char {
++    let json = horizon_ultimate::bridge::state_json();
++    std::ffi::CString::new(json).map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
++}
++
++/// Blockintouch: frees a string `horizon_ios_client_state` returned.
++///
++/// # Safety
++/// `text` is null or a pointer `horizon_ios_client_state` returned, not freed before.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn horizon_ios_client_free(text: *mut c_char) {
++    if !text.is_null() {
++        // SAFETY: made by `CString::into_raw` in `horizon_ios_client_state`, freed once.
++        drop(unsafe { std::ffi::CString::from_raw(text) });
++    }
++}
++
++/// Blockintouch: one change from the app's GUI (`horizon_ultimate::bridge::command`). Returns 1
++/// when it was applied. Call on the main thread (the game's).
++///
++/// # Safety
++/// `json` is null or a NUL-terminated string.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn horizon_ios_client_command(json: *const c_char) -> c_int {
++    if json.is_null() {
++        return 0;
++    }
++    // SAFETY: the caller passes a NUL-terminated string.
++    let text = unsafe { CStr::from_ptr(json) }.to_string_lossy();
++    c_int::from(horizon_ultimate::bridge::command(&text))
++}
++
++/// Blockintouch: moves whenever `horizon_ios_client_state` may say something new.
++#[unsafe(no_mangle)]
++pub extern "C" fn horizon_ios_client_version() -> u64 {
++    horizon_ultimate::bridge::version()
++}
++
++/// Blockintouch: 1 once after the game asked for the app's click GUI (its key, touch button or
++/// pause-menu button while the GUI style is LiquidBounce GUI).
++#[unsafe(no_mangle)]
++pub extern "C" fn horizon_ios_client_take_open() -> c_int {
++    c_int::from(horizon_ultimate::bridge::take_open_request())
++}

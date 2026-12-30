@@ -1,0 +1,47 @@
+# Temporary while LiquidBounce is ported (feature/liquidbounce*): a quick Linux `cargo check` of
+# the client mod crates, much faster than the iOS build. Removed before merging.
+name: LiquidBounce check
+on:
+  push:
+    branches: ["feature/liquidbounce*"]
+    paths: ["horizon-patch/**", ".github/workflows/lb-check.yml"]
+  workflow_dispatch:
+env:
+  HORIZON_REPO: horizon-rust/horizon
+  HORIZON_COMMIT: ec103f73863e7c82b0de8d8499a990bf75b0d7a1
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out Horizon and apply the patches
+        run: |
+          git init -q horizon && cd horizon
+          git remote add origin https://github.com/${HORIZON_REPO}.git
+          git fetch -q --depth 1 origin "$HORIZON_COMMIT"
+          git checkout -q FETCH_HEAD
+          for p in "$GITHUB_WORKSPACE"/horizon-patch/*.patch; do git apply "$p"; done
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            horizon/target
+          key: lbcheck-${{ env.HORIZON_COMMIT }}-${{ hashFiles('horizon-patch/**') }}
+          restore-keys: lbcheck-${{ env.HORIZON_COMMIT }}-
+      - name: cargo check
+        working-directory: horizon
+        run: |
+          set -o pipefail
+          cargo check -p horizon-ultimate -p horizon-liquidbounce --tests --message-format short 2>&1 | tee ../check.log
+      - name: No warnings in the client crates
+        if: always()
+        run: |
+          if grep -E "^extras/mods/(ultimate|liquidbounce)/.*(warning|error)" check.log; then
+            echo "::error::warnings or errors above"; exit 1; fi
+      - name: Tests
+        working-directory: horizon
+        run: cargo test -q -p horizon-liquidbounce -p horizon-ultimate 2>&1 | tail -40

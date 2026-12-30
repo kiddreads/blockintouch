@@ -33,10 +33,10 @@ index 0000000..e7172f1
 +workspace = true
 diff --git a/extras/mods/ultimate/assets/lang/en_us.json b/extras/mods/ultimate/assets/lang/en_us.json
 new file mode 100644
-index 0000000..9992df9
+index 0000000..867077a
 --- /dev/null
 +++ b/extras/mods/ultimate/assets/lang/en_us.json
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,74 @@
 +{
 +  "ultimate.title": "Ultimate Client",
 +  "key.ultimate_client.zoom": "Zoom (Ultimate Client)",
@@ -102,8 +102,16 @@ index 0000000..9992df9
 +  "ultimate.color.blue": "Blue",
 +  "ultimate.color.pink": "Pink",
 +  "ultimate.color.red": "Red",
-+  "ultimate.color.black": "Black"
++  "ultimate.color.black": "Black",
++  "key.ultimate_client.menu": "Ultimate Client menu",
++  "ultimate.open_gui": "Open click GUI (all modules)",
++  "ultimate.open_gui.tooltip": "Every module by category. Also on Right Shift and the Mods touch button.",
++  "ultimate.open_editor": "HUD editor",
++  "ultimate.header.anarchy": "Anarchy",
++  "ultimate.anarchy.mode": "Anarchy mode",
++  "ultimate.anarchy.mode.tooltip": "Shows the hack modules (movement, combat, render, world) for anarchy servers and single player. Hacks get you banned on most servers: on a server, they stay off until you confirm it in the click GUI's Anarchy tab."
 +}
+\ No newline at end of file
 diff --git a/extras/mods/ultimate/horizon-mod.toml b/extras/mods/ultimate/horizon-mod.toml
 new file mode 100644
 index 0000000..751d461
@@ -122,10 +130,10 @@ index 0000000..751d461
 +capabilities = ["registries"]
 diff --git a/extras/mods/ultimate/src/config.rs b/extras/mods/ultimate/src/config.rs
 new file mode 100644
-index 0000000..a494771
+index 0000000..0833ce3
 --- /dev/null
 +++ b/extras/mods/ultimate/src/config.rs
-@@ -0,0 +1,526 @@
+@@ -0,0 +1,547 @@
 +//! The settings: `ultimate-client.json` in the game folder, which Blockintouch's Horizon Setup also
 +//! edits before a launch. Every feature is off by default. The values live in one `Settings`
 +//! (plain data, copied out in a few nanoseconds by the hooks that draw); the file is read once and
@@ -568,9 +576,16 @@ index 0000000..a494771
 +fn load() {
 +    let mut s = Settings::default();
 +    let mut others = Vec::new();
++    crate::module::reset_all();
++    crate::gate::reset();
++    crate::hudpos::reset();
 +    if let Ok(text) = std::fs::read_to_string(path()) {
 +        for (key, value) in json::parse(&text) {
-+            if !s.take(&key, &value) {
++            let taken = s.take(&key, &value)
++                || crate::module::take(&key, &value)
++                || crate::gate::take(&key, &value)
++                || crate::hudpos::take(&key, &value);
++            if !taken {
 +                others.push((key, value));
 +            }
 +        }
@@ -612,7 +627,21 @@ index 0000000..a494771
 +        *s
 +    };
 +    publish(&s);
++    write(&s);
++}
++
++/// Saves the file as it stands (after a module's or the gate's change).
++pub fn save() {
++    LOAD.call_once(load);
++    let s = get();
++    write(&s);
++}
++
++fn write(s: &Settings) {
 +    let mut pairs = s.pairs();
++    crate::gate::pairs(&mut pairs);
++    crate::module::pairs(&mut pairs);
++    crate::hudpos::pairs(&mut pairs);
 +    pairs.extend(lock(&OTHERS).iter().cloned());
 +    let text = json::write(&pairs);
 +    let path = path();
@@ -739,12 +768,839 @@ index 0000000..3e249a8
 +    }
 +    draw.triangles(&tris);
 +}
+diff --git a/extras/mods/ultimate/src/gate.rs b/extras/mods/ultimate/src/gate.rs
+new file mode 100644
+index 0000000..d393274
+--- /dev/null
++++ b/extras/mods/ultimate/src/gate.rs
+@@ -0,0 +1,215 @@
++//! Where the Anarchy modules may run. They are hacks for anarchy servers (where hacks are allowed)
++//! and single player, so they sit behind three things:
++//!
++//! - **Anarchy mode**, a one-time switch (the in-game menu or Blockintouch's Client features).
++//!   Off, the Anarchy group isn't even shown.
++//! - **Single player and LAN** are always allowed.
++//! - **A server** must be on the player's anarchy list (`anarchy.servers`). Joining one that isn't
++//!   warns once ("Hacks get you banned on most servers") and holds the modules off until the
++//!   player confirms that server in the click GUI.
++//!
++//! Nothing here hides the client: the brand stays Horizon's and nothing is sent to evade a
++//! server's anti-cheat.
++use std::sync::Mutex;
++use std::sync::atomic::{AtomicBool, Ordering};
++
++static MODE: AtomicBool = AtomicBool::new(false);
++static ALLOWED: AtomicBool = AtomicBool::new(false);
++/// Confirmed servers (lower case `host[:port]`), as `anarchy.servers` keeps them.
++static SERVERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub enum Place {
++    /// The title screen, or the world still loading.
++    #[default]
++    Nowhere,
++    /// Single player or a LAN world this game hosts or joined on the local network.
++    Local,
++    /// A server, by its address.
++    Server(String),
++}
++
++struct Here {
++    place: Place,
++    /// Warned about this server already (once per join).
++    warned: bool,
++}
++
++static HERE: Mutex<Here> = Mutex::new(Here { place: Place::Nowhere, warned: false });
++
++fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
++    m.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// Anarchy mode is on.
++#[inline]
++pub fn mode() -> bool {
++    MODE.load(Ordering::Relaxed)
++}
++
++/// Anarchy modules may run here and now.
++#[inline]
++pub fn allowed() -> bool {
++    ALLOWED.load(Ordering::Relaxed)
++}
++
++pub fn set_mode(on: bool) {
++    MODE.store(on, Ordering::Relaxed);
++    recompute();
++    crate::config::save();
++}
++
++/// Where the game is now.
++pub fn place() -> Place {
++    lock(&HERE).place.clone()
++}
++
++/// The server's key in the list: its address, lower case, without a default port.
++fn key(address: &str) -> String {
++    let a = address.trim().to_ascii_lowercase();
++    a.strip_suffix(":25565").map(str::to_owned).unwrap_or(a)
++}
++
++pub fn listed(address: &str) -> bool {
++    let k = key(address);
++    lock(&SERVERS).iter().any(|s| *s == k)
++}
++
++/// Adds the server the game is on to the anarchy list (the player confirmed it).
++pub fn confirm_here() {
++    if let Place::Server(a) = place() {
++        let k = key(&a);
++        {
++            let mut list = lock(&SERVERS);
++            if !list.contains(&k) {
++                list.push(k);
++            }
++        }
++        recompute();
++        crate::config::save();
++    }
++}
++
++/// Takes the server the game is on off the list.
++pub fn forget_here() {
++    if let Place::Server(a) = place() {
++        let k = key(&a);
++        lock(&SERVERS).retain(|s| *s != k);
++        recompute();
++        crate::config::save();
++    }
++}
++
++fn recompute() {
++    let ok = mode()
++        && match &lock(&HERE).place {
++            Place::Nowhere | Place::Local => true,
++            Place::Server(a) => listed(a),
++        };
++    if ALLOWED.swap(ok, Ordering::Relaxed) != ok {
++        crate::module::changed();
++    }
++}
++
++/// Once a client tick: follows where the game is, and warns on joining a server that isn't on
++/// the list while Anarchy mode is on and an anarchy module is switched on.
++pub fn tick(host: &mut dyn mod_api::ClientHost) {
++    let now = match host.client_session().client_server() {
++        None => Place::Nowhere,
++        Some(s) if s.integrated_local => Place::Local,
++        Some(s) => match s.address {
++            Some(a) if !a.is_empty() => Place::Server(a),
++            // A server reached some way with no address (a LAN game joined by the list).
++            _ => Place::Local,
++        },
++    };
++    let warn = {
++        let mut here = lock(&HERE);
++        if here.place != now {
++            here.place = now.clone();
++            here.warned = false;
++        }
++        let blocked = matches!(&now, Place::Server(a) if !listed(a));
++        let any = crate::modules::all()
++            .iter()
++            .any(|m| m.def().cat.is_anarchy() && m.def().enabled());
++        if blocked && mode() && any && !here.warned {
++            here.warned = true;
++            true
++        } else {
++            false
++        }
++    };
++    recompute();
++    if warn {
++        let toast = mod_api::ModToast::new(mod_api::Text::literal(
++            "Hacks get you banned on most servers",
++        ))
++        .description(mod_api::Text::literal(
++            "Anarchy modules are off here. Confirm this server in the Ultimate Client menu if hacks are allowed.",
++        ))
++        .display_time(10_000)
++        .token("ultimate_client.anarchy");
++        let _ = host.add_toast(toast);
++        let _ = host.chat_line(mod_api::Text::literal(
++            "[Ultimate Client] Hacks get you banned on most servers. Anarchy modules stay off on this server unless you confirm it in the menu (Anarchy tab).",
++        ));
++    }
++}
++
++// ---- The file ----
++
++pub fn pairs(out: &mut Vec<(String, crate::json::Value)>) {
++    use crate::json::Value;
++    out.push(("anarchy.mode".into(), Value::Bool(mode())));
++    let list = lock(&SERVERS).join(",");
++    out.push(("anarchy.servers".into(), Value::Str(list)));
++}
++
++pub fn reset() {
++    MODE.store(false, Ordering::Relaxed);
++    lock(&SERVERS).clear();
++    recompute();
++}
++
++pub fn take(key: &str, v: &crate::json::Value) -> bool {
++    match key {
++        "anarchy.mode" => {
++            if let Some(b) = v.as_bool() {
++                MODE.store(b, Ordering::Relaxed);
++                recompute();
++            }
++            true
++        }
++        "anarchy.servers" => {
++            if let Some(s) = v.as_str() {
++                let mut list = lock(&SERVERS);
++                list.clear();
++                for a in s.split([',', '\n', ' ']) {
++                    let k = key_of(a);
++                    if !k.is_empty() && !list.contains(&k) {
++                        list.push(k);
++                    }
++                }
++            }
++            recompute();
++            true
++        }
++        _ => false,
++    }
++}
++
++fn key_of(a: &str) -> String {
++    key(a)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_default_port_is_the_same_server() {
++        assert_eq!(key("Play.Example.net:25565"), "play.example.net");
++        assert_eq!(key("play.example.net:25570"), "play.example.net:25570");
++    }
++}
+diff --git a/extras/mods/ultimate/src/gui.rs b/extras/mods/ultimate/src/gui.rs
+new file mode 100644
+index 0000000..01b61aa
+--- /dev/null
++++ b/extras/mods/ultimate/src/gui.rs
+@@ -0,0 +1,600 @@
++//! The click GUI and the HUD editor: the mod's own screen, drawn with its draw context and
++//! worked by touch (a tap is a left click, a finger's drag a drag) as much as by mouse.
++//!
++//! Click GUI: categories on the left, their modules on the right; a module's switch on its row,
++//! its settings under it once its name is tapped. The Anarchy tab holds Anarchy mode and this
++//! server's confirmation.
++//!
++//! HUD editor: the HUD as it plays, every box outlined; drag a box to place it, tap it with two
++//! fingers or right-click it to send it back to its corner.
++//!
++//! Opened by its key (Right Shift), its touch button, or the pause menu's "Ultimate Client" page.
++use crate::gate;
++use crate::module::{Cat, Def, Kind, Setting};
++use mod_api::{ClientHost, DrawContext};
++use std::sync::Mutex;
++use std::sync::atomic::{AtomicBool, Ordering};
++
++/// The click GUI's key mapping id (registered by the mod).
++pub const KEY: &str = "menu";
++pub const DEFAULT_KEY: &str = "key.keyboard.right.shift";
++
++static OPEN_REQUEST: AtomicBool = AtomicBool::new(false);
++static CLOSE_REQUEST: AtomicBool = AtomicBool::new(false);
++/// The HUD editor is the screen shown (the HUD then draws there, not under it).
++static EDITING: AtomicBool = AtomicBool::new(false);
++static TRIES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++
++/// Asks for the GUI at the next client tick (from anywhere: a page button, a key).
++pub fn request_open(editor: bool) {
++    lock().mode = if editor { Mode::Editor } else { Mode::Modules };
++    EDITING.store(editor, Ordering::Relaxed);
++    OPEN_REQUEST.store(true, Ordering::Release);
++}
++
++pub fn editing() -> bool {
++    EDITING.load(Ordering::Relaxed)
++}
++
++/// Opens or closes the screen as asked: at the start of a client tick.
++pub fn tick(host: &mut dyn ClientHost) {
++    if host.consume_click(crate::ID, KEY) {
++        if host.mod_screen() == Some(crate::ID) {
++            CLOSE_REQUEST.store(true, Ordering::Release);
++        } else if host.playing() {
++            request_open(false);
++        }
++    }
++    if CLOSE_REQUEST.swap(false, Ordering::AcqRel) {
++        host.mod_screen_close(crate::ID);
++    }
++    if OPEN_REQUEST.swap(false, Ordering::AcqRel) {
++        if host.mod_screen() != Some(crate::ID) && host.current_screen().is_some() {
++            // The pause menu (or another screen) first: one screen at a time.
++            let _ = host.close_screen();
++        }
++        if host.mod_screen_open(crate::ID) {
++            TRIES.store(0, Ordering::Relaxed);
++        } else if TRIES.fetch_add(1, Ordering::Relaxed) < 5 {
++            // The closed screen may go only at the tick's end: again next tick.
++            OPEN_REQUEST.store(true, Ordering::Release);
++        } else {
++            TRIES.store(0, Ordering::Relaxed);
++            EDITING.store(false, Ordering::Relaxed);
++        }
++    }
++    if host.mod_screen() != Some(crate::ID) {
++        EDITING.store(false, Ordering::Relaxed);
++        lock().drag = Drag::None;
++    }
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Mode {
++    Modules,
++    Editor,
++}
++
++/// What a tap on a region does.
++#[derive(Clone, Copy, PartialEq)]
++enum Hit {
++    None,
++    Tab(Mode),
++    Close,
++    Cat(usize),
++    /// The Anarchy tab (its own page).
++    Anarchy,
++    Toggle(usize),
++    Expand(usize),
++    /// Module, setting, and the slider's track `[x, w]` for a number.
++    Setting(usize, usize, [f32; 2]),
++    Reset(usize),
++    AnarchyMode,
++    Confirm,
++    Forget,
++    ResetHud,
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum Drag {
++    None,
++    /// Scrolling the module list: the pointer's last y.
++    List,
++    /// A number's slider.
++    Slider(usize, usize, [f32; 2]),
++    /// A HUD box: its key and the grab point inside it.
++    Box(&'static str, [f32; 2]),
++}
++
++const REGIONS: usize = 160;
++
++struct Gui {
++    mode: Mode,
++    /// Selected category (index in `Cat::ALL`), or `None` for the Anarchy page.
++    cat: Option<usize>,
++    /// The module whose settings are open (index in `modules::ALL`).
++    open: Option<usize>,
++    scroll: f32,
++    /// Content height of the list last frame, for the scroll's end.
++    content: f32,
++    list_rect: [f32; 4],
++    regions: [([f32; 4], Hit); REGIONS],
++    count: usize,
++    drag: Drag,
++    /// Reused text buffer.
++    buf: String,
++}
++
++static GUI: Mutex<Gui> = Mutex::new(Gui {
++    mode: Mode::Modules,
++    cat: Some(0),
++    open: None,
++    scroll: 0.0,
++    content: 0.0,
++    list_rect: [0.0; 4],
++    regions: [([0.0; 4], Hit::None); REGIONS],
++    count: 0,
++    drag: Drag::None,
++    buf: String::new(),
++});
++
++fn lock() -> std::sync::MutexGuard<'static, Gui> {
++    GUI.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++impl Gui {
++    fn region(&mut self, rect: [f32; 4], hit: Hit) {
++        if self.count < REGIONS {
++            self.regions[self.count] = (rect, hit);
++            self.count += 1;
++        }
++    }
++
++    fn hit(&self, at: [f32; 2]) -> Hit {
++        self.regions[..self.count]
++            .iter()
++            .rev()
++            .find(|(r, _)| inside(*r, at))
++            .map(|(_, h)| *h)
++            .unwrap_or(Hit::None)
++    }
++}
++
++fn inside(r: [f32; 4], at: [f32; 2]) -> bool {
++    at[0] >= r[0] && at[0] < r[0] + r[2] && at[1] >= r[1] && at[1] < r[1] + r[3]
++}
++
++// ---- Colours ----
++
++const BG: u32 = 0xD0101418;
++const PANEL: u32 = 0xE0181C22;
++const ROW: u32 = 0x20FFFFFF;
++const ROW_ON: u32 = 0x5048C774;
++const ACCENT: u32 = 0xFF48C774;
++const WARN: u32 = 0xFFFFB020;
++const TEXT: u32 = 0xFFFFFFFF;
++const DIM: u32 = 0xFFA0A8B0;
++const OFF: u32 = 0xFF4A5058;
++
++/// Height of a row: tall enough for a finger at the usual GUI scales.
++const ROW_H: f32 = 22.0;
++const SET_H: f32 = 18.0;
++
++fn pill(draw: &mut dyn DrawContext, x: f32, y: f32, on: bool) {
++    draw.fill([x, y, 22.0, 10.0], if on { ACCENT } else { OFF });
++    let k = if on { x + 13.0 } else { x + 1.0 };
++    draw.fill([k, y + 1.0, 8.0, 8.0], TEXT);
++}
++
++fn button(draw: &mut dyn DrawContext, r: [f32; 4], label: &str, active: bool) {
++    draw.fill(r, if active { ACCENT } else { 0x40FFFFFF });
++    let w = draw.text_width(label);
++    draw.text(label, [r[0] + (r[2] - w) / 2.0, r[1] + (r[3] - 8.0) / 2.0], TEXT, false);
++}
++
++/// The visible categories: the legit ones, and the Anarchy ones with Anarchy mode on.
++fn cats() -> impl Iterator<Item = (usize, Cat)> {
++    let mode = gate::mode();
++    Cat::ALL.into_iter().enumerate().filter(move |(_, c)| mode || !c.is_anarchy())
++}
++
++/// Draws the screen, if it's ours.
++pub fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
++    if host.mod_screen() != Some(crate::ID) {
++        return;
++    }
++    let mut g = lock();
++    g.count = 0;
++    let [w, h] = draw.size();
++    match g.mode {
++        Mode::Modules => modules_page(&mut g, draw, w, h),
++        Mode::Editor => editor_page(&mut g, draw, w, h),
++    }
++}
++
++fn top_bar(g: &mut Gui, draw: &mut dyn DrawContext, x: f32, y: f32, w: f32) {
++    draw.text("Ultimate Client", [x + 6.0, y + 7.0], TEXT, true);
++    let bw = 62.0;
++    let mut bx = x + w - 3.0 * (bw + 4.0);
++    for (label, hit, active) in [
++        ("Modules", Hit::Tab(Mode::Modules), g.mode == Mode::Modules),
++        ("HUD editor", Hit::Tab(Mode::Editor), g.mode == Mode::Editor),
++        ("Close", Hit::Close, false),
++    ] {
++        let r = [bx, y + 2.0, bw, 18.0];
++        button(draw, r, label, active);
++        g.region(r, hit);
++        bx += bw + 4.0;
++    }
++}
++
++fn modules_page(g: &mut Gui, draw: &mut dyn DrawContext, w: f32, h: f32) {
++    let pw = (w - 16.0).min(520.0);
++    let ph = (h - 16.0).max(120.0);
++    let px = ((w - pw) / 2.0).floor();
++    let py = ((h - ph) / 2.0).floor();
++    draw.fill([px, py, pw, ph], BG);
++    top_bar(g, draw, px, py, pw);
++
++    // Categories.
++    let side = 92.0;
++    let mut cy = py + 26.0;
++    for (i, c) in cats() {
++        let r = [px + 4.0, cy, side - 8.0, 20.0];
++        let active = g.cat == Some(i);
++        draw.fill(r, if active { ROW_ON } else { PANEL });
++        let color = if c.is_anarchy() { WARN } else { TEXT };
++        draw.text(c.name(), [r[0] + 6.0, r[1] + 6.0], color, false);
++        g.region(r, Hit::Cat(i));
++        cy += 22.0;
++    }
++    let r = [px + 4.0, cy + 4.0, side - 8.0, 20.0];
++    draw.fill(r, if g.cat.is_none() { ROW_ON } else { PANEL });
++    draw.text("Anarchy", [r[0] + 6.0, r[1] + 6.0], WARN, false);
++    g.region(r, Hit::Anarchy);
++
++    // The list.
++    let lx = px + side;
++    let ly = py + 26.0;
++    let lw = pw - side - 4.0;
++    let lh = ph - 30.0;
++    g.list_rect = [lx, ly, lw, lh];
++    draw.fill([lx, ly, lw, lh], PANEL);
++    let clipped = draw.push_clip([lx, ly, lw, lh]).is_ok();
++    let max_scroll = (g.content - lh).max(0.0);
++    g.scroll = g.scroll.clamp(0.0, max_scroll);
++    let top = ly + 2.0 - g.scroll;
++    let end = match g.cat {
++        Some(ci) => list(g, draw, Cat::ALL[ci], lx, top, lw, ly, ly + lh),
++        None => anarchy_page(g, draw, lx, top, lw),
++    };
++    g.content = end - top + 4.0;
++    if clipped {
++        let _ = draw.pop_clip();
++    }
++    // The scroll bar.
++    if g.content > lh {
++        let bar = (lh * lh / g.content).max(12.0);
++        let by = ly + (lh - bar) * (g.scroll / (g.content - lh));
++        draw.fill([lx + lw - 2.0, by, 2.0, bar], 0x80FFFFFF);
++    }
++}
++
++/// The modules of `cat`, from `y`; returns where it ended. Regions only for visible rows.
++fn list(
++    g: &mut Gui,
++    draw: &mut dyn DrawContext,
++    cat: Cat,
++    x: f32,
++    mut y: f32,
++    w: f32,
++    clip_top: f32,
++    clip_bottom: f32,
++) -> f32 {
++    let visible = |y: f32, h: f32| y + h > clip_top && y < clip_bottom;
++    if cat.is_anarchy() && !gate::allowed() {
++        if visible(y, 20.0) {
++            draw.text("Held off here: see the Anarchy tab.", [x + 6.0, y + 6.0], WARN, false);
++        }
++        y += 20.0;
++    }
++    let all = crate::modules::all();
++    let mut buf = std::mem::take(&mut g.buf);
++    for (i, m) in all.iter().enumerate() {
++        let d = m.def();
++        if d.cat != cat {
++            continue;
++        }
++        if visible(y, ROW_H) {
++            let row = [x + 2.0, y, w - 6.0, ROW_H - 2.0];
++            draw.fill(row, if d.enabled() { ROW_ON } else { ROW });
++            draw.text(d.name, [x + 6.0, y + 3.0], TEXT, false);
++            draw.text_scaled(d.desc, [x + 6.0, y + 12.5], DIM, false, 0.75);
++            let px = x + w - 32.0;
++            pill(draw, px, y + 5.0, d.enabled());
++            g.region([x + 2.0, y, w - 44.0, ROW_H - 2.0], Hit::Expand(i));
++            g.region([px - 8.0, y, 38.0, ROW_H - 2.0], Hit::Toggle(i));
++        }
++        y += ROW_H;
++        if g.open == Some(i) {
++            y = settings(g, draw, &mut buf, i, d, x, y, w, &visible);
++        }
++    }
++    g.buf = buf;
++    y
++}
++
++fn settings(
++    g: &mut Gui,
++    draw: &mut dyn DrawContext,
++    buf: &mut String,
++    i: usize,
++    d: &'static Def,
++    x: f32,
++    mut y: f32,
++    w: f32,
++    visible: &dyn Fn(f32, f32) -> bool,
++) -> f32 {
++    let sx = x + 12.0;
++    let sw = w - 18.0;
++    for (j, s) in d.settings.iter().enumerate() {
++        if visible(y, SET_H) {
++            draw.fill([sx, y, sw, SET_H - 2.0], 0x30000000);
++            draw.text(s.name, [sx + 4.0, y + 4.0], DIM, false);
++            setting_value(g, draw, buf, i, j, s, sx, y, sw);
++        }
++        y += SET_H;
++    }
++    if visible(y, SET_H) {
++        let r = [sx, y, 60.0, SET_H - 2.0];
++        button(draw, r, "Defaults", false);
++        g.region(r, Hit::Reset(i));
++    }
++    y + SET_H + 2.0
++}
++
++fn setting_value(
++    g: &mut Gui,
++    draw: &mut dyn DrawContext,
++    buf: &mut String,
++    i: usize,
++    j: usize,
++    s: &Setting,
++    sx: f32,
++    y: f32,
++    sw: f32,
++) {
++    let right = sx + sw - 4.0;
++    match s.kind {
++        Kind::Bool => {
++            pill(draw, right - 22.0, y + 3.0, s.on());
++            g.region([right - 40.0, y, 44.0, SET_H - 2.0], Hit::Setting(i, j, [0.0; 2]));
++        }
++        Kind::Num { min, max, .. } => {
++            let track_w = (sw * 0.4).clamp(50.0, 140.0);
++            let tx = right - track_w;
++            let t = if max > min { (s.get() - min) / (max - min) } else { 0.0 };
++            draw.fill([tx, y + 7.0, track_w, 2.0], OFF);
++            draw.fill([tx, y + 7.0, track_w * t, 2.0], ACCENT);
++            draw.fill([tx + track_w * t - 2.0, y + 3.0, 4.0, 10.0], TEXT);
++            s.text(buf);
++            let tw = draw.text_width(buf);
++            draw.text(buf, [tx - tw - 6.0, y + 4.0], TEXT, false);
++            g.region([tx - 4.0, y, track_w + 8.0, SET_H - 2.0], Hit::Setting(i, j, [tx, track_w]));
++        }
++        Kind::Choice(_) => {
++            s.text(buf);
++            let tw = draw.text_width(buf);
++            let r = [right - tw - 12.0, y + 1.0, tw + 12.0, SET_H - 4.0];
++            draw.fill(r, 0x40FFFFFF);
++            draw.text(buf, [r[0] + 6.0, y + 4.0], TEXT, false);
++            g.region([r[0] - 10.0, y, r[2] + 14.0, SET_H - 2.0], Hit::Setting(i, j, [0.0; 2]));
++        }
++    }
++}
++
++fn anarchy_page(g: &mut Gui, draw: &mut dyn DrawContext, x: f32, mut y: f32, w: f32) -> f32 {
++    let line = |draw: &mut dyn DrawContext, y: &mut f32, text: &str, color: u32| {
++        draw.text(text, [x + 6.0, *y + 4.0], color, false);
++        *y += 12.0;
++    };
++    line(draw, &mut y, "Anarchy mode", WARN);
++    line(draw, &mut y, "Hack modules (movement, combat, render, world) for anarchy", DIM);
++    line(draw, &mut y, "servers where hacks are allowed, and single player.", DIM);
++    line(draw, &mut y, "Hacks get you banned on most servers.", WARN);
++    y += 4.0;
++    let r = [x + 6.0, y, 150.0, 20.0];
++    button(
++        draw,
++        r,
++        if gate::mode() { "Anarchy mode: On" } else { "Turn on Anarchy mode" },
++        gate::mode(),
++    );
++    g.region(r, Hit::AnarchyMode);
++    y += 26.0;
++    if !gate::mode() {
++        return y;
++    }
++    match gate::place() {
++        gate::Place::Nowhere => line(draw, &mut y, "Not in a world.", DIM),
++        gate::Place::Local => line(draw, &mut y, "Single player / LAN: always allowed.", ACCENT),
++        gate::Place::Server(address) => {
++            let mut buf = std::mem::take(&mut g.buf);
++            buf.clear();
++            buf.push_str("Server: ");
++            buf.push_str(&address);
++            line(draw, &mut y, &buf, TEXT);
++            g.buf = buf;
++            if gate::allowed() {
++                line(draw, &mut y, "On your anarchy list: modules allowed.", ACCENT);
++                let r = [x + 6.0, y + 2.0, 150.0, 20.0];
++                button(draw, r, "Remove from the list", false);
++                g.region(r, Hit::Forget);
++            } else {
++                line(draw, &mut y, "Not on your anarchy list: modules held off.", WARN);
++                line(draw, &mut y, "Only confirm if this server allows hacks.", DIM);
++                let r = [x + 6.0, y + 2.0, 200.0, 20.0];
++                button(draw, r, "Hacks are allowed here: confirm", false);
++                g.region(r, Hit::Confirm);
++            }
++            y += 26.0;
++        }
++    }
++    let _ = w;
++    y
++}
++
++fn editor_page(g: &mut Gui, draw: &mut dyn DrawContext, w: f32, _h: f32) {
++    // The HUD itself is drawn by `lib.rs` before this (it skips its own pass while editing).
++    crate::hudpos::visible(|_, r, moved| {
++        let c = if moved { ACCENT } else { 0xC0FFFFFF };
++        draw.fill([r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, 1.0], c);
++        draw.fill([r[0] - 1.0, r[1] + r[3], r[2] + 2.0, 1.0], c);
++        draw.fill([r[0] - 1.0, r[1], 1.0, r[3]], c);
++        draw.fill([r[0] + r[2], r[1], 1.0, r[3]], c);
++    });
++    let bw = 280.0_f32.min(w - 8.0);
++    let bx = ((w - bw) / 2.0).floor();
++    draw.fill([bx, 2.0, bw, 22.0], BG);
++    top_bar(g, draw, bx, 2.0, bw);
++    let r = [bx, 26.0, bw, 16.0];
++    draw.fill(r, 0x90101418);
++    draw.text_scaled(
++        "Drag a box to move it. Right-click (two-finger tap) a box: back to its corner.",
++        [bx + 4.0, 31.0],
++        DIM,
++        false,
++        0.75,
++    );
++    let r = [bx + bw - 70.0, 44.0, 70.0, 16.0];
++    button(draw, r, "Reset all", false);
++    g.region(r, Hit::ResetHud);
++}
++
++// ---- Input ----
++
++/// A press over the screen. True when it was ours (cancel the screen's own handling).
++pub fn press(host: &dyn ClientHost, at: [f32; 2], button: i32, screen: [f32; 2]) -> bool {
++    if host.mod_screen() != Some(crate::ID) {
++        return false;
++    }
++    let mut g = lock();
++    let hit = g.hit(at);
++    let back = button == 1;
++    match hit {
++        Hit::None => {
++            if g.mode == Mode::Editor {
++                if let Some((key, rect)) = crate::hudpos::hit(at) {
++                    if back {
++                        crate::hudpos::clear(key);
++                        crate::hudpos::save();
++                    } else {
++                        g.drag = Drag::Box(key, [at[0] - rect[0], at[1] - rect[1]]);
++                    }
++                }
++            } else if inside(g.list_rect, at) {
++                g.drag = Drag::List;
++            }
++        }
++        Hit::Tab(mode) => {
++            g.mode = mode;
++            EDITING.store(mode == Mode::Editor, Ordering::Relaxed);
++        }
++        Hit::Close => CLOSE_REQUEST.store(true, Ordering::Release),
++        Hit::Cat(i) => {
++            if g.cat != Some(i) {
++                g.cat = Some(i);
++                g.scroll = 0.0;
++                g.open = None;
++            }
++        }
++        Hit::Anarchy => {
++            g.cat = None;
++            g.scroll = 0.0;
++        }
++        Hit::Toggle(i) => crate::modules::all()[i].def().toggle(),
++        Hit::Expand(i) => {
++            g.open = if g.open == Some(i) { None } else { Some(i) };
++            if crate::modules::all()[i].def().settings.is_empty() {
++                // Nothing to show: the row's tap switches it.
++                g.open = None;
++                crate::modules::all()[i].def().toggle();
++            }
++        }
++        Hit::Setting(i, j, track) => {
++            let s = crate::modules::all()[i].def().settings[j];
++            match s.kind {
++                Kind::Bool => s.set(if s.on() { 0.0 } else { 1.0 }),
++                Kind::Choice(opts) => {
++                    let n = opts.len().max(1);
++                    let v = s.index();
++                    let next = if back { (v + n - 1) % n } else { (v + 1) % n };
++                    s.set(next as f32);
++                }
++                Kind::Num { .. } => {
++                    slide(s, at[0], track);
++                    g.drag = Drag::Slider(i, j, track);
++                }
++            }
++        }
++        Hit::Reset(i) => crate::modules::all()[i].def().reset(),
++        Hit::AnarchyMode => gate::set_mode(!gate::mode()),
++        Hit::Confirm => gate::confirm_here(),
++        Hit::Forget => gate::forget_here(),
++        Hit::ResetHud => {
++            crate::hudpos::clear_all();
++            crate::hudpos::save();
++        }
++    }
++    let _ = screen;
++    true
++}
++
++fn slide(s: &Setting, x: f32, track: [f32; 2]) {
++    if let Kind::Num { min, max, .. } = s.kind
++        && track[1] > 0.0
++    {
++        let t = ((x - track[0]) / track[1]).clamp(0.0, 1.0);
++        // Not saved on every step of a drag: on release.
++        s.set_quiet(min + t * (max - min));
++    }
++}
++
++/// A drag over the screen, to `at` by `delta`.
++pub fn drag(host: &dyn ClientHost, at: [f32; 2], delta: [f32; 2], screen: [f32; 2]) -> bool {
++    if host.mod_screen() != Some(crate::ID) {
++        return false;
++    }
++    let mut g = lock();
++    match g.drag {
++        Drag::None => {}
++        Drag::List => g.scroll -= delta[1],
++        Drag::Slider(i, j, track) => slide(crate::modules::all()[i].def().settings[j], at[0], track),
++        Drag::Box(key, grab) => crate::hudpos::set(key, [at[0] - grab[0], at[1] - grab[1]], screen),
++    }
++    true
++}
++
++/// A release: ends a drag and saves what it changed.
++pub fn release(host: &dyn ClientHost) -> bool {
++    if host.mod_screen() != Some(crate::ID) {
++        return false;
++    }
++    let mut g = lock();
++    let was = std::mem::replace(&mut g.drag, Drag::None);
++    drop(g);
++    if matches!(was, Drag::Slider(..) | Drag::Box(..)) {
++        crate::config::save();
++    }
++    true
++}
++
++/// The wheel over the screen.
++pub fn scroll(host: &dyn ClientHost, dy: f32) -> bool {
++    if host.mod_screen() != Some(crate::ID) {
++        return false;
++    }
++    lock().scroll -= dy * 24.0;
++    true
++}
++
 diff --git a/extras/mods/ultimate/src/hud.rs b/extras/mods/ultimate/src/hud.rs
 new file mode 100644
-index 0000000..6e1b971
+index 0000000..33e0fd1
 --- /dev/null
 +++ b/extras/mods/ultimate/src/hud.rs
-@@ -0,0 +1,361 @@
+@@ -0,0 +1,434 @@
 +//! The HUDs, drawn after the game's HUD each frame. Each sits in a corner and stacks with the
 +//! game's and other mods' boxes (`Corners`), giving way to F3 where it takes a corner. A frame
 +//! formats its lines into one reused buffer and draws a few quads per box: no allocation.
@@ -759,11 +1615,71 @@ index 0000000..6e1b971
 +const ICON: f32 = 16.0;
 +
 +#[derive(Clone, Copy)]
-+struct Style {
-+    ink: u32,
++#[derive(Clone, Copy)]
++pub struct Style {
++    pub ink: u32,
 +    shadow: bool,
 +    background: u32,
 +    glass: bool,
++}
++
++impl Style {
++    /// The HUD style the settings choose.
++    pub fn of(s: &Settings) -> Self {
++        let alpha = (u32::from(s.opacity) * 255 / 100) << 24;
++        Style {
++            ink: COLORS[usize::from(s.text_color) % COLORS.len()].0,
++            shadow: s.shadow,
++            background: alpha,
++            glass: s.glass,
++        }
++    }
++}
++
++/// A module's text HUD: `text` (lines split by `\n`) in a box with the HUD style, in `corner`
++/// (stacked with the others there) or where the HUD editor put box `key`. Returns its rectangle.
++pub fn module_box(
++    host: &dyn ClientHost,
++    draw: &mut dyn DrawContext,
++    corners: &mut Corners,
++    corner: Corner,
++    key: &'static str,
++    text: &str,
++) -> Option<[f32; 4]> {
++    if text.is_empty() || !host.native_corner_shown(corner) {
++        return None;
++    }
++    let style = Style::of(&crate::config::get());
++    let (mut w, mut n) = (0.0f32, 0usize);
++    for l in text.split('\n') {
++        w = w.max(draw.text_width(l));
++        n += 1;
++    }
++    let (bw, bh) = (w + PAD * 2.0, LINE * n as f32 + PAD);
++    let (x, y) = spot(draw, corners, corner, key, bw, bh);
++    panel(draw, [x, y, bw, bh], style);
++    for (i, l) in text.split('\n').enumerate() {
++        draw.text(l, [x + PAD, y + PAD + LINE * i as f32], style.ink, style.shadow);
++    }
++    Some([x, y, bw, bh])
++}
++
++/// A box of `w`×`h` for a module that draws its own content (keystrokes, a minimap): its
++/// spot, with the HUD style's panel already drawn. Returns its top-left.
++pub fn module_panel(
++    draw: &mut dyn DrawContext,
++    corners: &mut Corners,
++    corner: Corner,
++    key: &'static str,
++    w: f32,
++    h: f32,
++    background: bool,
++) -> (f32, f32) {
++    let (x, y) = spot(draw, corners, corner, key, w, h);
++    if background {
++        panel(draw, [x, y, w, h], Style::of(&crate::config::get()));
++    }
++    (x, y)
 +}
 +
 +fn corner(p: Place) -> Option<Corner> {
@@ -789,11 +1705,30 @@ index 0000000..6e1b971
 +}
 +
 +/// A box of `lines` (`\n`-separated) in `place`.
++/// Where a box goes: its dragged place (HUD editor), else the next spot in its corner.
++pub fn spot(
++    draw: &dyn DrawContext,
++    corners: &mut Corners,
++    c: Corner,
++    key: &'static str,
++    w: f32,
++    h: f32,
++) -> (f32, f32) {
++    let size = draw.size();
++    if crate::hudpos::moved(key) {
++        crate::hudpos::place(key, size, w, h, (0.0, 0.0))
++    } else {
++        let at = corners.place(c, w, h);
++        crate::hudpos::place(key, size, w, h, at)
++    }
++}
++
 +fn text_box(
 +    host: &dyn ClientHost,
 +    draw: &mut dyn DrawContext,
 +    corners: &mut Corners,
 +    place: Place,
++    key: &'static str,
 +    text: &str,
 +    style: Style,
 +) {
@@ -808,7 +1743,7 @@ index 0000000..6e1b971
 +        n += 1;
 +    }
 +    let (bw, bh) = (w + PAD * 2.0, LINE * n as f32 + PAD);
-+    let (x, y) = corners.place(c, bw, bh);
++    let (x, y) = spot(draw, corners, c, key, bw, bh);
 +    panel(draw, [x, y, bw, bh], style);
 +    for (i, l) in lines.enumerate() {
 +        draw.text(l, [x + PAD, y + PAD + LINE * i as f32], style.ink, style.shadow);
@@ -853,13 +1788,7 @@ index 0000000..6e1b971
 +    st: &mut State,
 +    s: &Settings,
 +) {
-+    let alpha = (u32::from(s.opacity) * 255 / 100) << 24;
-+    let style = Style {
-+        ink: COLORS[usize::from(s.text_color) % COLORS.len()].0,
-+        shadow: s.shadow,
-+        background: alpha,
-+        glass: s.glass,
-+    };
++    let style = Style::of(s);
 +    let mut line = std::mem::take(&mut st.line);
 +    let now = st.now();
 +    for hud in Hud::ALL {
@@ -953,7 +1882,7 @@ index 0000000..6e1b971
 +                let _ = write!(line, "Arrows: {}", st.arrows);
 +            }
 +        }
-+        text_box(host, draw, corners, place, &line, style);
++        text_box(host, draw, corners, place, hud.name(), &line, style);
 +    }
 +    if s.direction {
 +        compass(host, draw, style, &mut line);
@@ -988,7 +1917,7 @@ index 0000000..6e1b971
 +        w = w.max(draw.text_width(line));
 +    }
 +    let (bw, bh) = (ICON + 4.0 + w + PAD * 2.0, (ICON + 1.0) * worn as f32 + PAD);
-+    let (x, y) = corners.place(c, bw, bh);
++    let (x, y) = spot(draw, corners, c, Hud::Armor.name(), bw, bh);
 +    panel(draw, [x, y, bw, bh], style);
 +    for (i, piece) in st.armor.iter().flatten().enumerate() {
 +        let py = y + PAD + (ICON + 1.0) * i as f32;
@@ -1026,7 +1955,7 @@ index 0000000..6e1b971
 +    let _ = write!(line, "{count}");
 +    let w = draw.text_width(line);
 +    let (bw, bh) = (ICON + 4.0 + w + PAD * 2.0, ICON + PAD * 2.0);
-+    let (x, y) = corners.place(c, bw, bh);
++    let (x, y) = spot(draw, corners, c, Hud::Held.name(), bw, bh);
 +    panel(draw, [x, y, bw, bh], style);
 +    draw.gui_draw_item_with(stack, [x + PAD, y + PAD], Some(""));
 +    draw.text(line, [x + PAD + ICON + 4.0, y + PAD + 4.0], style.ink, style.shadow);
@@ -1105,6 +2034,186 @@ index 0000000..6e1b971
 +        assert_eq!(durability_color(10, 10), 0xFF00_FF00);
 +        assert_eq!(durability_color(0, 10), 0xFFFF_0000);
 +    }
++}
+diff --git a/extras/mods/ultimate/src/hudpos.rs b/extras/mods/ultimate/src/hudpos.rs
+new file mode 100644
+index 0000000..a36aecc
+--- /dev/null
++++ b/extras/mods/ultimate/src/hudpos.rs
+@@ -0,0 +1,174 @@
++//! Where each HUD box goes. A box sits in its corner (stacked with the others there) until the
++//! player drags it in the HUD editor; from then on it keeps that place, saved as `pos.<key>` =
++//! `"x,y"` in fractions of the screen so it survives a change of window or GUI scale.
++//!
++//! Every box drawn records its rectangle here, so the editor knows what is under a finger.
++use crate::json::Value;
++use std::sync::Mutex;
++
++/// Boxes the editor can know of at once.
++const MAX: usize = 64;
++
++#[derive(Clone, Copy)]
++struct Slot {
++    key: &'static str,
++    /// Dragged place, as fractions of the screen (top-left of the box).
++    pos: Option<[f32; 2]>,
++    /// Drawn this frame (or last): `[x, y, w, h]`.
++    rect: [f32; 4],
++    /// Frame number it was drawn on.
++    seen: u32,
++}
++
++struct Table {
++    slots: [Slot; MAX],
++    len: usize,
++    frame: u32,
++}
++
++const EMPTY: Slot = Slot { key: "", pos: None, rect: [0.0; 4], seen: 0 };
++
++static TABLE: Mutex<Table> = Mutex::new(Table { slots: [EMPTY; MAX], len: 0, frame: 1 });
++
++fn lock() -> std::sync::MutexGuard<'static, Table> {
++    TABLE.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++impl Table {
++    fn slot(&mut self, key: &'static str) -> Option<&mut Slot> {
++        let i = match self.slots[..self.len].iter().position(|s| s.key == key) {
++            Some(i) => i,
++            None => {
++                if self.len == MAX {
++                    return None;
++                }
++                self.slots[self.len] = Slot { key, ..EMPTY };
++                self.len += 1;
++                self.len - 1
++            }
++        };
++        Some(&mut self.slots[i])
++    }
++}
++
++/// A new frame of HUD drawing.
++pub fn begin_frame() {
++    let mut t = lock();
++    t.frame = t.frame.wrapping_add(1).max(1);
++}
++
++/// Where box `key` of `w`×`h` goes on a `screen`-sized HUD: its dragged place, or `fallback`
++/// (its corner). Records it for the editor.
++pub fn place(key: &'static str, screen: [f32; 2], w: f32, h: f32, fallback: (f32, f32)) -> (f32, f32) {
++    let mut t = lock();
++    let frame = t.frame;
++    let Some(s) = t.slot(key) else {
++        return fallback;
++    };
++    let (x, y) = match s.pos {
++        Some([fx, fy]) => (
++            (fx * screen[0]).clamp(0.0, (screen[0] - w).max(0.0)).round(),
++            (fy * screen[1]).clamp(0.0, (screen[1] - h).max(0.0)).round(),
++        ),
++        None => fallback,
++    };
++    s.rect = [x, y, w, h];
++    s.seen = frame;
++    (x, y)
++}
++
++/// Whether box `key` has a dragged place (then it doesn't take room in its corner's stack).
++pub fn moved(key: &'static str) -> bool {
++    let t = lock();
++    t.slots[..t.len].iter().any(|s| s.key == key && s.pos.is_some())
++}
++
++/// The box under `at` drawn in the last two frames, as its key and rectangle.
++pub fn hit(at: [f32; 2]) -> Option<(&'static str, [f32; 4])> {
++    let t = lock();
++    let frame = t.frame;
++    t.slots[..t.len].iter().rev().find_map(|s| {
++        let [x, y, w, h] = s.rect;
++        let fresh = frame.wrapping_sub(s.seen) <= 2;
++        (fresh && at[0] >= x && at[0] < x + w && at[1] >= y && at[1] < y + h).then_some((s.key, s.rect))
++    })
++}
++
++/// Every box drawn in the last two frames (for the editor's outlines).
++pub fn visible(mut f: impl FnMut(&'static str, [f32; 4], bool)) {
++    let t = lock();
++    let frame = t.frame;
++    for s in &t.slots[..t.len] {
++        if frame.wrapping_sub(s.seen) <= 2 {
++            f(s.key, s.rect, s.pos.is_some());
++        }
++    }
++}
++
++/// Moves box `key` to top-left `at` on a `screen`-sized HUD (not saved: see [`save`]).
++pub fn set(key: &'static str, at: [f32; 2], screen: [f32; 2]) {
++    if screen[0] <= 0.0 || screen[1] <= 0.0 {
++        return;
++    }
++    let mut t = lock();
++    if let Some(s) = t.slot(key) {
++        s.pos = Some([(at[0] / screen[0]).clamp(0.0, 1.0), (at[1] / screen[1]).clamp(0.0, 1.0)]);
++    }
++}
++
++/// Back to its corner.
++pub fn clear(key: &'static str) {
++    let mut t = lock();
++    if let Some(s) = t.slot(key) {
++        s.pos = None;
++    }
++}
++
++/// Every box back to its corner.
++pub fn clear_all() {
++    let mut t = lock();
++    let len = t.len;
++    for s in &mut t.slots[..len] {
++        s.pos = None;
++    }
++}
++
++pub fn save() {
++    crate::config::save();
++}
++
++// ---- The file ----
++
++pub fn pairs(out: &mut Vec<(String, Value)>) {
++    let t = lock();
++    for s in &t.slots[..t.len] {
++        if let Some([x, y]) = s.pos {
++            out.push((format!("pos.{}", s.key), Value::Str(format!("{x:.4},{y:.4}"))));
++        }
++    }
++}
++
++pub fn reset() {
++    clear_all();
++}
++
++pub fn take(key: &str, v: &Value) -> bool {
++    let Some(name) = key.strip_prefix("pos.") else {
++        return false;
++    };
++    let parsed = v.as_str().and_then(|s| {
++        let (x, y) = s.split_once(',')?;
++        Some([x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?])
++    });
++    if let Some(p) = parsed.filter(|p| p.iter().all(|c| c.is_finite())) {
++        let mut t = lock();
++        let len = t.len;
++        let known = t.slots[..len].iter().map(|s| s.key).find(|k| *k == name);
++        // A box not drawn yet: its key is kept for good (a few bytes, once per box).
++        let key: &'static str = known.unwrap_or_else(|| Box::leak(name.to_owned().into_boxed_str()));
++        if let Some(s) = t.slot(key) {
++            s.pos = Some(p);
++        }
++    }
++    true
 +}
 diff --git a/extras/mods/ultimate/src/json.rs b/extras/mods/ultimate/src/json.rs
 new file mode 100644
@@ -1383,10 +2492,10 @@ index 0000000..4ec9778
 +}
 diff --git a/extras/mods/ultimate/src/lib.rs b/extras/mods/ultimate/src/lib.rs
 new file mode 100644
-index 0000000..8cbd477
+index 0000000..bb5736d
 --- /dev/null
 +++ b/extras/mods/ultimate/src/lib.rs
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,399 @@
 +//! Ultimate Client in Horizon (Blockintouch): the client's HUDs, custom crosshair and zoom, compiled
 +//! into the game as a built-in client mod (`ultimate_client`), since the iPad game can load no
 +//! native or WebAssembly mod at run time. Its menu is the pause menu's "Ultimate Client" page;
@@ -1399,18 +2508,26 @@ index 0000000..8cbd477
 +
 +mod config;
 +mod crosshair;
++mod gate;
++mod gui;
 +mod hud;
++mod hudpos;
 +mod json;
 +mod menu;
++mod module;
++mod modules;
 +mod state;
 +mod zoom;
 +
 +use config::active;
 +use mod_api::{
-+    ClientHost, ClientTickPostEvent, Flow, GuiLayerPreEvent, Hooks, KeyConflictContext,
-+    KeyRegistration, ModEntry, MouseButtonPreEvent, MouseScrollingEvent, RegistrationContext,
-+    Registrar, RenderFramePreEvent, RenderGuiPostEvent, Side, TouchButtonSpec, ZoomEvent,
++    ClientHost, ClientTickPostEvent, ClientTickPreEvent, Corners, Flow, GuiLayerPreEvent, Hooks,
++    KeyConflictContext, KeyRegistration, ModEntry, MouseButtonPreEvent, MouseScrollingEvent,
++    RegistrationContext, Registrar, RenderFramePreEvent, RenderGuiPostEvent, ScreenMouseButtonPressedPreEvent,
++    ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent,
++    ScreenRenderPostEvent, Side, TouchButtonSpec, ZoomEvent,
 +};
++use module::*;
 +use std::sync::{Mutex, MutexGuard};
 +
 +/// The mod's id.
@@ -1500,11 +2617,25 @@ index 0000000..8cbd477
 +                .label("key.ultimate_client.zoom")
 +                .context(KeyConflictContext::InGame),
 +        );
++        r.register_key_mapping(
++            KeyRegistration::new(gui::KEY, gui::DEFAULT_KEY)
++                .label("key.ultimate_client.menu")
++                .context(KeyConflictContext::InGame),
++        );
++        let _ = r.register_touch_button(TouchButtonSpec::new("menu", gui::KEY, "Mods"));
 +        // The touch layout's button exists from the start only when zoom was on then.
 +        let s = config::get();
 +        if s.zoom.enabled && s.zoom.button {
 +            let _ = r.register_touch_button(TouchButtonSpec::new("zoom", zoom::KEY, "Zoom"));
 +        }
++    }
++
++    fn client_tick_pre(&self, host: &mut dyn ClientHost, _: &mut ClientTickPreEvent) {
++        let _ = config::active();
++        gate::tick(host);
++        module::refresh(host);
++        gui::tick(host);
++        module::each(|m| m.client_tick_pre(host));
 +    }
 +
 +    fn render_frame_pre(&self, _host: &mut dyn ClientHost, event: &mut RenderFramePreEvent) {
@@ -1516,16 +2647,16 @@ index 0000000..8cbd477
 +
 +    fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
 +        let bits = config::active();
-+        if bits == 0 {
-+            return;
++        if bits != 0 {
++            let s = config::get();
++            if bits & active::ZOOM != 0 {
++                self.follow_zoom(host, &s);
++            }
++            if bits & active::HUD != 0 {
++                self.state().tick(&*host, &s);
++            }
 +        }
-+        let s = config::get();
-+        if bits & active::ZOOM != 0 {
-+            self.follow_zoom(host, &s);
-+        }
-+        if bits & active::HUD != 0 {
-+            self.state().tick(&*host, &s);
-+        }
++        module::each(|m| m.client_tick_post(host));
 +    }
 +
 +    fn zoom(&self, host: &dyn ClientHost, _: &mut ZoomEvent) -> Option<mod_api::Zoom> {
@@ -1572,7 +2703,8 @@ index 0000000..8cbd477
 +    /// The custom crosshair in place of vanilla's.
 +    fn gui_layer_pre(&self, _host: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> Flow {
 +        if config::active() & active::CROSSHAIR == 0
-+            || !matches!(event.layer, "minecraft:crosshair" | "crosshair") {
++            || !matches!(event.layer, "minecraft:crosshair" | "crosshair")
++        {
 +            return Flow::Continue;
 +        }
 +        let s = config::get();
@@ -1581,20 +2713,194 @@ index 0000000..8cbd477
 +    }
 +
 +    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
-+        if config::active() & active::HUD == 0 {
++        if gui::editing() {
++            // The HUD editor draws the HUD itself, over its screen.
 +            return;
 +        }
-+        let s = config::get();
-+        let mut st = self.state();
-+        hud::draw(host, &mut *event.draw, &mut *event.corners, &mut st, &s);
++        self.draw_hud(host, &mut *event.draw, &mut *event.corners);
++    }
++
++    // ---- The GUI's screen ----
++
++    fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
++        if event.screen.id != "mod" || host.mod_screen() != Some(ID) {
++            return;
++        }
++        if gui::editing() {
++            let [w, h] = event.draw.size();
++            let mut corners = Corners::new(w, h, 0.0);
++            self.draw_hud(host, &mut *event.draw, &mut corners);
++        }
++        gui::render(host, &mut *event.draw);
++    }
++
++    fn screen_mouse_button_pressed_pre(
++        &self,
++        host: &dyn ClientHost,
++        event: &mut ScreenMouseButtonPressedPreEvent<'_>,
++    ) -> Flow {
++        if event.screen.id != "mod" {
++            return Flow::Continue;
++        }
++        let size = [event.screen.rect[2], event.screen.rect[3]];
++        if gui::press(host, event.screen.mouse, event.button, size) {
++            Flow::Cancel
++        } else {
++            Flow::Continue
++        }
++    }
++
++    fn screen_mouse_dragged_pre(
++        &self,
++        host: &dyn ClientHost,
++        event: &mut ScreenMouseDraggedPreEvent<'_>,
++    ) -> Flow {
++        if event.screen.id != "mod" {
++            return Flow::Continue;
++        }
++        let size = [event.screen.rect[2], event.screen.rect[3]];
++        if gui::drag(host, event.screen.mouse, event.delta, size) {
++            Flow::Cancel
++        } else {
++            Flow::Continue
++        }
++    }
++
++    fn screen_mouse_button_released_pre(
++        &self,
++        host: &dyn ClientHost,
++        event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
++    ) -> Flow {
++        if event.screen.id != "mod" {
++            return Flow::Continue;
++        }
++        if gui::release(host) { Flow::Cancel } else { Flow::Continue }
++    }
++
++    fn screen_mouse_scrolled_pre(
++        &self,
++        host: &dyn ClientHost,
++        event: &mut ScreenMouseScrolledPreEvent<'_>,
++    ) -> Flow {
++        if event.screen.id != "mod" {
++            return Flow::Continue;
++        }
++        if gui::scroll(host, event.scroll[1] as f32) { Flow::Cancel } else { Flow::Continue }
++    }
++
++    // ---- Modules ----
++
++    fn render_level_stage(&self, host: &dyn ClientHost, event: &mut RenderLevelStageEvent) {
++        module::each(|m| m.render_level_stage(host, event));
++    }
++
++    fn movement_input(&self, host: &dyn ClientHost, event: &mut MovementInputEvent) {
++        module::each(|m| m.movement_input(host, event));
++    }
++
++    fn local_player_moved(&self, host: &mut dyn ClientHost, event: &mut LocalPlayerMovedEvent) {
++        module::each(|m| m.local_player_moved(host, event));
++    }
++
++    fn client_packet_send(&self, host: &dyn ClientHost, event: &mut ClientPacketSendEvent) -> Flow {
++        module::each_flow(|m| m.client_packet_send(host, event))
++    }
++
++    fn client_packet(&self, host: &mut dyn ClientHost, event: &mut ClientPacketEvent) {
++        module::each(|m| m.client_packet(host, event));
++    }
++
++    fn entity_outline(&self, host: &dyn ClientHost, event: &mut EntityOutlineEvent) {
++        module::each(|m| m.entity_outline(host, event));
++    }
++
++    fn player_turn(&self, host: &dyn ClientHost, event: &mut PlayerTurnEvent) -> Flow {
++        module::each_flow(|m| m.player_turn(host, event))
++    }
++
++    fn camera_pose(&self, host: &dyn ClientHost, event: &mut CameraPoseEvent) {
++        module::each(|m| m.camera_pose(host, event));
++    }
++
++    fn compute_fov(&self, host: &dyn ClientHost, event: &mut ComputeFovEvent) {
++        module::each(|m| m.compute_fov(host, event));
++    }
++
++    fn hurt_camera(&self, host: &dyn ClientHost, event: &mut HurtCameraEvent) -> Flow {
++        module::each_flow(|m| m.hurt_camera(host, event))
++    }
++
++    fn camera_overlay_pre(&self, host: &dyn ClientHost, event: &mut CameraOverlayPreEvent) -> Flow {
++        module::each_flow(|m| m.camera_overlay_pre(host, event))
++    }
++
++    fn nausea_distortion_pre(
++        &self,
++        host: &dyn ClientHost,
++        event: &mut NauseaDistortionPreEvent,
++    ) -> Flow {
++        module::each_flow(|m| m.nausea_distortion_pre(host, event))
++    }
++
++    fn render_fog(&self, host: &dyn ClientHost, event: &mut RenderFogEvent) {
++        module::each(|m| m.render_fog(host, event));
++    }
++
++    fn render_name_tag(&self, host: &dyn ClientHost, event: &mut RenderNameTagEvent) {
++        module::each(|m| m.render_name_tag(host, event));
++    }
++
++    fn framerate_limit(&self, host: &dyn ClientHost, event: &mut FramerateLimitEvent) {
++        module::each(|m| m.framerate_limit(host, event));
++    }
++
++    fn item_tooltip(&self, host: &dyn ClientHost, event: &mut ItemTooltipEvent) {
++        module::each(|m| m.item_tooltip(host, event));
++    }
++
++    fn client_chat_received(
++        &self,
++        host: &mut dyn ClientHost,
++        event: &mut ClientChatReceivedEvent,
++    ) -> Flow {
++        module::each_flow(|m| m.client_chat_received(host, event))
++    }
++
++    fn client_living_hurt(&self, host: &mut dyn ClientHost, event: &mut ClientLivingHurtEvent) {
++        module::each(|m| m.client_living_hurt(host, event));
++    }
++
++    fn key_mapping_pre(&self, host: &mut dyn ClientHost, event: &mut KeyMappingPreEvent) -> Flow {
++        module::each_flow(|m| m.key_mapping_pre(host, event))
++    }
++
++    fn client_attack_target(
++        &self,
++        host: &mut dyn ClientHost,
++        event: &mut ClientAttackTargetEvent,
++    ) -> Flow {
++        module::each_flow(|m| m.client_attack_target(host, event))
++    }
++}
++
++impl Ultimate {
++    /// Stage 1's HUDs, then the modules' HUDs, into `corners`.
++    fn draw_hud(&self, host: &dyn ClientHost, draw: &mut dyn mod_api::DrawContext, corners: &mut Corners) {
++        hudpos::begin_frame();
++        if config::active() & active::HUD != 0 {
++            let s = config::get();
++            let mut st = self.state();
++            hud::draw(host, draw, corners, &mut st, &s);
++        }
++        module::each(|m| m.render_gui_post(host, draw, corners));
 +    }
 +}
 diff --git a/extras/mods/ultimate/src/menu.rs b/extras/mods/ultimate/src/menu.rs
 new file mode 100644
-index 0000000..6d55098
+index 0000000..8afa8e3
 --- /dev/null
 +++ b/extras/mods/ultimate/src/menu.rs
-@@ -0,0 +1,321 @@
+@@ -0,0 +1,342 @@
 +//! The menu: an "Ultimate Client" button on the pause menu opening a page of every setting, drawn
 +//! by the game with its own widgets (so it works by touch, mouse, keyboard and controller). Each
 +//! change is saved to `ultimate-client.json` at once.
@@ -1603,6 +2909,9 @@ index 0000000..6d55098
 +
 +#[derive(Clone, Copy)]
 +enum Item {
++    OpenGui,
++    OpenEditor,
++    Anarchy,
 +    Heading(&'static str),
 +    Note(&'static str),
 +    Hud(Hud),
@@ -1630,6 +2939,8 @@ index 0000000..6d55098
 +}
 +
 +const ITEMS: &[Item] = &[
++    Item::OpenGui,
++    Item::OpenEditor,
 +    Item::Note("ultimate.note"),
 +    Item::Heading("ultimate.header.hud"),
 +    Item::Hud(Hud::Fps),
@@ -1670,6 +2981,8 @@ index 0000000..6d55098
 +    Item::ZoomSensitivity,
 +    Item::ZoomToggle,
 +    Item::ZoomButton,
++    Item::Heading("ultimate.header.anarchy"),
++    Item::Anarchy,
 +];
 +
 +fn toggle(label: &'static str, on: bool) -> Row {
@@ -1717,6 +3030,9 @@ index 0000000..6d55098
 +    let c = &s.crosshair;
 +    let z = &s.zoom;
 +    match item {
++        Item::OpenGui => Row::button("ultimate.open_gui"),
++        Item::OpenEditor => Row::button("ultimate.open_editor"),
++        Item::Anarchy => toggle("ultimate.anarchy.mode", crate::gate::mode()),
 +        Item::Heading(key) => Row::Heading(key),
 +        Item::Note(key) => Row::text(horizon_hooks_text(key)).quiet(),
 +        Item::Hud(hud) => cycle(hud.label(), s.hud(hud).key()),
@@ -1794,6 +3110,7 @@ index 0000000..6d55098
 +    let z = &mut s.zoom;
 +    match item {
 +        Item::Heading(_) | Item::Note(_) => {}
++        Item::OpenGui | Item::OpenEditor | Item::Anarchy => {}
 +        Item::Hud(hud) if press => {
 +            let p = &mut s.huds[hud.index()];
 +            // From off, the first press puts it in its home corner.
@@ -1872,6 +3189,14 @@ index 0000000..6d55098
 +        let Some(item) = ITEMS.get(row).copied() else {
 +            return;
 +        };
++        match (item, &act) {
++            (Item::OpenGui, Act::Press) => return crate::gui::request_open(false),
++            (Item::OpenEditor, Act::Press) => return crate::gui::request_open(true),
++            (Item::Anarchy, Act::Press | Act::PressBack) => {
++                return crate::gate::set_mode(!crate::gate::mode());
++            }
++            _ => {}
++        }
 +        let before = config::get();
 +        let mut after = before;
 +        apply(item, &act, &mut after);
@@ -1883,6 +3208,8 @@ index 0000000..6d55098
 +    fn tooltip(&self, row: usize) -> Option<Label> {
 +        let key = match ITEMS.get(row)? {
 +            Item::Glass => "ultimate.style.glass.tooltip",
++            Item::Anarchy => "ultimate.anarchy.mode.tooltip",
++            Item::OpenGui => "ultimate.open_gui.tooltip",
 +            Item::ZoomToggle => "ultimate.zoom.toggle.tooltip",
 +            Item::ZoomButton => "ultimate.zoom.touch_button.tooltip",
 +            Item::Hud(Hud::Combo) => "ultimate.hud.combo.tooltip",
@@ -1915,6 +3242,705 @@ index 0000000..6d55098
 +        }
 +        assert_eq!(rows.len(), ITEMS.len());
 +    }
++}
+diff --git a/extras/mods/ultimate/src/module.rs b/extras/mods/ultimate/src/module.rs
+new file mode 100644
+index 0000000..075729e
+--- /dev/null
++++ b/extras/mods/ultimate/src/module.rs
+@@ -0,0 +1,538 @@
++//! The modules: every feature past Stage 1's HUDs, crosshair and zoom is one [`Module`], a static
++//! with its [`Def`] (id, name, category, settings) and the hooks it needs. A module's switch and
++//! settings live in atomics inside its `Def` and `Setting`s, so a hook reads them with one load
++//! each and nothing is looked up.
++//!
++//! Cost when off: the game's hooks first test [`any_live`] (one atomic); with modules on, a hook
++//! walks only the live ones (most players have a handful), which [`refresh`] rebuilds at the start
++//! of a client tick after a change. Nothing is allocated per frame.
++//!
++//! Anarchy modules (categories [`Cat::is_anarchy`]) are live only while [`crate::gate`] allows them:
++//! Anarchy mode switched on, and single player, LAN, or a server the player confirmed.
++use crate::json::Value;
++use mod_api::{ClientHost, Corners, DrawContext, Flow};
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
++use std::sync::{Mutex, RwLock};
++
++pub use mod_api::{
++    CameraOverlayPreEvent, CameraPoseEvent, ClientAttackTargetEvent, ClientChatReceivedEvent,
++    ClientLivingHurtEvent, ClientPacketEvent, ClientPacketSendEvent, ComputeFovEvent,
++    EntityOutlineEvent, FramerateLimitEvent, HurtCameraEvent, ItemTooltipEvent,
++    KeyMappingPreEvent, LocalPlayerMovedEvent, MovementInputEvent, NauseaDistortionPreEvent,
++    PlayerTurnEvent, RenderFogEvent, RenderLevelStageEvent, RenderNameTagEvent,
++};
++
++/// A module's group in the click GUI. The last four are the Anarchy group.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Cat {
++    Hud,
++    Pvp,
++    Visual,
++    Utility,
++    Performance,
++    Movement,
++    Combat,
++    Render,
++    World,
++}
++
++impl Cat {
++    pub const ALL: [Cat; 9] = [
++        Cat::Hud,
++        Cat::Pvp,
++        Cat::Visual,
++        Cat::Utility,
++        Cat::Performance,
++        Cat::Movement,
++        Cat::Combat,
++        Cat::Render,
++        Cat::World,
++    ];
++
++    /// Hacks: off by default, behind Anarchy mode and the server check.
++    pub const fn is_anarchy(self) -> bool {
++        matches!(self, Cat::Movement | Cat::Combat | Cat::Render | Cat::World)
++    }
++
++    pub const fn name(self) -> &'static str {
++        match self {
++            Cat::Hud => "HUD",
++            Cat::Pvp => "PvP",
++            Cat::Visual => "Visual",
++            Cat::Utility => "Utility",
++            Cat::Performance => "Performance",
++            Cat::Movement => "Movement",
++            Cat::Combat => "Combat",
++            Cat::Render => "Render",
++            Cat::World => "World",
++        }
++    }
++}
++
++/// What a setting holds.
++#[derive(Clone, Copy, Debug)]
++pub enum Kind {
++    Bool,
++    /// A number in `min..=max`, moved in `step`s.
++    Num { min: f32, max: f32, step: f32 },
++    /// One of `opts` (its index is the value).
++    Choice(&'static [&'static str]),
++}
++
++/// One setting of a module: a switch, a number or a choice. Its value is an `f32` in an atomic
++/// (0/1 for a switch, the index for a choice).
++pub struct Setting {
++    pub key: &'static str,
++    pub name: &'static str,
++    pub kind: Kind,
++    pub default: f32,
++    value: AtomicU32,
++}
++
++impl Setting {
++    pub const fn bool(key: &'static str, name: &'static str, default: bool) -> Self {
++        let d = if default { 1.0 } else { 0.0 };
++        Self { key, name, kind: Kind::Bool, default: d, value: AtomicU32::new(f32::to_bits(d)) }
++    }
++
++    pub const fn num(
++        key: &'static str,
++        name: &'static str,
++        default: f32,
++        min: f32,
++        max: f32,
++        step: f32,
++    ) -> Self {
++        Self {
++            key,
++            name,
++            kind: Kind::Num { min, max, step },
++            default,
++            value: AtomicU32::new(f32::to_bits(default)),
++        }
++    }
++
++    pub const fn choice(
++        key: &'static str,
++        name: &'static str,
++        default: usize,
++        opts: &'static [&'static str],
++    ) -> Self {
++        let d = default as f32;
++        Self { key, name, kind: Kind::Choice(opts), default: d, value: AtomicU32::new(f32::to_bits(d)) }
++    }
++
++    /// The value as a number.
++    #[inline]
++    pub fn get(&self) -> f32 {
++        f32::from_bits(self.value.load(Ordering::Relaxed))
++    }
++
++    /// A switch's value.
++    #[inline]
++    pub fn on(&self) -> bool {
++        self.get() > 0.5
++    }
++
++    /// A choice's index.
++    #[inline]
++    pub fn index(&self) -> usize {
++        self.get().max(0.0) as usize
++    }
++
++    /// A choice's option name.
++    pub fn choice_name(&self) -> &'static str {
++        match self.kind {
++            Kind::Choice(opts) => opts.get(self.index()).copied().unwrap_or(""),
++            _ => "",
++        }
++    }
++
++    /// Sets the value (clamped and stepped as its kind says) and saves the file.
++    pub fn set(&self, v: f32) {
++        self.store(v);
++        crate::config::save();
++    }
++
++    /// Sets the value without saving (a slider mid-drag: save with `config::save` on release).
++    pub fn set_quiet(&self, v: f32) {
++        self.store(v);
++    }
++
++    /// Sets the value without saving (the file's load).
++    fn store(&self, v: f32) {
++        let v = self.clamp(v);
++        self.value.store(v.to_bits(), Ordering::Relaxed);
++    }
++
++    fn clamp(&self, v: f32) -> f32 {
++        if !v.is_finite() {
++            return self.default;
++        }
++        match self.kind {
++            Kind::Bool => {
++                if v > 0.5 {
++                    1.0
++                } else {
++                    0.0
++                }
++            }
++            Kind::Num { min, max, step } => {
++                let v = v.clamp(min, max);
++                if step > 0.0 {
++                    (min + ((v - min) / step).round() * step).clamp(min, max)
++                } else {
++                    v
++                }
++            }
++            Kind::Choice(opts) => v.round().clamp(0.0, opts.len().saturating_sub(1) as f32),
++        }
++    }
++
++    /// The value as the GUI shows it.
++    pub fn text(&self, out: &mut String) {
++        use std::fmt::Write;
++        out.clear();
++        match self.kind {
++            Kind::Bool => out.push_str(if self.on() { "On" } else { "Off" }),
++            Kind::Num { step, .. } => {
++                let v = self.get();
++                if step >= 1.0 {
++                    let _ = write!(out, "{}", v.round() as i64);
++                } else if step >= 0.1 {
++                    let _ = write!(out, "{v:.1}");
++                } else {
++                    let _ = write!(out, "{v:.2}");
++                }
++            }
++            Kind::Choice(_) => out.push_str(self.choice_name()),
++        }
++    }
++
++    fn value(&self) -> Value {
++        match self.kind {
++            Kind::Bool => Value::Bool(self.on()),
++            Kind::Num { .. } => Value::Num(f64::from(self.get())),
++            Kind::Choice(_) => Value::Str(self.choice_name().to_owned()),
++        }
++    }
++
++    fn take(&self, v: &Value) {
++        match (self.kind, v) {
++            (Kind::Choice(opts), Value::Str(s)) => {
++                if let Some(i) = opts.iter().position(|o| o.eq_ignore_ascii_case(s)) {
++                    self.store(i as f32);
++                }
++            }
++            (_, Value::Bool(b)) => self.store(if *b { 1.0 } else { 0.0 }),
++            (_, Value::Num(n)) => self.store(*n as f32),
++            _ => {}
++        }
++    }
++}
++
++/// A module's description and its switch.
++pub struct Def {
++    /// Its key in the file (`m.<id>`), lower snake case.
++    pub id: &'static str,
++    pub name: &'static str,
++    /// One line for the GUI.
++    pub desc: &'static str,
++    pub cat: Cat,
++    pub settings: &'static [&'static Setting],
++    on: AtomicBool,
++}
++
++impl Def {
++    pub const fn new(
++        id: &'static str,
++        name: &'static str,
++        desc: &'static str,
++        cat: Cat,
++        settings: &'static [&'static Setting],
++    ) -> Self {
++        Self { id, name, desc, cat, settings, on: AtomicBool::new(false) }
++    }
++
++    /// Switched on by the player (an anarchy module may still be held off: see [`Def::live`]).
++    #[inline]
++    pub fn enabled(&self) -> bool {
++        self.on.load(Ordering::Relaxed)
++    }
++
++    /// On and allowed here: what a module's hooks run under.
++    #[inline]
++    pub fn live(&self) -> bool {
++        self.enabled() && (!self.cat.is_anarchy() || crate::gate::allowed())
++    }
++
++    /// Switches it and saves the file; its hooks start or stop at the next client tick.
++    pub fn set_enabled(&self, on: bool) {
++        self.on.store(on, Ordering::Relaxed);
++        changed();
++        crate::config::save();
++    }
++
++    pub fn toggle(&self) {
++        self.set_enabled(!self.enabled());
++    }
++
++    /// Back to its defaults (switch kept).
++    pub fn reset(&self) {
++        for s in self.settings {
++            s.store(s.default);
++        }
++        crate::config::save();
++    }
++}
++
++/// A module: its `Def` and the game's moments it acts in. Every hook is optional; the game calls
++/// one only while the module is live. A module keeps its own state behind a `Mutex` in its static.
++///
++/// Rules: no allocation in per-frame hooks (`render_gui_post`, `render_level_stage`,
++/// `entity_outline`, `render_name_tag`); hooks never call [`Def::set_enabled`] on another module
++/// while running (a module may switch itself off).
++#[allow(unused_variables)]
++pub trait Module: Sync {
++    fn def(&self) -> &'static Def;
++
++    /// Switched on (or allowed again): once, at the start of a client tick.
++    fn enable(&self, host: &mut dyn ClientHost) {}
++    /// Switched off (or held off by the server check): once, at the start of a client tick.
++    fn disable(&self, host: &mut dyn ClientHost) {}
++
++    fn client_tick_pre(&self, host: &mut dyn ClientHost) {}
++    fn client_tick_post(&self, host: &mut dyn ClientHost) {}
++    /// The HUD, after the game's own and Stage 1's (`render_gui_post`). Draw text boxes with
++    /// `crate::hud::module_box` and custom ones in `crate::hud::module_panel`: both take a spot
++    /// in `corners` and follow the HUD editor.
++    fn render_gui_post(&self, host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {}
++    fn render_level_stage(&self, host: &dyn ClientHost, event: &mut RenderLevelStageEvent) {}
++    fn movement_input(&self, host: &dyn ClientHost, event: &mut MovementInputEvent) {}
++    fn local_player_moved(&self, host: &mut dyn ClientHost, event: &mut LocalPlayerMovedEvent) {}
++    fn client_packet_send(&self, host: &dyn ClientHost, event: &mut ClientPacketSendEvent) -> Flow {
++        Flow::Continue
++    }
++    fn client_packet(&self, host: &mut dyn ClientHost, event: &mut ClientPacketEvent) {}
++    fn entity_outline(&self, host: &dyn ClientHost, event: &mut EntityOutlineEvent) {}
++    fn player_turn(&self, host: &dyn ClientHost, event: &mut PlayerTurnEvent) -> Flow {
++        Flow::Continue
++    }
++    fn camera_pose(&self, host: &dyn ClientHost, event: &mut CameraPoseEvent) {}
++    fn compute_fov(&self, host: &dyn ClientHost, event: &mut ComputeFovEvent) {}
++    fn hurt_camera(&self, host: &dyn ClientHost, event: &mut HurtCameraEvent) -> Flow {
++        Flow::Continue
++    }
++    fn camera_overlay_pre(&self, host: &dyn ClientHost, event: &mut CameraOverlayPreEvent) -> Flow {
++        Flow::Continue
++    }
++    fn nausea_distortion_pre(&self, host: &dyn ClientHost, event: &mut NauseaDistortionPreEvent) -> Flow {
++        Flow::Continue
++    }
++    fn render_fog(&self, host: &dyn ClientHost, event: &mut RenderFogEvent) {}
++    fn render_name_tag(&self, host: &dyn ClientHost, event: &mut RenderNameTagEvent) {}
++    fn framerate_limit(&self, host: &dyn ClientHost, event: &mut FramerateLimitEvent) {}
++    fn item_tooltip(&self, host: &dyn ClientHost, event: &mut ItemTooltipEvent) {}
++    fn client_chat_received(&self, host: &mut dyn ClientHost, event: &mut ClientChatReceivedEvent) -> Flow {
++        Flow::Continue
++    }
++    fn client_living_hurt(&self, host: &mut dyn ClientHost, event: &mut ClientLivingHurtEvent) {}
++    fn key_mapping_pre(&self, host: &mut dyn ClientHost, event: &mut KeyMappingPreEvent) -> Flow {
++        Flow::Continue
++    }
++    fn client_attack_target(&self, host: &mut dyn ClientHost, event: &mut ClientAttackTargetEvent) -> Flow {
++        Flow::Continue
++    }
++}
++
++// ---- The live list ----
++
++/// Modules live now, in registry order; rebuilt by [`refresh`].
++static LIVE: RwLock<Vec<&'static dyn Module>> = RwLock::new(Vec::new());
++static LIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
++/// Something switched (a module, Anarchy mode, the server check): rebuild at the next tick.
++static DIRTY: AtomicBool = AtomicBool::new(true);
++/// Which modules were live at the last rebuild, to call `enable`/`disable` on the change.
++static WAS_LIVE: Mutex<Vec<bool>> = Mutex::new(Vec::new());
++
++/// Marks the live list stale.
++pub fn changed() {
++    DIRTY.store(true, Ordering::Release);
++}
++
++/// Whether any module is live: the hooks' first test.
++#[inline]
++pub fn any_live() -> bool {
++    LIVE_COUNT.load(Ordering::Acquire) != 0
++}
++
++/// Runs `f` on each live module. Never call [`refresh`] from inside.
++#[inline]
++pub fn each(mut f: impl FnMut(&'static dyn Module)) {
++    if !any_live() {
++        return;
++    }
++    let live = LIVE.read().unwrap_or_else(|e| e.into_inner());
++    for m in live.iter() {
++        f(*m);
++    }
++}
++
++/// Runs `f` on each live module until one cancels.
++#[inline]
++pub fn each_flow(mut f: impl FnMut(&'static dyn Module) -> Flow) -> Flow {
++    if !any_live() {
++        return Flow::Continue;
++    }
++    let live = LIVE.read().unwrap_or_else(|e| e.into_inner());
++    for m in live.iter() {
++        if let Flow::Cancel = f(*m) {
++            return Flow::Cancel;
++        }
++    }
++    Flow::Continue
++}
++
++/// At the start of a client tick: rebuilds the live list after a change and calls the modules
++/// that started or stopped.
++pub fn refresh(host: &mut dyn ClientHost) {
++    if !DIRTY.swap(false, Ordering::AcqRel) {
++        return;
++    }
++    let all = crate::modules::all();
++    let mut was = WAS_LIVE.lock().unwrap_or_else(|e| e.into_inner());
++    was.resize(all.len(), false);
++    let mut live = Vec::new();
++    let mut started = Vec::new();
++    let mut stopped = Vec::new();
++    for (i, m) in all.iter().enumerate() {
++        let now = m.def().live();
++        if now {
++            live.push(*m);
++        }
++        if now != was[i] {
++            if now {
++                started.push(*m);
++            } else {
++                stopped.push(*m);
++            }
++            was[i] = now;
++        }
++    }
++    drop(was);
++    {
++        let mut list = LIVE.write().unwrap_or_else(|e| e.into_inner());
++        LIVE_COUNT.store(live.len(), Ordering::Release);
++        *list = live;
++    }
++    for m in stopped {
++        m.disable(host);
++    }
++    for m in started {
++        m.enable(host);
++    }
++}
++
++// ---- The file ----
++
++/// The modules' pairs for `ultimate-client.json`: `m.<id>` for a module switched on and
++/// `m.<id>.<key>` for a setting away from its default.
++pub fn pairs(out: &mut Vec<(String, Value)>) {
++    for m in crate::modules::all() {
++        let d = m.def();
++        if d.enabled() {
++            out.push((format!("m.{}", d.id), Value::Bool(true)));
++        }
++        for s in d.settings {
++            if s.get() != s.default {
++                out.push((format!("m.{}.{}", d.id, s.key), s.value()));
++            }
++        }
++    }
++}
++
++/// Back to defaults, all off (before the file is read).
++pub fn reset_all() {
++    for m in crate::modules::all() {
++        let d = m.def();
++        d.on.store(false, Ordering::Relaxed);
++        for s in d.settings {
++            s.store(s.default);
++        }
++    }
++    changed();
++}
++
++/// Takes one pair of the file; false for a key that isn't a module's.
++pub fn take(key: &str, v: &Value) -> bool {
++    let Some(rest) = key.strip_prefix("m.") else {
++        return false;
++    };
++    let (id, setting) = match rest.split_once('.') {
++        Some((id, s)) => (id, Some(s)),
++        None => (rest, None),
++    };
++    let Some(m) = find(id) else {
++        // A module this build doesn't have: keep the pair as it is.
++        return false;
++    };
++    let d = m.def();
++    match setting {
++        None => {
++            if let Some(b) = v.as_bool() {
++                d.on.store(b, Ordering::Relaxed);
++                changed();
++            }
++            true
++        }
++        Some(k) => match d.settings.iter().find(|s| s.key == k) {
++            Some(s) => {
++                s.take(v);
++                true
++            }
++            None => false,
++        },
++    }
++}
++
++pub fn find(id: &str) -> Option<&'static dyn Module> {
++    crate::modules::all().iter().copied().find(|m| m.def().id == id)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    static N: Setting = Setting::num("n", "N", 1.0, 0.0, 2.0, 0.5);
++    static C: Setting = Setting::choice("c", "C", 0, &["a", "b"]);
++
++    #[test]
++    fn values_clamp_and_step() {
++        N.store(1.3);
++        assert_eq!(N.get(), 1.5);
++        N.store(9.0);
++        assert_eq!(N.get(), 2.0);
++        C.take(&Value::Str("B".into()));
++        assert_eq!(C.index(), 1);
++        C.store(7.0);
++        assert_eq!(C.index(), 1);
++    }
++
++    #[test]
++    fn module_ids_are_unique_and_keys_too() {
++        let all = crate::modules::all();
++        for (i, m) in all.iter().enumerate() {
++            let d = m.def();
++            assert!(!d.id.contains('.'), "{}", d.id);
++            for n in all.iter().skip(i + 1) {
++                assert_ne!(d.id, n.def().id);
++            }
++            for (j, s) in d.settings.iter().enumerate() {
++                assert!(!s.key.contains('.'), "{}.{}", d.id, s.key);
++                for t in d.settings.iter().skip(j + 1) {
++                    assert_ne!(s.key, t.key, "{}", d.id);
++                }
++            }
++        }
++    }
++}
+diff --git a/extras/mods/ultimate/src/modules/legit/basics.rs b/extras/mods/ultimate/src/modules/legit/basics.rs
+new file mode 100644
+index 0000000..f3c6e72
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/legit/basics.rs
+@@ -0,0 +1,106 @@
++//! Small legit modules: toggle sprint, no hurt cam, field of view, unfocused FPS.
++use crate::module::*;
++use mod_api::{ClientHost, Flow};
++
++// ---- Toggle Sprint ----
++
++static SPRINT_ALWAYS: Setting = Setting::bool("always", "Sprint without moving key held", false);
++static TOGGLE_SPRINT_DEF: Def = Def::new(
++    "toggle_sprint",
++    "Toggle Sprint",
++    "Sprints whenever you walk forward.",
++    Cat::Utility,
++    &[&SPRINT_ALWAYS],
++);
++
++pub struct ToggleSprint;
++pub static TOGGLE_SPRINT: ToggleSprint = ToggleSprint;
++
++impl Module for ToggleSprint {
++    fn def(&self) -> &'static Def {
++        &TOGGLE_SPRINT_DEF
++    }
++
++    fn movement_input(&self, _host: &dyn ClientHost, event: &mut MovementInputEvent) {
++        if event.forward_key || SPRINT_ALWAYS.on() {
++            // A request: the game still applies vanilla's rules (hunger, sneaking, blindness).
++            event.sprint = true;
++        }
++    }
++}
++
++// ---- No Hurt Cam ----
++
++static NO_HURT_CAM_DEF: Def = Def::new(
++    "no_hurt_cam",
++    "No Hurt Cam",
++    "No camera tilt when you take damage.",
++    Cat::Visual,
++    &[],
++);
++
++pub struct NoHurtCam;
++pub static NO_HURT_CAM: NoHurtCam = NoHurtCam;
++
++impl Module for NoHurtCam {
++    fn def(&self) -> &'static Def {
++        &NO_HURT_CAM_DEF
++    }
++
++    fn hurt_camera(&self, _host: &dyn ClientHost, _event: &mut HurtCameraEvent) -> Flow {
++        Flow::Cancel
++    }
++}
++
++// ---- FOV ----
++
++static FOV_DEGREES: Setting = Setting::num("degrees", "Field of view", 90.0, 30.0, 150.0, 1.0);
++static FOV_DEF: Def = Def::new(
++    "fov",
++    "FOV Changer",
++    "A field of view past the options' range.",
++    Cat::Visual,
++    &[&FOV_DEGREES],
++);
++
++pub struct Fov;
++pub static FOV: Fov = Fov;
++
++impl Module for Fov {
++    fn def(&self) -> &'static Def {
++        &FOV_DEF
++    }
++
++    fn compute_fov(&self, _host: &dyn ClientHost, event: &mut ComputeFovEvent) {
++        event.degrees = FOV_DEGREES.get();
++    }
++}
++
++// ---- Unfocused FPS ----
++
++static UNFOCUSED_LIMIT: Setting = Setting::num("limit", "FPS when in the background", 10.0, 1.0, 60.0, 1.0);
++static UNFOCUSED_DEF: Def = Def::new(
++    "unfocused_fps",
++    "Unfocused FPS",
++    "Saves battery while the game is in the background.",
++    Cat::Performance,
++    &[&UNFOCUSED_LIMIT],
++);
++
++pub struct UnfocusedFps;
++pub static UNFOCUSED_FPS: UnfocusedFps = UnfocusedFps;
++
++impl Module for UnfocusedFps {
++    fn def(&self) -> &'static Def {
++        &UNFOCUSED_DEF
++    }
++
++    fn framerate_limit(&self, _host: &dyn ClientHost, event: &mut FramerateLimitEvent) {
++        if !event.focused {
++            let cap = UNFOCUSED_LIMIT.get() as i32;
++            if event.limit <= 0 || event.limit > cap {
++                event.limit = cap;
++            }
++        }
++    }
++}
+diff --git a/extras/mods/ultimate/src/modules/legit/mod.rs b/extras/mods/ultimate/src/modules/legit/mod.rs
+new file mode 100644
+index 0000000..e1dcd77
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/legit/mod.rs
+@@ -0,0 +1,12 @@
++//! Legit modules (PvP, Visual, Utility, Performance and module HUDs): fine on any server.
++use crate::module::Module;
++
++mod basics;
++
++/// This area's modules, in GUI order.
++pub static LIST: &[&dyn Module] = &[
++    &basics::TOGGLE_SPRINT,
++    &basics::NO_HURT_CAM,
++    &basics::FOV,
++    &basics::UNFOCUSED_FPS,
++];
+diff --git a/extras/mods/ultimate/src/modules/mod.rs b/extras/mods/ultimate/src/modules/mod.rs
+new file mode 100644
+index 0000000..8b8e4e3
+--- /dev/null
++++ b/extras/mods/ultimate/src/modules/mod.rs
+@@ -0,0 +1,19 @@
++//! Every module, by area. Each area's `mod.rs` lists its own (`LIST`), so the areas are worked on
++//! apart; [`all`] joins them once.
++//!
++//! Legit areas (always shown): `legit`. Anarchy areas (behind Anarchy mode and the server check,
++//! see `crate::gate`): `movement`, `combat`, `render`, `world`.
++use crate::module::Module;
++use std::sync::OnceLock;
++
++pub mod legit;
++
++/// Every module, in GUI order within its category.
++pub fn all() -> &'static [&'static dyn Module] {
++    static ALL: OnceLock<Vec<&'static dyn Module>> = OnceLock::new();
++    ALL.get_or_init(|| {
++        let mut v: Vec<&'static dyn Module> = Vec::new();
++        v.extend_from_slice(legit::LIST);
++        v
++    })
 +}
 diff --git a/extras/mods/ultimate/src/state.rs b/extras/mods/ultimate/src/state.rs
 new file mode 100644

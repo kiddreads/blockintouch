@@ -22,7 +22,7 @@ LDFLAGS := -dynamiclib -Wl,-headerpad,0x4000 -Wl,-dead_strip \
            -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore -framework AVFoundation -framework GameController -lz
 
 # logged at launch, so a crash report says which release it came from
-VERSION := bedrock-tweaks-5+$(shell git rev-parse --short HEAD 2>/dev/null)
+VERSION := bedrock-tweaks-6+$(shell git rev-parse --short HEAD 2>/dev/null)
 COMMON := src/BTCommon.m src/Guard.m src/Entry.m
 HEADERS := $(wildcard src/*.h)
 
@@ -50,12 +50,14 @@ BatterySaver_FLAG := BT_BATTERYSAVER
 
 PvP_SRC         := src/HUD.m
 PvP_FLAG        := BT_PVP
-TouchPlus_SRC   := src/TouchTuning.m src/Controls.m
+TouchPlus_SRC   := src/TouchTuning.m src/Controls.m src/Touch.m
 TouchPlus_FLAG  := BT_TOUCHPLUS
-AutoTap_SRC     := src/Controls.m
+LowLatency_SRC  := src/TouchTuning.m
+LowLatency_FLAG := BT_LOWLATENCY
+AutoTap_SRC     := src/Controls.m src/Touch.m
 AutoTap_FLAG    := BT_AUTOTAP
 
-SINGLES := Hz120 NoDim FullScreen Input Audio Thermal ShareWorlds Performance HUD PvP TouchPlus AutoTap BatterySaver
+SINGLES := Hz120 NoDim FullScreen Input Audio Thermal ShareWorlds Performance HUD PvP TouchPlus AutoTap BatterySaver LowLatency
 MinecraftEssentials_SRC  := $(sort $(foreach name,$(SINGLES),$($(name)_SRC)))
 MinecraftEssentials_FLAG := BT_ALL
 NAMES := MinecraftEssentials $(SINGLES)

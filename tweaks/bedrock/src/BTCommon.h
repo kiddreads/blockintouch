@@ -75,4 +75,19 @@ void BTTInstallShareWorlds(void);
 void BTTInstallHUD(BOOL onByDefault);
 void BTTInstallPvP(BOOL onByDefault);
 void BTTInstallTouchTuning(void);
+void BTTInstallLowLatency(void);
 void BTTInstallControls(BOOL buttonsByDefault, BOOL autoTapByDefault, BOOL featuresMenu);
+
+/// A real touch at `point` (window coordinates) on `view`, sent through the app's event path; nil when
+/// this iOS can't make one. BTTTouchEnd lifts it, and returns NO for a touch it didn't make.
+UITouch *BTTTouchBegin(UIWindow *window, CGPoint point, UIView *view);
+BOOL BTTTouchEnd(UITouch *touch);
+
+// Marks the tweaks' own events, so no tweak takes them for the player's. A selector is the same address
+// in every dylib, which makes it a key they all share.
+static inline void BTTMarkSynthetic(UIEvent *event) {
+    objc_setAssociatedObject(event, sel_registerName("btt_synthetic"), @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static inline BOOL BTTIsSynthetic(UIEvent *event) {
+    return objc_getAssociatedObject(event, sel_registerName("btt_synthetic")) != nil;
+}

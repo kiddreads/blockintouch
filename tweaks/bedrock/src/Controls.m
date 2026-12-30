@@ -8,6 +8,8 @@
 // Less-used buttons sit in the More tray. Movement stays with the game's own joystick or d-pad, which
 // can't be seen from here, so sprint is a button that locks.
 // Auto tap: at most 6 taps a second (3 by default) with ±10% jitter, never running in the background.
+// "autoTapTarget": "follow" (default) clicks where the player's finger is held, "crosshair" the screen
+// centre, "point" a chosen spot.
 // Many servers forbid automated clicking at any speed: use it where that's allowed.
 #import <QuartzCore/QuartzCore.h>
 #import "BTCommon.h"
@@ -79,9 +81,14 @@ static const NSInteger layoutVersion = 2; // 2: the full control set and the Mor
     BOOL trayOpen;
 }
 - (void)updateShown;
+- (void)pickTapPointFor:(NSDictionary *)item;
+- (void)setAutoTarget:(NSString *)target;
 @end
 
 static Overlay *overlay;
+
+static void fingerDown(void);
+static BOOL dialogUp(UIWindow *window);
 
 /// The view a finger at `point` would reach if the overlay weren't there.
 static UIView *viewUnder(UIWindow *window, CGPoint point) {
@@ -92,9 +99,15 @@ static UIView *viewUnder(UIWindow *window, CGPoint point) {
     return view;
 }
 
-static SyntheticTouch *touchDown(UIWindow *window, CGPoint point) {
+// "touchDelivery": "system" (default) sends a real UITouch through UIApplication, as a finger does.
+// "direct" calls the view's touch methods, which also is the fallback where "system" can't be done.
+static UITouch *touchDown(UIWindow *window, CGPoint point) {
     UIView *view = window ? viewUnder(window, point) : nil;
     if (!view) return nil;
+    if (![BTTString(@"touchDelivery", @"system") isEqualToString:@"direct"]) {
+        UITouch *real = BTTTouchBegin(window, point, view);
+        if (real) return real;
+    }
     SyntheticTouch *touch = [SyntheticTouch new];
     touch->point = point;
     touch->state = UITouchPhaseBegan;
@@ -107,8 +120,10 @@ static SyntheticTouch *touchDown(UIWindow *window, CGPoint point) {
     return touch;
 }
 
-static void touchUp(SyntheticTouch *touch) {
-    if (!touch || touch->state == UITouchPhaseEnded) return;
+static void touchUp(UITouch *held) {
+    if (!held || BTTTouchEnd(held) || ![held isKindOfClass:SyntheticTouch.class]) return;
+    SyntheticTouch *touch = (SyntheticTouch *)held;
+    if (touch->state == UITouchPhaseEnded) return;
     touch->state = UITouchPhaseEnded;
     touch->time = NSProcessInfo.processInfo.systemUptime;
     SyntheticEvent *event = [SyntheticEvent new];
@@ -116,11 +131,13 @@ static void touchUp(SyntheticTouch *touch) {
     [touch->target touchesEnded:[NSSet setWithObject:touch] withEvent:event];
 }
 
-static void tapAt(UIWindow *window, CGPoint point) {
-    SyntheticTouch *touch = touchDown(window, point);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+/// Down, held for `hold` seconds so the game sees it for a frame or two, up.
+static UITouch *tapAt(UIWindow *window, CGPoint point, NSTimeInterval hold) {
+    UITouch *touch = touchDown(window, point);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         touchUp(touch);
     });
+    return touch;
 }
 
 static void haptic(UIImpactFeedbackStyle style) {
@@ -141,7 +158,8 @@ static CGPoint pointFor(NSDictionary *button, NSString *x, NSString *y) {
 
 static BOOL autoRunning;
 static NSUInteger autoRun;            // bumps on every start and stop, so stale timers do nothing
-static SyntheticTouch *autoHeld;
+static UITouch *autoHeld;
+static NSUInteger autoTaps;
 static NSDictionary *autoButton;
 static UILabel *autoBanner;
 static double autoRate = 3;
@@ -150,9 +168,30 @@ static double clampedRate(double rate) {
     return rate > 0 ? MIN(maxTapsPerSecond, MAX(minTapsPerSecond, rate)) : 3;
 }
 
-static CGPoint autoPoint(void) {
-    BOOL use = [BTTString(@"autoTapMode", @"attack") isEqualToString:@"use"];
-    return pointFor(autoButton, use ? @"ux" : @"tx", use ? @"uy" : @"ty");
+typedef NS_ENUM(NSInteger, AutoTarget) { AutoFollow, AutoCrosshair, AutoPoint };
+
+static AutoTarget autoTarget(void) {
+    NSString *name = BTTString(@"autoTapTarget", @"follow");
+    return [name isEqualToString:@"crosshair"] ? AutoCrosshair : [name isEqualToString:@"point"] ? AutoPoint : AutoFollow;
+}
+
+static AutoTarget autoRunningTarget; // fixed while running: the menu that changes it stops the tapping
+static NSMutableArray<UITouch *> *fingers; // held fingers the overlay took, oldest first
+static CFTimeInterval lastTap;
+static NSUInteger tapLoop; // bumps when the timing restarts
+
+/// Where the next click goes; NO when there is nothing to click (no finger held).
+static BOOL autoPointNow(CGPoint *point) {
+    if (autoRunningTarget == AutoFollow) {
+        if (!fingers.count) return NO;
+        *point = [fingers.lastObject locationInView:nil]; // the newest finger
+    } else if (autoRunningTarget == AutoCrosshair) {
+        *point = CGPointMake(overlay.bounds.size.width / 2, overlay.bounds.size.height / 2);
+    } else {
+        BOOL use = [BTTString(@"autoTapMode", @"attack") isEqualToString:@"use"];
+        *point = pointFor(autoButton, use ? @"ux" : @"tx", use ? @"uy" : @"ty");
+    }
+    return YES;
 }
 
 static void markAutoButtons(void);
@@ -161,6 +200,8 @@ static void stopAutoTap(NSString *why) {
     if (!autoRunning) return;
     autoRunning = NO;
     autoRun++;
+    tapLoop++;
+    [fingers removeAllObjects];
     touchUp(autoHeld);
     autoHeld = nil;
     [autoBanner removeFromSuperview];
@@ -168,30 +209,81 @@ static void stopAutoTap(NSString *why) {
     BTTLog(@"Auto tap: stopped (%@)", why);
 }
 
-static void scheduleTap(NSUInteger run) {
+/// An alert or a share sheet is up: nothing is tapped into those. (The game itself may be presented.)
+static BOOL dialogUp(UIWindow *window) {
+    for (UIViewController *top = window.rootViewController.presentedViewController; top; top = top.presentedViewController) {
+        if ([top isKindOfClass:UIAlertController.class] || [top isKindOfClass:UIActivityViewController.class]) return YES;
+    }
+    return NO;
+}
+
+/// Who would hear a touch on `view`, for the log: classes with their own touch handling, and recognizers.
+static NSString *listeners(UIView *view) {
+    NSMutableArray<NSString *> *found = [NSMutableArray array];
+    SEL began = @selector(touchesBegan:withEvent:);
+    for (UIResponder *each = view; each; each = each.nextResponder) {
+        if (class_getMethodImplementation(each.class, began) != class_getMethodImplementation(UIResponder.class, began)) {
+            [found addObject:NSStringFromClass(each.class)];
+        }
+        if (![each isKindOfClass:UIView.class]) continue;
+        for (UIGestureRecognizer *gesture in ((UIView *)each).gestureRecognizers) [found addObject:NSStringFromClass(gesture.class)];
+    }
+    return [found componentsJoinedByString:@", "];
+}
+
+static void autoTapNow(UIWindow *window) {
+    CGPoint point;
+    if (!window || dialogUp(window) || !autoPointNow(&point)) return;
+    // held long enough to span a frame or two, always well inside the 1/6 s between taps
+    NSTimeInterval hold = MIN(100, MAX(20, BTTDouble(@"autoTapHoldMs", 35))) / 1000;
+    lastTap = CACurrentMediaTime();
+    UITouch *touch = tapAt(window, point, hold);
+    if (++autoTaps > 3) return; // the first few say where the taps go
+    if (!touch) {
+        BTTLog(@"Auto tap: nothing to tap at (%.0f, %.0f)", point.x, point.y);
+        return;
+    }
+    BTTLog(@"Auto tap: tap %lu at (%.0f, %.0f) on %@ in %@, sent %@, held %.0f ms; heard by: %@", (unsigned long)autoTaps,
+           point.x, point.y, NSStringFromClass(touch.view.class), NSStringFromClass(window.class),
+           [touch isKindOfClass:SyntheticTouch.class] ? @"directly" : @"as a system event", hold * 1000, listeners(touch.view));
+}
+
+static void scheduleTap(NSUInteger loop) {
     // ±10% so the timing isn't machine-perfect, never faster than the hard maximum
     double jitter = 0.9 + arc4random_uniform(2001) / 10000.0;
     double interval = MAX(1.0 / maxTapsPerSecond, jitter / autoRate);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!autoRunning || run != autoRun) return;
-        UIWindow *window = overlay.window;
+        if (!autoRunning || loop != tapLoop) return;
         if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
             stopAutoTap(@"app left the foreground");
             return;
         }
-        // never into an alert or a share sheet
-        if (window && !window.rootViewController.presentedViewController) tapAt(window, autoPoint());
-        scheduleTap(run);
+        autoTapNow(overlay.window);
+        scheduleTap(loop);
     });
+}
+
+/// A finger just landed: click at once if the rate allows (a quick tap of the player's stays one
+/// click), and time the next ones from here.
+static void fingerDown(void) {
+    if (CACurrentMediaTime() - lastTap < MAX(1.0 / maxTapsPerSecond, 0.9 / autoRate)) return;
+    autoTapNow(overlay.window);
+    scheduleTap(++tapLoop);
 }
 
 static void startAutoTap(NSDictionary *button) {
     if (autoRunning || !overlay.window || overlay->editing) return;
     autoRunning = YES;
     autoRun++;
+    autoTaps = 0;
     autoButton = button;
     autoRate = clampedRate(BTTDouble(@"autoTapCPS", 3));
-    BOOL hold = [BTTString(@"autoTapAction", @"tap") isEqualToString:@"hold"];
+    autoRunningTarget = autoTarget();
+    // following a finger is always tapping
+    BOOL hold = autoRunningTarget != AutoFollow && [BTTString(@"autoTapAction", @"tap") isEqualToString:@"hold"];
+    if (!fingers) fingers = [NSMutableArray array];
+    [fingers removeAllObjects];
+    [overlay.window bringSubviewToFront:overlay]; // to take the fingers
 
     if (!autoBanner) {
         autoBanner = [UILabel new];
@@ -203,15 +295,17 @@ static void startAutoTap(NSDictionary *button) {
         autoBanner.layer.cornerRadius = 8;
         autoBanner.layer.masksToBounds = YES;
     }
-    autoBanner.text = hold ? @"● AUTO HOLD ON" : [NSString stringWithFormat:@"● AUTO TAP ON · %g/s", autoRate];
+    autoBanner.text = hold ? @"● AUTO HOLD ON" : [NSString stringWithFormat:@"● AUTO TAP ON · %g/s%@", autoRate,
+        autoRunningTarget == AutoFollow ? @" · hold where to click" : @""];
     CGSize size = [autoBanner sizeThatFits:CGSizeMake(400, 40)];
     autoBanner.frame = CGRectMake((overlay.bounds.size.width - size.width - 20) / 2,
                                   overlay.safeAreaInsets.top + 6, size.width + 20, size.height + 8);
     [overlay addSubview:autoBanner];
     markAutoButtons();
 
-    if (hold) autoHeld = touchDown(overlay.window, autoPoint());
-    else scheduleTap(autoRun);
+    CGPoint point;
+    if (hold && autoPointNow(&point)) autoHeld = touchDown(overlay.window, point);
+    else if (!hold) scheduleTap(++tapLoop);
 
     NSInteger minutes = BTTInteger(@"autoTapStopMinutes", 0);
     if (minutes > 0) {
@@ -222,7 +316,8 @@ static void startAutoTap(NSDictionary *button) {
             haptic(UIImpactFeedbackStyleHeavy);
         });
     }
-    BTTLog(@"Auto tap: started (%@, %g/s)", hold ? @"hold" : @"tap", autoRate);
+    BTTLog(@"Auto tap: started (%@, %g/s, target %@)", hold ? @"hold" : @"tap", autoRate,
+           @[@"finger", @"crosshair", @"point"][autoRunningTarget]);
 }
 
 // MARK: - Layout storage
@@ -370,22 +465,33 @@ static void ask(NSString *title, NSString *placeholder, UIKeyboardType keyboard,
     [top presentViewController:alert animated:YES completion:nil];
 }
 
-static void autoTapMenu(void) {
+static void autoTapMenu(NSDictionary *item) {
     stopAutoTap(@"settings");
     BOOL hold = [BTTString(@"autoTapAction", @"tap") isEqualToString:@"hold"];
-    BOOL use = [BTTString(@"autoTapMode", @"attack") isEqualToString:@"use"];
+    BOOL keepMovement = BTTBool(@"autoTapKeepMovement", YES);
+    AutoTarget target = autoTarget();
     NSInteger minutes = BTTInteger(@"autoTapStopMinutes", 0);
     NSInteger next = minutes == 0 ? 10 : minutes < 30 ? 30 : minutes < 60 ? 60 : 0;
     Action (^rate)(double) = ^Action(double value) {
         return ^{ BTTSetSetting(@"autoTapCPS", @(value)); };
     };
+    NSString *(^mark)(AutoTarget, NSString *) = ^NSString *(AutoTarget which, NSString *name) {
+        return [NSString stringWithFormat:@"%@ %@", target == which ? @"✓" : @"○", name];
+    };
     menu(@"Auto tap", [NSString stringWithFormat:@"%g taps a second (at most %g). Many servers forbid auto clickers.",
                        clampedRate(BTTDouble(@"autoTapCPS", 3)), maxTapsPerSecond],
-         @[@"3 per second", @"4 per second", @"6 per second", @"Custom speed…",
+         @[mark(AutoFollow, @"Follow finger"), mark(AutoCrosshair, @"Crosshair (screen centre)"), mark(AutoPoint, @"Fixed point"),
+           @"Set tap point…",
+           keepMovement ? @"Joystick corner: moves (switch to click)" : @"Joystick corner: clicks (switch to move)",
+           @"3 per second", @"4 per second", @"6 per second", @"Custom speed…",
            hold ? @"Action: hold (switch to tap)" : @"Action: tap (switch to hold)",
-           use ? @"Target: use (switch to attack)" : @"Target: attack (switch to use)",
            [NSString stringWithFormat:@"Auto-stop: %@", minutes ? [NSString stringWithFormat:@"%ld min", (long)minutes] : @"off"]],
-         @[rate(3), rate(4), rate(6),
+         @[^{ [overlay setAutoTarget:@"follow"]; },
+           ^{ [overlay setAutoTarget:@"crosshair"]; },
+           ^{ [overlay setAutoTarget:@"point"]; },
+           ^{ later(^{ [overlay pickTapPointFor:item]; }); },
+           ^{ BTTSetSetting(@"autoTapKeepMovement", @(!keepMovement)); },
+           rate(3), rate(4), rate(6),
            ^{
                later(^{
                    ask(@"Taps a second (0.1–6)", @"3", UIKeyboardTypeDecimalPad, ^(NSString *text) {
@@ -395,7 +501,6 @@ static void autoTapMenu(void) {
                });
            },
            ^{ BTTSetSetting(@"autoTapAction", hold ? @"tap" : @"hold"); },
-           ^{ BTTSetSetting(@"autoTapMode", use ? @"attack" : @"use"); },
            ^{ BTTSetSetting(@"autoTapStopMinutes", @(next)); }]);
 }
 
@@ -473,9 +578,11 @@ static BOOL sneakHolds(void) {
 }
 
 @implementation Overlay {
+    NSMutableDictionary *picking;
+    UILabel *pickBanner;
     UIStackView *toolbar;
     UIView *marker;
-    NSMapTable<UIButton *, SyntheticTouch *> *held;
+    NSMapTable<UIButton *, UITouch *> *held;
     NSMutableSet<UIButton *> *latched; // sneak buttons a double tap left down
     __weak UIButton *tapped;
     NSTimeInterval tappedAt;
@@ -493,14 +600,89 @@ static BOOL sneakHolds(void) {
     return self;
 }
 
-// Touches that miss a button go to the game, except while editing.
+// "Set tap point": the next tap anywhere is where AutoTap clicks. Saved with the button.
+- (void)setAutoTarget:(NSString *)target {
+    BTTSetSetting(@"autoTapTarget", target);
+}
+
+- (void)pickTapPointFor:(NSDictionary *)item {
+    if (editing) return;
+    [self releaseHeld];
+    picking = (NSMutableDictionary *)item;
+    if (!pickBanner) {
+        pickBanner = [UILabel new];
+        pickBanner.text = @"Tap where AutoTap should click";
+        pickBanner.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+        pickBanner.textColor = UIColor.blackColor;
+        pickBanner.backgroundColor = [UIColor colorWithRed:1 green:0.85 blue:0 alpha:0.95];
+        pickBanner.textAlignment = NSTextAlignmentCenter;
+        pickBanner.layer.cornerRadius = 10;
+        pickBanner.layer.masksToBounds = YES;
+    }
+    pickBanner.frame = CGRectMake((self.bounds.size.width - 320) / 2, self.safeAreaInsets.top + 40, 320, 36);
+    [self addSubview:pickBanner];
+    self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.2];
+}
+
+- (void)endPicking {
+    if (!picking) return;
+    picking = nil;
+    [pickBanner removeFromSuperview];
+    self.backgroundColor = nil;
+}
+
+- (void)setTapPoint:(CGPoint)fraction for:(NSDictionary *)item {
+    BOOL use = [BTTString(@"autoTapMode", @"attack") isEqualToString:@"use"];
+    NSMutableDictionary *button = (NSMutableDictionary *)item;
+    button[use ? @"ux" : @"tx"] = @(fraction.x);
+    button[use ? @"uy" : @"ty"] = @(fraction.y);
+    saveCurrent();
+    BTTSetSetting(@"autoTapTarget", @"point");
+    BTTLog(@"Auto tap: tap point %.3f, %.3f", fraction.x, fraction.y);
+}
+
+// Follow finger takes the player's fingers: the game must not see them too, or a held one would mine
+// while the taps attack.
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (picking) return;
+    if (autoRunning && autoRunningTarget == AutoFollow) {
+        [fingers addObjectsFromArray:touches.allObjects];
+        fingerDown();
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [fingers removeObjectsInArray:touches.allObjects];
+    CGSize size = self.bounds.size;
+    if (!picking || size.width <= 0 || size.height <= 0) return;
+    CGPoint point = [touches.anyObject locationInView:self];
+    [self setTapPoint:CGPointMake(point.x / size.width, point.y / size.height) for:picking];
+    [self endPicking];
+    haptic(UIImpactFeedbackStyleMedium);
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [fingers removeObjectsInArray:touches.allObjects];
+}
+
+/// Where a walking thumb lands: Minecraft's joystick or d-pad is in the lower left.
+- (BOOL)isMovement:(CGPoint)point {
+    return point.x < self.bounds.size.width * 0.28 && point.y > self.bounds.size.height * 0.4
+        && BTTBool(@"autoTapKeepMovement", YES);
+}
+
+// Touches that miss a button go to the game, except while editing or choosing a tap point.
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *view = [super hitTest:point withEvent:event];
-    return (view == self && !editing) ? nil : view;
+    if (picking) return view ? self : nil;
+    if (view != self || editing) return view; // a button, or edit mode
+    // Follow finger: a finger anywhere else is where to click, unless it walks or answers a dialog
+    BOOL follow = autoRunning && autoRunningTarget == AutoFollow && !dialogUp(self.window) && ![self isMovement:point];
+    return follow ? self : nil;
 }
 
 - (void)holdDown:(UIButton *)view at:(CGPoint)point {
-    SyntheticTouch *touch = touchDown(self.window, point);
+    UITouch *touch = touchDown(self.window, point);
     if (!touch) return;
     [held setObject:touch forKey:view];
     view.layer.borderColor = UIColor.greenColor.CGColor;
@@ -643,7 +825,8 @@ static BOOL sneakHolds(void) {
 - (void)longPress:(UILongPressGestureRecognizer *)press {
     if (!editing && press.state == UIGestureRecognizerStateBegan) {
         haptic(UIImpactFeedbackStyleMedium);
-        autoTapMenu();
+        NSUInteger index = [views indexOfObject:(UIButton *)press.view];
+        if (index != NSNotFound) autoTapMenu(buttons[index]);
     }
 }
 
@@ -658,7 +841,7 @@ static BOOL sneakHolds(void) {
         trayOpen = !trayOpen;
         [self updateShown];
     } else if ([kind isEqualToString:@"tap"]) {
-        tapAt(self.window, point);
+        tapAt(self.window, point, 0.05);
     } else if (isNamed(item, @"Sneak") && sneakHolds()) {
         // held while pressed; a double tap latches it, the next double tap lets go
         NSTimeInterval now = CACurrentMediaTime();
@@ -710,6 +893,7 @@ static BOOL sneakHolds(void) {
         BOOL use = [self editingUseTarget];
         buttons[selected][use ? @"ux" : @"tx"] = @(x);
         buttons[selected][use ? @"uy" : @"ty"] = @(y);
+        if ([buttons[selected][@"kind"] isEqualToString:@"autotap"]) BTTSetSetting(@"autoTapTarget", @"point");
     } else {
         NSUInteger index = [views indexOfObject:(UIButton *)drag.view];
         if (index == NSNotFound) return;
@@ -868,6 +1052,7 @@ static BOOL sneakHolds(void) {
 
 - (void)setEditingMode:(BOOL)on {
     stopAutoTap(@"edit mode");
+    [self endPicking];
     [self releaseHeld];
     editing = on;
     selected = -1;

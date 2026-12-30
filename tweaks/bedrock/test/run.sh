@@ -25,6 +25,7 @@ run() {
 <key>touchControls</key><true/>
 <key>autoTap</key><true/>
 <key>autoTapCPS</key><integer>50</integer>
+<key>autoTapTarget</key><string>crosshair</string>
 <key>hud</key><true/>
 <key>crosshair</key><true/>
 </dict></plist>
@@ -70,6 +71,48 @@ for order in "Hz120 BatterySaver" "BatterySaver Hz120" "MinecraftEssentials Batt
         tail -20 "$work/stderr"
     }
 done
+
+# the same taps with a real application underneath (opens a small window for a few seconds)
+app="$work/Game.app"
+mkdir -p "$app/Contents/MacOS"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.bedrocktweaks.touchtest</string>
+<key>CFBundleExecutable</key><string>minecraftpe</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>
+PLIST
+xcrun --sdk macosx clang -target arm64-apple-ios15.0-macabi -isysroot "$sdk" \
+    -iframework "$sdk/System/iOSSupport/System/Library/Frameworks" -L"$sdk/System/iOSSupport/usr/lib" \
+    -fobjc-arc -framework Foundation -framework UIKit -framework QuartzCore \
+    -o "$app/Contents/MacOS/minecraftpe" "$here/app.m" "$root/src/Touch.m"
+codesign --force --sign - "$app" 2>/dev/null
+run_app() {
+    home="$work/home"
+    rm -rf "$home"
+    mkdir -p "$home/Documents"
+    cat > "$home/Documents/BedrockTweaks.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>touchControls</key><true/>
+<key>autoTap</key><true/>
+<key>autoTapCPS</key><integer>50</integer>
+<key>autoTapTarget</key><string>crosshair</string>
+</dict></plist>
+PLIST
+    echo "== $1"
+    shift
+    out=$(HOME="$home" CFFIXED_USER_HOME="$home" TMPDIR="$work/tmp" "$app/Contents/MacOS/minecraftpe" "$@" 2>"$work/stderr") && ok=0 || ok=$?
+    printf '%s\n' "$out"
+    if [ $ok -ne 0 ]; then
+        status=1
+        tail -20 "$work/stderr"
+    fi
+}
+run_app "real touches: Minecraft Essentials" "$b/MinecraftEssentials.dylib"
+run_app "real touches: AutoTap and TouchPlus" "$b/AutoTap.dylib" "$b/TouchPlus.dylib"
 
 echo "== world zip"
 world="$work/world"

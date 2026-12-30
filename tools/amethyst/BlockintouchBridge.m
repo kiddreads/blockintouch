@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 
 #import "authenticator/BaseAuthenticator.h"
+#import "JavaLauncher.h"
 #import "LauncherNavigationController.h"
 #import "LauncherPreferences.h"
 #import "LauncherSplitViewController.h"
@@ -34,6 +35,8 @@ void init_setupAccounts();
 void init_setupCustomControls();
 // UIKit+hook.m
 extern __weak UIWindow *mainWindow;
+// main.m's main(), renamed by build.sh
+int amethyst_app_main(int argc, char *argv[]);
 
 #define BIT_API __attribute__((visibility("default"))) __attribute__((used))
 
@@ -127,6 +130,14 @@ BIT_API int bit_ame_start(const char *home) {
 /// GAME_DIR: versions/, libraries/, assets/ (after bit_ame_start).
 BIT_API const char *bit_ame_game_dir(void) {
     return getenv("GAME_DIR");
+}
+
+/// Java's launcher calls the app's main() again on a new thread once JLI_Launch runs
+/// (OpenJDK's MacOSXStartup). Blockintouch's main() passes that call here; Amethyst's main()
+/// sees pJLI_Launch and continues the launch. Never returns in practice.
+BIT_API int bit_ame_java_main(int argc, char *argv[]) {
+    if (!pJLI_Launch) return 1;
+    return amethyst_app_main(argc, argv);
 }
 
 BIT_API int bit_ame_jit_enabled(void) {

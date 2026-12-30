@@ -1,0 +1,752 @@
+// Java (Web) input: Blockintouch's touch layouts, controllers and the keyboard, turned into the
+// keyboard and mouse events the game already understands. Shares web-bridge.js's scope.
+// Everything here runs inside the page: a drag or a button press never crosses into the app.
+
+// ---------- keys, as the game's own options name them ----------
+
+// name: [keyCode, key]
+const KEYS = { Space: [32, " "], Escape: [27, "Escape"], Enter: [13, "Enter"], Backspace: [8, "Backspace"], Tab: [9, "Tab"],
+    ShiftLeft: [16, "Shift"], ControlLeft: [17, "Control"], ShiftRight: [16, "Shift"], ControlRight: [17, "Control"],
+    AltLeft: [18, "Alt"], Slash: [191, "/"], Period: [190, "."], Comma: [188, ","], Minus: [189, "-"], Equal: [187, "="],
+    Semicolon: [186, ";"], Quote: [222, "'"], BracketLeft: [219, "["], BracketRight: [221, "]"], Backslash: [220, "\\"],
+    Backquote: [192, "`"], ArrowUp: [38, "ArrowUp"], ArrowDown: [40, "ArrowDown"], ArrowLeft: [37, "ArrowLeft"],
+    ArrowRight: [39, "ArrowRight"] };
+for (const letter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") KEYS["Key" + letter] = [letter.charCodeAt(0), letter.toLowerCase()];
+for (let d = 0; d <= 9; d++) KEYS["Digit" + d] = [48 + d, String(d)];
+for (let f = 1; f <= 12; f++) KEYS["F" + f] = [111 + f, "F" + f];
+
+// 1.8 and 1.12 options.txt store LWJGL 2 numbers.
+const LWJGL = { 1: "Escape", 12: "Minus", 13: "Equal", 14: "Backspace", 15: "Tab", 28: "Enter", 29: "ControlLeft",
+    39: "Semicolon", 40: "Quote", 41: "Backquote", 42: "ShiftLeft", 43: "Backslash", 51: "Comma", 52: "Period",
+    53: "Slash", 54: "ShiftRight", 56: "AltLeft", 57: "Space", 157: "ControlRight", 200: "ArrowUp",
+    203: "ArrowLeft", 205: "ArrowRight", 208: "ArrowDown" };
+"QWERTYUIOP".split("").forEach((l, i) => { LWJGL[16 + i] = "Key" + l; });
+"ASDFGHJKL".split("").forEach((l, i) => { LWJGL[30 + i] = "Key" + l; });
+"ZXCVBNM".split("").forEach((l, i) => { LWJGL[44 + i] = "Key" + l; });
+"1234567890".split("").forEach((d, i) => { LWJGL[2 + i] = "Digit" + d; });
+[59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88].forEach((n, i) => { LWJGL[n] = "F" + (i + 1); });
+
+// Newer options.txt: key.keyboard.left.shift, key.mouse.right
+const NAMED = { space: "Space", escape: "Escape", enter: "Enter", tab: "Tab", backspace: "Backspace", slash: "Slash",
+    period: "Period", comma: "Comma", "left.shift": "ShiftLeft", "right.shift": "ShiftRight",
+    "left.control": "ControlLeft", "right.control": "ControlRight", "left.alt": "AltLeft" };
+
+// Eaglercraft moves sprint off Control (Control+W closes a browser tab).
+const DEFAULTS = { forward: "KeyW", left: "KeyA", back: "KeyS", right: "KeyD", jump: "Space", sneak: "ShiftLeft",
+    sprint: "KeyR", attack: "Mouse0", use: "Mouse2", pickItem: "Mouse1", inventory: "KeyE", drop: "KeyQ",
+    swapOffhand: "KeyF", chat: "KeyT", command: "Slash", togglePerspective: "F5", playerlist: "Tab" };
+
+function parseBinding(value) {
+    if (value === undefined || value === null || value === "") return null;
+    const text = String(value);
+    if (/^-?\d+$/.test(text)) {
+        const n = Number(text);
+        if (n < 0) return n === -100 ? "Mouse0" : n === -99 ? "Mouse2" : n === -98 ? "Mouse1" : null;
+        return LWJGL[n] || null;
+    }
+    if (text.startsWith("key.mouse.")) return { left: "Mouse0", middle: "Mouse1", right: "Mouse2" }[text.slice(10)] || null;
+    if (!text.startsWith("key.keyboard.")) return null;
+    const name = text.slice(13);
+    if (NAMED[name]) return NAMED[name];
+    if (/^[a-z]$/.test(name)) return "Key" + name.toUpperCase();
+    if (/^\d$/.test(name)) return "Digit" + name;
+    if (/^f\d+$/.test(name)) return name.toUpperCase();
+    return null;
+}
+let bindings = Object.assign({}, DEFAULTS);
+let guiScale = 0;
+function setBindings(found) {
+    bindings = Object.assign({}, DEFAULTS);
+    for (const [name, value] of Object.entries((found && found.keys) || {})) {
+        const code = parseBinding(value);
+        if (code) bindings[name] = code;
+    }
+    guiScale = Number(found && found.guiScale) || 0;
+}
+setBindings(CFG.options);
+
+// ---------- synthetic keyboard and mouse ----------
+
+let gameCanvas = null;
+function target() {
+    if (!gameCanvas || !gameCanvas.isConnected) {
+        gameCanvas = Array.from(document.querySelectorAll("canvas"))
+            .sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0] || null;
+    }
+    return gameCanvas || document.body || document;
+}
+function define(event, values) {
+    for (const [name, value] of Object.entries(values)) Object.defineProperty(event, name, { get: () => value });
+    return event;
+}
+const held = new Map();
+function keyEvent(type, code, key, keyCode) {
+    const event = new KeyboardEvent(type, {
+        key, code, bubbles: true, cancelable: true,
+        location: code.endsWith("Left") ? 1 : code.endsWith("Right") ? 2 : 0,
+        shiftKey: held.has("ShiftLeft"), ctrlKey: held.has("ControlLeft")
+    });
+    return target().dispatchEvent(define(event, { keyCode, which: keyCode, charCode: type === "keypress" ? key.charCodeAt(0) : 0 }));
+}
+function sendKey(down, code, typed) {
+    const info = KEYS[code] || [0, ""];
+    const key = typed !== undefined ? typed : info[1];
+    // as a browser does: keypress only when the page didn't take the keydown
+    if (keyEvent(down ? "keydown" : "keyup", code, key, info[0]) && down && key.length === 1) {
+        keyEvent("keypress", code, key, key.charCodeAt(0));
+    }
+}
+function typeText(text) {
+    for (const char of text) {
+        const upper = char.toUpperCase();
+        const code = /^[A-Z]$/.test(upper) ? "Key" + upper : /^\d$/.test(char) ? "Digit" + char : char === " " ? "Space" : "";
+        const keyCode = code && KEYS[code] ? KEYS[code][0] : 0;
+        if (keyEvent("keydown", code, char, keyCode)) keyEvent("keypress", code, char, char.charCodeAt(0));
+        keyEvent("keyup", code, char, keyCode);
+    }
+}
+
+const pointer = { x: 0, y: 0, buttons: 0 };
+const BUTTON_BITS = [1, 4, 2];
+function mouseEvent(type, button, dx, dy) {
+    const event = new MouseEvent(type, {
+        bubbles: true, cancelable: true, view: window, button, buttons: pointer.buttons,
+        clientX: pointer.x, clientY: pointer.y, screenX: pointer.x, screenY: pointer.y
+    });
+    target().dispatchEvent(define(event, { movementX: dx || 0, movementY: dy || 0 }));
+}
+function moveTo(x, y) {
+    const dx = Math.round(x - pointer.x), dy = Math.round(y - pointer.y);
+    pointer.x = x; pointer.y = y;
+    mouseEvent("mousemove", 0, dx, dy);
+}
+let rest = { x: 0, y: 0 };
+/** Camera turn, while the game holds the pointer. */
+function look(dx, dy) {
+    if (!lockElement) return;
+    rest.x += dx; rest.y += dy;
+    const x = Math.trunc(rest.x), y = Math.trunc(rest.y);
+    if (!x && !y) return;
+    rest.x -= x; rest.y -= y;
+    pointer.x = window.innerWidth / 2; pointer.y = window.innerHeight / 2;
+    mouseEvent("mousemove", 0, x, y);
+}
+function mouseButton(button, down) {
+    const bit = BUTTON_BITS[button];
+    if (down === !!(pointer.buttons & bit)) return;
+    pointer.buttons = down ? pointer.buttons | bit : pointer.buttons & ~bit;
+    mouseEvent(down ? "mousedown" : "mouseup", button);
+}
+function click(button) { mouseButton(button, true); mouseButton(button, false); }
+function wheel(deltaY) {
+    target().dispatchEvent(new WheelEvent("wheel", {
+        deltaY, deltaMode: 0, clientX: pointer.x, clientY: pointer.y, bubbles: true, cancelable: true
+    }));
+}
+
+/** Holds a bound key or mouse button; counted, so two fingers on the same thing work. */
+function press(code) {
+    const count = held.get(code) || 0;
+    held.set(code, count + 1);
+    if (count) return;
+    if (code.startsWith("Mouse")) mouseButton(Number(code[5]), true);
+    else sendKey(true, code);
+}
+function release(code) {
+    const count = held.get(code);
+    if (!count) return;
+    if (count > 1) { held.set(code, count - 1); return; }
+    held.delete(code);
+    if (code.startsWith("Mouse")) mouseButton(Number(code[5]), false);
+    else sendKey(false, code);
+}
+function tap(code) { press(code); release(code); }
+
+function pauseGame() {
+    if (!lockElement) return false;
+    tap("Escape");
+    // a build that only pauses when the lock is lost
+    nativeSetTimeout(() => { if (lockElement) document.exitPointerLock(); }, 250);
+    return true;
+}
+
+// ---------- the keyboard, for chat and text fields only ----------
+
+let typingBar = null, typingField = null;
+function closeKeyboard() {
+    if (!typingBar) return;
+    typingField.blur();
+    typingBar.remove();
+    typingBar = typingField = null;
+}
+function openKeyboard() {
+    if (typingBar || !document.body) return;
+    typingBar = document.createElement("div");
+    typingBar.id = "bt-typing";
+    typingField = document.createElement("input");
+    for (const [name, value] of Object.entries({ type: "text", autocomplete: "off", autocorrect: "off",
+        autocapitalize: "off", spellcheck: "false", placeholder: "Type here", enterkeyhint: "send" })) {
+        typingField.setAttribute(name, value);
+    }
+    const done = document.createElement("button");
+    done.textContent = "Done";
+    done.addEventListener("click", closeKeyboard);
+    typingBar.append(typingField, done);
+    document.body.appendChild(typingBar);
+    typingField.addEventListener("beforeinput", e => {
+        if (!e.inputType.startsWith("insert")) return;
+        e.preventDefault();
+        const text = e.data || (e.dataTransfer && e.dataTransfer.getData("text")) || "";
+        if (text) typeText(text);
+    });
+    typingField.focus();
+}
+for (const type of ["keydown", "keypress", "keyup"]) {
+    window.addEventListener(type, e => {
+        if (!e.isTrusted) return;
+        if (typingField && e.target === typingField) {
+            e.stopImmediatePropagation();
+            if (type === "keydown" && e.key === "Enter") { e.preventDefault(); tap("Enter"); closeKeyboard(); }
+            else if (type === "keydown" && e.key === "Backspace") tap("Backspace");
+        } else if (CFG.touch.hideWithHardware) {
+            setHardware(true);
+        }
+    }, true);
+}
+
+// ---------- what's on screen ----------
+
+const T = CFG.touch;
+const ui = !CFG.ownControls;
+let root = null, items = [], hardware = false;
+const toggled = new Set();
+
+function setHardware(on) {
+    if (hardware === on) return;
+    hardware = on;
+    redraw();
+}
+
+const CSS = `
+#bt-touch{position:fixed;inset:0;pointer-events:none;z-index:2147483000;font:800 15px -apple-system,system-ui;color:#fff}
+#bt-touch div{position:absolute;box-sizing:border-box}
+#bt-touch .b{display:flex;align-items:center;justify-content:center;text-align:center;overflow:hidden}
+#bt-touch img{width:52%;height:52%;object-fit:contain}
+#bt-touch .menu{opacity:.9}
+.bt-chunky .b,.bt-chunky .k{background:rgba(40,40,42,.82);border:1.5px solid rgba(0,0,0,.55);border-radius:6px;
+  box-shadow:inset 0 3px 0 rgba(255,255,255,.22),inset 0 -5px 0 rgba(0,0,0,.35)}
+.bt-glass .b,.bt-glass .k{background:rgba(255,255,255,.17);border:1px solid rgba(255,255,255,.4);border-radius:50%}
+.bt-outline .b,.bt-outline .k{border:2px solid rgba(255,255,255,.8);border-radius:50%}
+.bt-pixel .b,.bt-pixel .k{background:rgba(70,70,70,.8);border:4px solid;border-color:#c6c6c6 #373737 #373737 #c6c6c6}
+.bt-contrast .b,.bt-contrast .k{background:#000;border:3px solid #ffd800;border-radius:8px;color:#ffd800}
+#bt-touch .base{border-radius:50%;background:rgba(0,0,0,.28);border:2px solid rgba(255,255,255,.35)}
+#bt-touch .b.on{background:var(--bt-accent)!important}
+#bt-touch .slot{border:1px solid rgba(255,255,255,.45);background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center}
+#bt-fps{position:fixed;right:max(8px,env(safe-area-inset-right));top:6px;z-index:2147483001;pointer-events:none;
+  font:700 12px ui-monospace,Menlo,monospace;color:#8f8;background:rgba(0,0,0,.6);padding:3px 7px;border-radius:5px;white-space:pre}
+#bt-typing{position:fixed;left:8%;right:8%;top:8px;z-index:2147483002;display:flex;gap:8px}
+#bt-typing input{flex:1;min-width:0;font:600 18px -apple-system,system-ui;padding:12px;border:2px solid #fff;border-radius:6px;background:#111;color:#fff}
+#bt-typing button{font:800 16px -apple-system,system-ui;padding:0 20px;border:0;border-radius:6px;background:var(--bt-accent);color:#fff}
+`;
+
+/** Vanilla's hotbar: 182×22 GUI pixels at the bottom centre (TouchGeometry.gameHotbar). */
+function gameHotbar(width, height) {
+    const ratio = window.devicePixelRatio || 1;
+    const w = Math.floor(width * ratio), h = Math.floor(height * ratio);
+    let scale = 1;
+    while (scale !== guiScale && scale < w && scale < h && w / (scale + 1) >= 320 && h / (scale + 1) >= 240) scale++;
+    const unit = scale / ratio;
+    return { x: (width - 182 * unit) / 2, y: height - 22 * unit, w: 182 * unit, h: 22 * unit };
+}
+/** Where a control lands: the same rules as TouchGeometry.frame. */
+function frameOf(control) {
+    const width = window.innerWidth, height = window.innerHeight;
+    if (control.kind === "hotbar" && control.followsGame) return gameHotbar(width, height);
+    const short = Math.min(width, height);
+    const side = Math.max(control.size * T.buttonScale * short, control.kind === "hotbar" ? 30 : 40);
+    const w = control.kind === "hotbar" ? Math.min(side * 9, width) : side;
+    let x = (T.leftHanded && control.kind !== "hotbar" ? 1 - control.x : control.x) * width;
+    let y = control.y * height;
+    x = Math.min(Math.max(x, w / 2), width - w / 2);
+    y = Math.min(Math.max(y, side / 2), height - side / 2);
+    return { x: x - w / 2, y: y - side / 2, w, h: side };
+}
+function place(node, f) {
+    Object.assign(node.style, { left: f.x + "px", top: f.y + "px", width: f.w + "px", height: f.h + "px" });
+    return node;
+}
+function box(className, f, parent) {
+    const node = document.createElement("div");
+    node.className = className;
+    place(node, f);
+    (parent || root).appendChild(node);
+    return node;
+}
+function label(node, name) {
+    if (CFG.icons[name]) {
+        const image = document.createElement("img");
+        image.src = CFG.icons[name];
+        node.appendChild(image);
+    } else {
+        node.textContent = (CFG.titles && CFG.titles[name]) || name;
+    }
+}
+const menuControls = [
+    { action: "back", x: 0.945, y: 0.075 },
+    { action: "keyboard", x: 0.875, y: 0.075 }
+];
+
+function redraw() {
+    if (!ui || !root) return;
+    root.textContent = "";
+    items = [];
+    const playing = !!lockElement;
+    if (!playing) {
+        const side = Math.max(Math.min(window.innerWidth, window.innerHeight) * 0.085, 44);
+        for (const m of menuControls) {
+            const f = { x: m.x * window.innerWidth - side / 2, y: m.y * window.innerHeight - side / 2, w: side, h: side };
+            const node = box("b menu", f);
+            label(node, m.action);
+            items.push({ kind: "button", action: m.action, f, node });
+        }
+        return;
+    }
+    if (hardware) return;
+    let hasPause = false;
+    for (const control of CFG.layout.controls) {
+        if (control.hidden) continue;
+        const f = frameOf(control);
+        const opacity = T.opacity * (control.opacity === undefined ? 1 : control.opacity);
+        const item = { kind: control.kind, action: control.action, f };
+        if (control.kind === "joystick") {
+            item.node = box("base", f);
+            item.knob = box("k", { x: f.w * 0.29, y: f.h * 0.29, w: f.w * 0.42, h: f.h * 0.42 }, item.node);
+        } else if (control.kind === "dpad") {
+            item.node = box("", f);
+            const c = f.w / 3;
+            for (const [name, col, row] of [["up", 1, 0], ["left", 0, 1], ["sneak", 1, 1], ["right", 2, 1], ["down", 1, 2]]) {
+                const cell = box("b", { x: col * c, y: row * c, w: c, h: c }, item.node);
+                label(cell, name);
+                if (name === "sneak") item.center = cell;
+            }
+            if (toggled.has("sneak")) item.center.classList.add("on");
+        } else if (control.kind === "hotbar") {
+            item.node = box("", f);
+            if (!control.followsGame) for (let i = 0; i < 9; i++) {
+                box("slot", { x: i * f.w / 9, y: 0, w: f.w / 9, h: f.h }, item.node).textContent = i + 1;
+            }
+        } else {
+            if (!control.action || control.action === "radialMenu" || control.action === "screenshot" || control.action === "debugScreen") continue;
+            if (control.action === "pause") hasPause = true;
+            item.node = box("b", f);
+            label(item.node, control.action);
+            if (toggled.has(control.action)) item.node.classList.add("on");
+        }
+        item.node.style.opacity = opacity;
+        items.push(item);
+    }
+    // there must always be a way into the menu
+    if (!hasPause) {
+        const f = frameOf({ kind: "button", x: 0.5, y: 0.055, size: 0.075 });
+        const node = box("b", f);
+        label(node, "pause");
+        items.push({ kind: "button", action: "pause", f, node });
+    }
+}
+
+function mount() {
+    if (!ui || root || !document.body) return;
+    const style = document.createElement("style");
+    style.textContent = CSS;
+    (document.head || document.documentElement).appendChild(style);
+    root = document.createElement("div");
+    root.id = "bt-touch";
+    root.className = "bt-" + T.style;
+    document.documentElement.appendChild(root);
+    redraw();
+}
+
+// ---------- touch ----------
+
+const fingers = new Map();
+const ACTION_KEYS = { jump: "jump", flyDown: "sneak", attack: "attack", use: "use", inventory: "inventory", drop: "drop",
+    swapOffhand: "swapOffhand", pickBlock: "pickItem", chat: "chat", command: "command",
+    perspective: "togglePerspective", playerList: "playerlist" };
+const HOLDS = ["jump", "flyDown", "attack", "use", "playerList"];
+const TOGGLES = ["sneak", "sprint"];
+
+function haptic() { if (T.haptics) post({ t: "haptic" }); }
+
+function toggle(name, node) {
+    if (toggled.has(name)) { toggled.delete(name); release(bindings[name]); }
+    else { toggled.add(name); press(bindings[name]); }
+    if (node) node.classList.toggle("on", toggled.has(name));
+}
+
+function buttonDown(finger, item) {
+    const action = item.action;
+    haptic();
+    finger.action = action;
+    finger.node = item.node;
+    if (TOGGLES.includes(action)) { toggle(action, item.node); finger.action = null; return; }
+    item.node.classList.add("on");
+    if (HOLDS.includes(action)) press(finger.code = bindings[ACTION_KEYS[action]]);
+}
+/** Most actions fire as the finger lifts, so the keyboard may open (iPadOS wants a finished tap). */
+function buttonUp(finger, cancelled) {
+    const action = finger.action;
+    if (finger.node) finger.node.classList.remove("on");
+    if (finger.code) { release(finger.code); return; }
+    if (!action || cancelled) return;
+    if (action === "back") tap("Escape");
+    else if (action === "keyboard") openKeyboard();
+    else if (action === "pause") pauseGame();
+    else if (action === "hotbarPrevious") wheel(-100);
+    else if (action === "hotbarNext") wheel(100);
+    else if (action === "hideHUD") tap("F1");
+    else if (action === "chat" || action === "command") { tap(bindings[ACTION_KEYS[action]]); openKeyboard(); }
+    else if (ACTION_KEYS[action]) tap(bindings[ACTION_KEYS[action]]);
+}
+
+/** Holds exactly `wanted` out of what this finger held before. */
+function steer(finger, wanted) {
+    const codes = wanted.map(name => bindings[name]);
+    for (const code of finger.codes) if (!codes.includes(code)) release(code);
+    for (const code of codes) if (!finger.codes.includes(code)) press(code);
+    finger.codes = codes;
+}
+function stick(finger, x, y) {
+    const item = finger.item, f = item.f, radius = f.w / 2;
+    let dx = (x - f.x - radius) / radius, dy = (y - f.y - radius) / radius;
+    const length = Math.hypot(dx, dy);
+    if (length > 1) { dx /= length; dy /= length; }
+    const wanted = [];
+    if (length > 0.25) {
+        const ux = dx / Math.hypot(dx, dy), uy = dy / Math.hypot(dx, dy);
+        if (uy < -0.38) wanted.push("forward");
+        if (uy > 0.38) wanted.push("back");
+        if (ux < -0.38) wanted.push("left");
+        if (ux > 0.38) wanted.push("right");
+    }
+    steer(finger, wanted);
+    item.knob.style.transform = `translate(${dx * radius * 0.6}px,${dy * radius * 0.6}px)`;
+}
+function dpad(finger, x, y) {
+    const f = finger.item.f;
+    const col = Math.floor((x - f.x) / (f.w / 3)), row = Math.floor((y - f.y) / (f.h / 3));
+    if (col === 1 && row === 1) { steer(finger, []); return; }
+    const wanted = [];
+    if (row <= 0) wanted.push("forward");
+    if (row >= 2) wanted.push("back");
+    if (col <= 0) wanted.push("left");
+    if (col >= 2) wanted.push("right");
+    steer(finger, wanted);
+}
+
+function hit(x, y) {
+    for (let i = items.length - 1; i >= 0; i--) {
+        const f = items[i].f, pad = items[i].kind === "button" ? 6 : items[i].kind === "joystick" ? f.w * 0.15 : 0;
+        if (x >= f.x - pad && x <= f.x + f.w + pad && y >= f.y - pad && y <= f.y + f.h + pad) return items[i];
+    }
+    return null;
+}
+
+function began(touch) {
+    const x = touch.clientX, y = touch.clientY;
+    const finger = { startX: x, startY: y, x, y, time: performance.now(), codes: [], moved: false };
+    fingers.set(touch.identifier, finger);
+    const item = hit(x, y);
+    if (item) {
+        finger.item = item;
+        finger.kind = item.kind;
+        if (item.kind === "button") buttonDown(finger, item);
+        else if (item.kind === "joystick") { haptic(); stick(finger, x, y); }
+        else if (item.kind === "dpad") {
+            const col = Math.floor((x - item.f.x) / (item.f.w / 3)), row = Math.floor((y - item.f.y) / (item.f.h / 3));
+            haptic();
+            if (col === 1 && row === 1) { toggle("sneak", item.center); finger.kind = "none"; }
+            else dpad(finger, x, y);
+        } else if (item.kind === "hotbar") {
+            const slot = Math.min(9, Math.max(1, Math.floor((x - item.f.x) / (item.f.w / 9)) + 1));
+            haptic();
+            tap("Digit" + slot);
+        }
+    } else if (lockElement) {
+        finger.kind = "look";
+        const first = ![...fingers.values()].some(f => f !== finger && f.kind === "look");
+        if (first && CFG.layout.worldGestures) finger.timer = nativeSetTimeout(() => {
+            if (finger.moved) return;
+            finger.holding = T.tapUses ? bindings.attack : bindings.use;
+            haptic();
+            press(finger.holding);
+        }, 350);
+    } else {
+        const other = [...fingers.values()].find(f => f !== finger && f.kind === "cursor");
+        if (other) {
+            // a second finger in a menu: scroll with both
+            clearTimeout(other.timer);
+            if (other.dragging) mouseButton(0, false);
+            other.dragging = false;
+            other.kind = "scroll";
+            finger.kind = "none";
+        } else {
+            finger.kind = "cursor";
+            moveTo(x, y);
+            finger.timer = nativeSetTimeout(() => { if (!finger.moved) { finger.consumed = true; haptic(); click(2); } }, 450);
+        }
+    }
+}
+function moved(touch) {
+    const finger = fingers.get(touch.identifier);
+    if (!finger) return;
+    const x = touch.clientX, y = touch.clientY;
+    const dx = x - finger.x, dy = y - finger.y;
+    finger.x = x; finger.y = y;
+    if (Math.hypot(x - finger.startX, y - finger.startY) > 10) finger.moved = true;
+    if (finger.kind === "joystick") stick(finger, x, y);
+    else if (finger.kind === "dpad") dpad(finger, x, y);
+    else if (finger.kind === "look" || (finger.kind === "button" && (finger.action === "attack" || finger.action === "use"))) {
+        look(dx * 2.2 * T.sensitivity, dy * 2.2 * T.sensitivity * (T.invertY ? -1 : 1));
+    } else if (finger.kind === "cursor" && finger.moved && !finger.consumed) {
+        if (!finger.dragging) {
+            finger.dragging = true;
+            clearTimeout(finger.timer);
+            moveTo(finger.startX, finger.startY);
+            mouseButton(0, true);
+        }
+        moveTo(x, y);
+    } else if (finger.kind === "scroll") {
+        finger.scrolled = (finger.scrolled || 0) + dy;
+        while (Math.abs(finger.scrolled) >= 30) {
+            const step = Math.sign(finger.scrolled);
+            wheel(-100 * step);
+            finger.scrolled -= 30 * step;
+        }
+    }
+}
+function ended(touch, cancelled) {
+    const finger = fingers.get(touch.identifier);
+    if (!finger) return;
+    fingers.delete(touch.identifier);
+    clearTimeout(finger.timer);
+    if (finger.kind === "button") buttonUp(finger, cancelled);
+    else if (finger.kind === "joystick" || finger.kind === "dpad") {
+        steer(finger, []);
+        if (finger.item.knob) finger.item.knob.style.transform = "";
+    } else if (finger.kind === "look") {
+        if (finger.holding) release(finger.holding);
+        else if (!cancelled && !finger.moved && CFG.layout.worldGestures && performance.now() - finger.time < 300) {
+            tap(T.tapUses ? bindings.use : bindings.attack);
+        }
+    } else if (finger.kind === "cursor") {
+        if (finger.dragging) mouseButton(0, false);
+        else if (!cancelled && !finger.consumed) click(0);
+    }
+}
+
+/** Lets go of everything: the screen changed under the player's fingers. */
+function letGo() {
+    for (const finger of fingers.values()) clearTimeout(finger.timer);
+    fingers.clear();
+    for (const code of [...held.keys()]) { held.set(code, 1); release(code); }
+    if (pointer.buttons) for (const button of [0, 1, 2]) mouseButton(button, false);
+    toggled.clear();
+}
+
+function pageControl(node) {
+    return node && node.closest && node.closest("button,input,textarea,select,a,label,[role=button]");
+}
+if (ui) {
+    // first in line, so the game never sees a touch and keeps its own touch screen mode off
+    const handlers = { touchstart: began, touchmove: moved, touchend: t => ended(t, false), touchcancel: t => ended(t, true) };
+    for (const [type, handle] of Object.entries(handlers)) {
+        window.addEventListener(type, e => {
+            e.stopImmediatePropagation();
+            if (pageControl(e.target)) return; // the page's own buttons and fields still work
+            e.preventDefault();
+            if (hardware && type === "touchstart") setHardware(false);
+            for (const touch of e.changedTouches) handle(touch);
+        }, { capture: true, passive: false });
+    }
+    for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+        window.addEventListener(type, e => { if (e.pointerType === "touch") e.stopImmediatePropagation(); }, true);
+    }
+    Object.defineProperty(Navigator.prototype, "maxTouchPoints", { configurable: true, get: () => 0 });
+    window.addEventListener("resize", redraw);
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount, { once: true });
+    else mount();
+}
+lockListeners.push(on => {
+    letGo();
+    if (on) closeKeyboard();
+    pointer.x = window.innerWidth / 2; pointer.y = window.innerHeight / 2;
+    mount();
+    redraw();
+    if (on) refreshBindings();
+});
+
+/** The player may have changed their keys in the menu just closed. */
+async function refreshBindings() {
+    try {
+        const found = await readOptions(CFG.namespace);
+        if (found) { setBindings(found); redraw(); }
+    } catch (e) { /* keep what we had */ }
+}
+async function readOptions(namespace) {
+    const stored = localStorage.getItem(namespace + ".g");
+    if (!stored) return null;
+    const bytes = Uint8Array.from(atob(stored), c => c.charCodeAt(0));
+    const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    const found = { keys: {}, guiScale: 0 };
+    for (const line of text.split("\n")) {
+        const at = line.indexOf(":");
+        if (at < 0) continue;
+        const name = line.slice(0, at), value = line.slice(at + 1).trim();
+        if (name.startsWith("key_key.")) found.keys[name.slice(8)] = value;
+        else if (name === "guiScale") found.guiScale = Number(value) || 0;
+    }
+    return found;
+}
+
+// ---------- hardware mouse (the app locks the iPad pointer and forwards what it does) ----------
+
+let nativeMouse = false;
+for (const type of ["mousedown", "mouseup", "mousemove", "wheel", "click"]) {
+    window.addEventListener(type, e => {
+        if (e.isTrusted && nativeMouse && lockElement) { e.stopImmediatePropagation(); e.preventDefault(); }
+    }, { capture: true, passive: false });
+}
+
+// ---------- controllers ----------
+
+// Eaglercraft has no controller support of its own, so Blockintouch maps one to keys and mouse.
+// Switched off in the installation's settings, the page sees the controller itself instead.
+if (CFG.gamepad && navigator.getGamepads) {
+    const readPads = navigator.getGamepads.bind(navigator);
+    navigator.getGamepads = () => [];
+    let running = false, before = [];
+    const pad = { code: [], cursor: null, last: 0 };
+    const stickCodes = { item: null, codes: [] };
+    const wheelButtons = { 4: -100, 5: 100 };
+    const playing = { 0: "jump", 6: "use", 7: "attack" };
+    const taps = { 3: "inventory", 8: "togglePerspective", 2: "swapOffhand", 13: "drop", 14: "pickItem", 15: "chat", 12: "togglePerspective" };
+    const curve = v => Math.abs(v) < 0.15 ? 0 : v * Math.abs(v);
+    function button(index, down) {
+        const inGame = !!lockElement;
+        if (index === 9) { if (down) inGame ? pauseGame() : tap("Escape"); return; }
+        if (!down) {
+            if (pad.code[index]) { release(pad.code[index]); pad.code[index] = null; }
+            return;
+        }
+        if (inGame) {
+            if (playing[index]) press(pad.code[index] = bindings[playing[index]]);
+            else if (index === 1 || index === 11) toggle("sneak");
+            else if (index === 10) toggle("sprint");
+            else if (wheelButtons[index]) wheel(wheelButtons[index]);
+            else if (taps[index]) tap(bindings[taps[index]]);
+        } else {
+            if (index === 0) press(pad.code[index] = "Mouse0");
+            else if (index === 2) press(pad.code[index] = "Mouse2");
+            else if (index === 1) tap("Escape");
+            else if (index === 3) tap(bindings.inventory);
+            else if (wheelButtons[index]) wheel(wheelButtons[index]);
+        }
+    }
+    function poll(now) {
+        const device = Array.from(readPads()).find(p => p && p.connected);
+        if (!device) { running = false; steer(stickCodes, []); return; }
+        const elapsed = Math.min((now - pad.last) / 1000, 0.05);
+        pad.last = now;
+        let used = false;
+        device.buttons.forEach((b, i) => {
+            const down = b.pressed || b.value > 0.5;
+            used = used || down;
+            if (down !== !!before[i]) button(i, down);
+            before[i] = down;
+        });
+        const [lx = 0, ly = 0, rx = 0, ry = 0] = device.axes;
+        used = used || Math.hypot(lx, ly) > 0.3 || Math.hypot(rx, ry) > 0.3;
+        if (used && T.hideWithHardware) setHardware(true);
+        const wanted = [];
+        if (lockElement) {
+            if (ly < -0.4) wanted.push("forward");
+            if (ly > 0.4) wanted.push("back");
+            if (lx < -0.4) wanted.push("left");
+            if (lx > 0.4) wanted.push("right");
+            look(curve(rx) * 1500 * T.sensitivity * elapsed, curve(ry) * 1100 * T.sensitivity * elapsed * (T.invertY ? -1 : 1));
+        } else {
+            const dx = curve(lx) + curve(rx), dy = curve(ly) + curve(ry);
+            if (dx || dy) {
+                moveTo(Math.min(Math.max(pointer.x + dx * 700 * elapsed, 0), window.innerWidth - 1),
+                       Math.min(Math.max(pointer.y + dy * 700 * elapsed, 0), window.innerHeight - 1));
+                showCursor();
+            }
+        }
+        steer(stickCodes, wanted);
+        nativeRAF(poll);
+    }
+    function showCursor() {
+        if (!pad.cursor) {
+            pad.cursor = document.createElement("div");
+            pad.cursor.style.cssText = "position:fixed;width:14px;height:14px;margin:-7px;border:3px solid #fff;border-radius:50%;"
+                + "box-shadow:0 0 3px #000;pointer-events:none;z-index:2147483001";
+            document.documentElement.appendChild(pad.cursor);
+        }
+        pad.cursor.style.display = "block";
+        pad.cursor.style.left = pointer.x + "px";
+        pad.cursor.style.top = pointer.y + "px";
+    }
+    lockListeners.push(on => { if (on && pad.cursor) pad.cursor.style.display = "none"; });
+    const start = () => { if (!running) { running = true; pad.last = performance.now(); nativeRAF(poll); } };
+    for (const type of ["gamepadconnected", "gamepaddisconnected"]) {
+        window.addEventListener(type, e => { e.stopImmediatePropagation(); start(); }, true);
+    }
+    start();
+}
+
+// ---------- frame rate and memory, when asked for ----------
+
+let memoryText = "";
+if (CFG.fps) {
+    let gameFrames = 0, screenFrames = 0, lastStamp = -1, since = performance.now();
+    window.requestAnimationFrame = callback => nativeRAF(stamp => {
+        if (stamp !== lastStamp) { lastStamp = stamp; gameFrames++; }
+        callback(stamp);
+    });
+    const meter = document.createElement("div");
+    meter.id = "bt-fps";
+    const tick = now => {
+        screenFrames++;
+        if (now - since >= 1000) {
+            const per = count => Math.round(count * 1000 / (now - since));
+            meter.textContent = (gameFrames ? per(gameFrames) + " fps · " : "") + per(screenFrames) + " Hz"
+                + (memoryText ? "\n" + memoryText : "");
+            if (!meter.isConnected && document.body) {
+                if (!ui) { const style = document.createElement("style"); style.textContent = CSS; document.head.appendChild(style); }
+                document.documentElement.appendChild(meter);
+            }
+            gameFrames = screenFrames = 0;
+            since = now;
+        }
+        nativeRAF(tick);
+    };
+    nativeRAF(tick);
+}
+
+// ---------- what the app may ask of the page ----------
+
+Object.defineProperty(window, "__btNative", {
+    value: Object.freeze({
+        look: (dx, dy) => look(dx * T.sensitivity, dy * T.sensitivity * (T.invertY ? -1 : 1)),
+        button: (button, down) => mouseButton(button, down),
+        wheel: delta => wheel(delta),
+        mouse: active => { nativeMouse = active; if (active && T.hideWithHardware) setHardware(true); },
+        pause: () => pauseGame(),
+        resumeAudio: () => resumeAudio(),
+        memory: text => { memoryText = text; }
+    })
+});
+document.documentElement && document.documentElement.style.setProperty("--bt-accent", CFG.touch.accent);
+if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => document.documentElement.style.setProperty("--bt-accent", CFG.touch.accent), { once: true });
+}

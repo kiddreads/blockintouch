@@ -55,7 +55,7 @@ enum WebScripts {
                 "accent": touch.accent ?? hex((LauncherAccent(rawValue: themeName) ?? .green).face),
                 "opacity": touch.opacity,
                 "buttonScale": touch.buttonScale,
-                "leftHanded": touch.leftHanded,
+                "leftHanded": touch.leftHanded || layout.mirrored,
                 "sensitivity": touch.sensitivity,
                 "invertY": touch.invertY,
                 "haptics": touch.haptics,

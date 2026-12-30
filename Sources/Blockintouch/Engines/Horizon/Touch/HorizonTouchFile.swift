@@ -153,7 +153,8 @@ enum HorizonTouchFile {
     @MainActor
     static func write(for profile: GameProfile) {
         let store = TouchStore.shared
-        let layout = store.layout(store.layoutID(for: profile))
+        // The Touch panel's layout: Horizon has no per-installation choice (the Web engine's is its own).
+        let layout = store.layout(store.settings.defaultLayout)
         guard let data = try? JSONSerialization.data(withJSONObject: json(for: layout, settings: store.settings),
                                                      options: [.prettyPrinted, .sortedKeys]) else { return }
         // The format is part of the stamp: a file an older Blockintouch wrote is always replaced, even

@@ -21,20 +21,16 @@ final class TouchStore: ObservableObject {
         return layouts.first { $0.id == id } ?? TouchLayout.presets[0]
     }
 
-    /// This profile's own choice, else the Touch panel's. (A profile's `touchLayout` option no longer
-    /// overrides the panel: what the player picks there is what the next Play uses.)
+    /// This profile's own choice (the Web engine's settings set one), else the Touch panel's.
     func layoutID(for profile: GameProfile?) -> String {
         let choice = profile.flatMap { settings.profileLayouts[$0.id.uuidString] }.map(TouchLayout.resolve)
         if let choice, layouts.contains(where: { $0.id == choice }) { return choice }
         return layout(settings.defaultLayout).id
     }
 
-    /// The Touch panel's pick: every installation plays it from the next Play on.
+    /// The Touch panel's pick: Horizon plays it from the next Play on (HorizonTouchFile.write).
     func choose(_ id: String) {
-        var next = settings
-        next.defaultLayout = TouchLayout.resolve(id)
-        next.profileLayouts = [:]
-        settings = next
+        settings.defaultLayout = TouchLayout.resolve(id)
     }
 
     /// Saves an edited layout. A preset stays as it is: the edit becomes a copy, whose id returns.

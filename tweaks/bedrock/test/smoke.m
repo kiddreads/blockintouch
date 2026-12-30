@@ -95,6 +95,50 @@ static int finish(void) {
     return failures ? 1 : 0;
 }
 
+/// Seconds a render thread takes to ask for `count` drawables.
+static double drawables(int count) {
+    __block double took = 0;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [NSThread detachNewThreadWithBlock:^{
+        CAMetalLayer *layer = [CAMetalLayer layer];
+        CFTimeInterval start = CACurrentMediaTime();
+        for (int i = 0; i < count; i++) {
+            @autoreleasepool { (void)[layer nextDrawable]; }
+        }
+        took = CACurrentMediaTime() - start;
+        dispatch_semaphore_signal(done);
+    }];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    return took;
+}
+
+/// The battery saver beside Hz120, with a 2 s idle time.
+static int batterySaver(void) {
+    CADisplayLink *link = newLink(); // made while the app is still launching, like the game's
+    post(UIApplicationDidFinishLaunchingNotification, nil);
+    post(UIApplicationDidBecomeActiveNotification, nil);
+    CHECK(link.preferredFrameRateRange.preferred == 60, @"a link made during launch is held to 60 (%g)",
+          link.preferredFrameRateRange.preferred);
+    link.preferredFramesPerSecond = 120;
+    CHECK(link.preferredFrameRateRange.preferred == 60, @"the game can't raise it past Hz120 or itself (%g)",
+          link.preferredFrameRateRange.preferred);
+    spin(3.5);
+    CHECK(link.preferredFrameRateRange.preferred == 30, @"30 after 2 s without input (%g)", link.preferredFrameRateRange.preferred);
+    post(UITextFieldTextDidChangeNotification, nil);
+    CHECK(link.preferredFrameRateRange.preferred == 60, @"input restores 60 at once (%g)", link.preferredFrameRateRange.preferred);
+    post(UIApplicationWillResignActiveNotification, nil);
+    CHECK(link.preferredFrameRateRange.preferred == 30, @"30 when not in front (%g)", link.preferredFrameRateRange.preferred);
+    double slow = drawables(16);
+    CHECK(slow > 0.4, @"a render thread is paced to 30 (15 frames in %.2f s)", slow);
+    post(UIApplicationDidEnterBackgroundNotification, nil);
+    CHECK(link.preferredFrameRateRange.preferred == 10, @"10 in the background (%g)", link.preferredFrameRateRange.preferred);
+    post(UIApplicationWillEnterForegroundNotification, nil);
+    post(UIApplicationDidBecomeActiveNotification, nil);
+    CHECK(link.preferredFrameRateRange.preferred == 60, @"and 60 again in front (%g)", link.preferredFrameRateRange.preferred);
+    [link invalidate];
+    return finish();
+}
+
 /// The last launch "died": nothing may be installed, and its log must be kept.
 static int safeModeRun(IMP setterBefore) {
     CHECK([contents(@"BedrockTweaks.log") containsString:@"Safe mode"], @"log says safe mode");
@@ -122,6 +166,7 @@ int main(int argc, char **argv) {
             CHECK(handle != NULL, @"loads %s %s", strrchr(argv[i], '/') + 1, handle ? "" : dlerror());
         }
         if (safe) return safeModeRun(setterBefore);
+        if (getenv("BT_SMOKE_SAVER")) return batterySaver();
 
         // before the app has launched: only the hooks the game needs early
         CHECK([NSFileManager.defaultManager fileExistsAtPath:documents(@"BedrockTweaks.launching")], @"launch marker written");
@@ -138,7 +183,7 @@ int main(int argc, char **argv) {
         CHECK([log containsString:@"Full screen: step finished"] && ![log containsString:@"FAILED"], @"every step finished");
         for (NSString *expected in @[@"120 Hz: on", @"No dimming: on", @"Full screen: on", @"Input: on",
                                      @"Audio: on", @"Thermal: on", @"Share worlds: on", @"Performance: render scale 75%",
-                                     @"Controls: on", @"HUD: on", @"PvP widgets: on", @"Touch: low latency on"]) {
+                                     @"Controls: on", @"HUD: on", @"Battery saver: on", @"PvP widgets: on", @"Touch: low latency on"]) {
             CHECK([log containsString:expected], @"log says \"%@\"", expected);
         }
 

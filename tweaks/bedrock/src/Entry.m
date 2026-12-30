@@ -12,6 +12,12 @@ static void installEarly(void) {
 #elif defined(BT_ALL)
     BTTStep(@"Render scale", ^{ BTTInstallPerformance(100); });
 #endif
+    // the battery saver's frame pacing and render scale swaps; the rest of it starts at launch
+#if defined(BT_BATTERYSAVER)
+    BTTStep(@"Battery saver", ^{ BTTInstallBatterySaver(@"on"); }); // its own dylib: installing it is asking for it
+#elif defined(BT_ALL)
+    BTTStep(@"Battery saver", ^{ BTTInstallBatterySaver(@"auto"); });
+#endif
 }
 
 // Everything that touches UIKit or the audio session.
@@ -30,6 +36,9 @@ static void installAtLaunch(void) {
 #endif
 #if defined(BT_ALL) || defined(BT_THERMAL)
     BTTStep(@"Thermal", ^{ BTTInstallThermal(); });
+#endif
+#if defined(BT_ALL) || defined(BT_BATTERYSAVER)
+    BTTStep(@"Battery saver input", ^{ BTTStartBatterySaver(); });
 #endif
 #if defined(BT_ALL) || defined(BT_SHAREWORLDS)
     BTTStep(@"Share worlds", ^{ BTTInstallShareWorlds(); });

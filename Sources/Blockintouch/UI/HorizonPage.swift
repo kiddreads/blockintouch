@@ -109,6 +109,8 @@ struct HorizonPage: View {
                           value: model.setting(\.horizonRenderDistance), range: 2...32, unit: "chunks")
             LauncherDivider()
             ChunkyToggle(title: "Fullscreen", isOn: model.setting(\.horizonFullscreen))
+            LauncherDivider()
+            HorizonPowerSaverPicker(choice: model.setting(\.horizonPowerSaver))
         }
     }
 

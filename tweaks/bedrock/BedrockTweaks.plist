@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Example settings. Copy to Minecraft's Documents folder as BedrockTweaks.plist and change what you
+  like; a key you delete keeps its default. All keys are listed in README.md. Read once, at launch.
+-->
+<plist version="1.0">
+<dict>
+	<key>frameRate</key>
+	<string>max</string>
+	<key>renderScale</key>
+	<integer>100</integer>
+	<key>audioMode</key>
+	<string>mix</string>
+	<key>pointerLock</key>
+	<string>auto</string>
+	<key>touchControls</key>
+	<false/>
+	<key>autoTap</key>
+	<false/>
+	<key>autoTapCPS</key>
+	<real>3</real>
+	<key>crosshair</key>
+	<false/>
+	<key>fpsCounter</key>
+	<false/>
+	<key>cps</key>
+	<false/>
+	<key>keystrokes</key>
+	<false/>
+	<key>hud</key>
+	<false/>
+</dict>
+</plist>

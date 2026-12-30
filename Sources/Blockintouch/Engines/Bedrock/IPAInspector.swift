@@ -49,10 +49,27 @@ enum IPAInspector {
 
         let appFolder = String(plistMember.path.dropLast("Info.plist".count))
         guard let program = members.first(where: { $0.path == appFolder + executable }) else { throw notAnApp }
-        let encrypted = try MachO.isEncrypted { offset, length in
-            try bytes(of: program.entry, in: archive, from: offset, count: length)
+        // FairPlay: the program and every framework or dylib it brings must be decrypted, or loading
+        // it ends the process instantly with no message.
+        let frameworks = appFolder + "Frameworks/"
+        let binaries = [program] + members.filter { member in
+            guard member.path.hasPrefix(frameworks) else { return false }
+            let parts = member.path.dropFirst(frameworks.count).split(separator: "/")
+            if parts.count == 1 { return parts[0].hasSuffix(".dylib") }
+            return parts.count == 2 && parts[0].hasSuffix(".framework") && parts[1] + ".framework" == parts[0]
         }
-        return Info(version: version, build: build, bundleID: bundleID, isPreview: isPreview, isEncrypted: encrypted)
+        var encrypted: [String] = []
+        for binary in binaries {
+            let isEncrypted = (try? MachO.isEncrypted { offset, length in
+                try bytes(of: binary.entry, in: archive, from: offset, count: length)
+            }) ?? false
+            if isEncrypted { encrypted.append(String(binary.path.split(separator: "/").last ?? "")) }
+        }
+        if !encrypted.isEmpty {
+            throw BlockintouchError.message("This Minecraft IPA is still encrypted (" + encrypted.prefix(4).joined(separator: ", ")
+                                            + "). Use a decrypted IPA.")
+        }
+        return Info(version: version, build: build, bundleID: bundleID, isPreview: isPreview, isEncrypted: false)
     }
 
     /// Decompresses only as far as the wanted range ends.

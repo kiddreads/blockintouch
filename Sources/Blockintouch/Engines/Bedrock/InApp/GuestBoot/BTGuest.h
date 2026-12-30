@@ -27,6 +27,8 @@ void BTGuestRelaunch(void);
 NSString *_Nullable BTGuestPatchExecutable(NSString *executablePath, BOOL *segCountMismatch);
 /// Marks arm64e slices of the bundle's libraries as LIB64, as LiveContainer does.
 void BTGuestFixupARM64e(NSURL *bundleURL);
+/// True when any slice still has FairPlay encryption (cryptid 1).
+BOOL BTGuestMachOEncrypted(NSString *path);
 /// True when the kernel accepts the file's code signature.
 BOOL BTGuestSignatureValid(NSString *path);
 /// The team this copy of Blockintouch is signed with, or nil (unsigned / simulator).

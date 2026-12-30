@@ -15,6 +15,7 @@
 #include <mach/mach.h>
 #include <os/proc.h>
 #include <sys/utsname.h>
+#include <sys/time.h>
 
 #import "BTGuest.h"
 #import "../Vendor/litehook/litehook.h"
@@ -28,6 +29,7 @@ static size_t availableMemory(void) { return os_proc_available_memory(); }
 #endif
 
 static int stepsFD = -1;
+static int logFD = -1;            // Blockintouch's own log, so the next launch's log shows the last step
 static char lastStep[96] = "none";
 static char *crashPath;           // Documents/Logs/bedrock-crash-<date>.txt of the host
 static char *crashHeader;         // prepared before the game starts
@@ -77,6 +79,12 @@ void BTGuestStepsBegin(NSString *title) {
                             withIntermediateDirectories:YES attributes:nil error:nil];
     if (stepsFD >= 0) close(stepsFD);
     stepsFD = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+    if (logFD < 0) {
+        NSString *log = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Logs/blockintouch.log"];
+        [NSFileManager.defaultManager createDirectoryAtPath:log.stringByDeletingLastPathComponent
+                                withIntermediateDirectories:YES attributes:nil error:nil];
+        logFD = open(log.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    }
     BTGuestStep(title.UTF8String);
 }
 
@@ -88,10 +96,22 @@ void BTGuestStep(const char *step) {
         stepsFD = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (stepsFD < 0) return;
     }
-    char line[160];
+    char line[512];
     int length = snprintf(line, sizeof(line), "%.3f %s\n", CFAbsoluteTimeGetCurrent(), step);
     if (length > 0) write(stepsFD, line, MIN((size_t)length, sizeof(line) - 1));
     fsync(stepsFD);
+    if (logFD >= 0) {
+        // the same line format as Log.swift: "2026-12-29 17:36:32.764 [notice] [engines] …"
+        struct timeval now;
+        gettimeofday(&now, NULL);
+        struct tm local;
+        localtime_r(&now.tv_sec, &local);
+        char stamp[32];
+        strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &local);
+        length = snprintf(line, sizeof(line), "%s.%03d [notice] [engines] Bedrock step: %s\n", stamp, (int)(now.tv_usec / 1000), step);
+        if (length > 0) write(logFD, line, MIN((size_t)length, sizeof(line) - 1));
+        fsync(logFD);
+    }
 }
 
 // MARK: - The report's prepared part

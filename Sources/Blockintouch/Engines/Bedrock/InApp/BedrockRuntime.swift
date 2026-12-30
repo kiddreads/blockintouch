@@ -356,6 +356,18 @@ final class BedrockRuntime: ObservableObject {
 
     /// Every framework and dylib inside Minecraft's .app must be accepted by the kernel, or the game
     /// dies loading it with no message. Names the first one that isn't.
+    /// The program files of Minecraft's frameworks and dylibs.
+    nonisolated static func bundledBinaries(_ app: URL) -> [URL] {
+        let frameworks = app.appendingPathComponent("Frameworks", isDirectory: true)
+        return ((try? FileManager.default.contentsOfDirectory(at: frameworks, includingPropertiesForKeys: nil)) ?? []).compactMap { item in
+            switch item.pathExtension.lowercased() {
+            case "framework": frameworkProgram(item)
+            case "dylib": item
+            default: nil
+            }
+        }.filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     nonisolated static func verifyEverythingSigned(_ app: URL) throws {
         let frameworks = app.appendingPathComponent("Frameworks", isDirectory: true)
         for item in (try? FileManager.default.contentsOfDirectory(at: frameworks, includingPropertiesForKeys: nil)) ?? [] {
@@ -420,6 +432,12 @@ final class BedrockRuntime: ObservableObject {
         }
         let program = app.appendingPathComponent(executable)
 
+        // FairPlay: an encrypted program or framework would end the game's process instantly.
+        let encrypted = ([program] + Self.bundledBinaries(app)).filter { BTGuestMachOEncrypted($0.path) }
+        if !encrypted.isEmpty {
+            throw BlockintouchError.message("This Minecraft IPA is still encrypted ("
+                + encrypted.prefix(4).map(\.lastPathComponent).joined(separator: ", ") + "). Use a decrypted IPA.")
+        }
         BTGuestStep("patch")
         progress(TaskProgress(title: title, detail: "Preparing the program", fraction: 0.65))
         var mismatch: ObjCBool = false
@@ -738,7 +756,9 @@ final class BedrockRuntime: ObservableObject {
     func runSelfTest() async {
         guard !selfTestRunning else { return }
         selfTestRunning = true
-        let report = await BedrockSelfTest.run(certificateTeam: certificate?.team)
+        let installs = state.installs.map { (name: $0.buildID, app: Self.home.appendingPathComponent($0.appPath, isDirectory: true)) }
+            .filter { FileManager.default.fileExists(atPath: $0.app.path) }
+        let report = await BedrockSelfTest.run(certificateTeam: certificate?.team, installs: installs)
         state.selfTest = report
         save()
         selfTestRunning = false
@@ -772,7 +792,7 @@ final class BedrockRuntime: ObservableObject {
         save()
     }
 
-    static let extraMemoryMissing = "Your sideloader dropped the extra memory permission (increased-memory-limit), "
+    nonisolated static let extraMemoryMissing = "Your sideloader dropped the extra memory permission (increased-memory-limit), "
         + "so iOS stops Minecraft when it needs more memory. Install Blockintouch with SideStore or siboot from a build that asks for it."
 
     /// After a game: a crash report the game's process wrote, or, when it was killed outright

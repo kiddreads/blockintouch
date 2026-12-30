@@ -197,6 +197,14 @@ void BTGuestFixupARM64e(NSURL *bundleURL) {
     LCPatchAppBundleFixupARM64eSlice(bundleURL);
 }
 
+BOOL BTGuestMachOEncrypted(NSString *path) {
+    __block BOOL encrypted = NO;
+    LCParseMachO(path.fileSystemRepresentation, true, ^(const char *p, struct mach_header_64 *header, int fd, void *map, uint64_t size) {
+        if (LCIsMachOEncrypted(header)) encrypted = YES;
+    });
+    return encrypted;
+}
+
 BOOL BTGuestSignatureValid(NSString *path) {
     return checkCodeSignature(path.fileSystemRepresentation);
 }
@@ -565,6 +573,7 @@ extern uint32_t dyld_get_program_sdk_version(void);
 /// kernel before anything loads: a refused one would end the process with no message.
 static NSString *checkSignatures(NSString *bundlePath, NSString *executable) {
     NSString *program = [bundlePath stringByAppendingPathComponent:executable];
+    if (BTGuestMachOEncrypted(program)) return @"This Minecraft IPA is still encrypted. Use a decrypted IPA.";
     if (!BTGuestSignatureValid(program)) {
         return [NSString stringWithFormat:@"iOS doesn’t accept Minecraft’s signature for this copy of Blockintouch (team %@). "
                 "Import the certificate again from the store that installed Blockintouch, then set Minecraft up again in Builds.",
@@ -579,6 +588,9 @@ static NSString *checkSignatures(NSString *bundlePath, NSString *executable) {
             path = [path stringByAppendingPathComponent:info[@"CFBundleExecutable"] ?: name.stringByDeletingPathExtension];
         } else if (![name.pathExtension isEqualToString:@"dylib"]) {
             continue;
+        }
+        if ([fm fileExistsAtPath:path] && BTGuestMachOEncrypted(path)) {
+            return [NSString stringWithFormat:@"This Minecraft IPA is still encrypted (%@). Use a decrypted IPA.", name];
         }
         if ([fm fileExistsAtPath:path] && !BTGuestSignatureValid(path)) {
             return [NSString stringWithFormat:@"Minecraft’s %@ isn’t signed for this iPad, so it can’t load. Set Minecraft up again in Builds "
@@ -848,6 +860,7 @@ void BTGuestRunPendingIfNeeded(int argc, char **argv) {
         BOOL committed = NO;
         NSString *error = runGuest(request, argc, argv, &committed);
         if (!error) return;
+        BTGuestStep([@"stopped: " stringByAppendingString:error].UTF8String);
         reportError(error);
         if (!committed) return;
         // The process was half taken over: start clean.

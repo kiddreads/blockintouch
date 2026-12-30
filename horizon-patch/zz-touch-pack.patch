@@ -1,0 +1,312 @@
+diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
+index 6f64896..f80447f 100644
+--- a/crates/horizon-client/src/game/interface/touch_input.rs
++++ b/crates/horizon-client/src/game/interface/touch_input.rs
+@@ -28,6 +28,9 @@
+ //! pad or a D-pad; a sprint toggle; and the pixel button styles, drawn here from icon bitmaps the
+ //! launcher sends.
+ //!
++//! Blockintouch (horizon-patch/zz-touch-pack.patch): the pictures of the player's own Bedrock touch
++//! pack, from the section's `pack`, drawn in place of the pixel styles' art where it has them.
++//!
+ //! State lives in a thread-local (the game runs on the main thread) so the upstream `Game`
+ //! struct stays untouched.
+ #![cfg(target_os = "ios")]
+@@ -122,6 +125,8 @@ struct Extra {
+     /// The pixel button style; `None` keeps the round text buttons.
+     look: Option<Look>,
+     icons: std::collections::HashMap<String, Icon>,
++    /// The touch pack's pictures, by what the button sends (`@state`, `:pressed`); empty without one.
++    pack: std::collections::HashMap<String, Picture>,
+ }
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+@@ -162,6 +167,140 @@ impl Icon {
+     }
+ }
+ 
++/// A picture from the player's touch pack: solid rectangles of its texels, so that drawing it large
++/// keeps their hard edges.
++#[derive(Clone)]
++struct Picture {
++    width: f32,
++    height: f32,
++    /// x, y, width and height in texels, and the colour as ARGB. None for a clear texture.
++    rects: Vec<([u8; 4], u32)>,
++}
++
++impl Picture {
++    /// `w`, `h` and `rects`: sixteen hex digits a rectangle (x, y, w, h, then ARGB).
++    fn from_json(value: &serde_json::Value) -> Option<Self> {
++        let side = |name: &str| -> Option<u64> {
++            value.get(name)?.as_u64().filter(|n| (1..=255).contains(n))
++        };
++        let rects = value
++            .get("rects")?
++            .as_str()?
++            .as_bytes()
++            .chunks_exact(16)
++            .take(8192)
++            .map(|chunk| {
++                let text = std::str::from_utf8(chunk).ok()?;
++                let hex = |from: usize, to: usize| -> Option<u32> {
++                    u32::from_str_radix(text.get(from..to)?, 16).ok()
++                };
++                let byte = |from: usize| hex(from, from + 2).map(|v| v as u8);
++                Some(([byte(0)?, byte(2)?, byte(4)?, byte(6)?], hex(8, 16)?))
++            })
++            .collect::<Option<Vec<_>>>()?;
++        Some(Self {
++            width: side("w")? as f32,
++            height: side("h")? as f32,
++            rects,
++        })
++    }
++
++    /// Draws into `[x, y, w, h]` (GUI pixels), keeping its shape, every texel's edge on a screen
++    /// pixel (nearest-neighbour). `alpha` fades it and `tint` multiplies its colour.
++    fn draw(
++        &self,
++        batch: &mut HudBatch,
++        atlas: &horizon_client::hud::HudAtlas,
++        [x, y, w, h]: [f32; 4],
++        pixel: f32,
++        alpha: f32,
++        tint: [f32; 3],
++    ) {
++        let texel = (w / self.width).min(h / self.height);
++        let left = x + (w - texel * self.width) / 2.0;
++        let top = y + (h - texel * self.height) / 2.0;
++        let snap = |v: f32| (v / pixel).round() * pixel;
++        let scaled = |color: u32, shift: u32, k: f32| {
++            ((((color >> shift) & 0xFF) as f32 * k) as u32).min(255) << shift
++        };
++        for &(rect, color) in &self.rects {
++            let [rx, ry, rw, rh] = rect.map(f32::from);
++            let [x0, y0] = [snap(left + rx * texel), snap(top + ry * texel)];
++            let [x1, y1] = [snap(left + (rx + rw) * texel), snap(top + (ry + rh) * texel)];
++            let argb = scaled(color, 24, alpha)
++                | scaled(color, 16, tint[0])
++                | scaled(color, 8, tint[1])
++                | scaled(color, 0, tint[2]);
++            batch.fill(atlas, x0, y0, x1 - x0, y1 - y0, argb);
++        }
++    }
++}
++
++/// The launcher's default opacity (0.85) and above draws a pack's textures exactly as they are.
++fn pack_alpha(place: layout::Placement) -> f32 {
++    (place.opacity / 0.85).min(1.0)
++}
++
++/// What the player is doing, for the pictures that change with it (a pack's fly, swim, ride and
++/// dismount buttons).
++#[derive(Clone, Copy, Default)]
++struct Stance {
++    flying: bool,
++    in_water: bool,
++    /// Too hungry to sprint.
++    hungry: bool,
++    /// What is ridden: a creature ("horse") or a boat or minecart ("box").
++    riding: Option<&'static str>,
++    /// What can be got on under the crosshair: "horse", "box" or "mount".
++    aimed: Option<&'static str>,
++}
++
++impl Stance {
++    /// The state whose picture stands in for the usual one of the button that sends `name`.
++    fn of(self, name: &str) -> Option<&'static str> {
++        let moving = if self.flying {
++            Some("fly")
++        } else {
++            self.in_water.then_some("water")
++        };
++        match name {
++            "key.jump" => moving,
++            "key.sneak" => self.riding.or(moving),
++            "key.use" => self.aimed,
++            "key.sprint" => self.hungry.then_some("disable"),
++            _ => None,
++        }
++    }
++}
++
++/// `key`'s picture, or while lit its "_pressed" one.
++fn held_picture<'a>(
++    pack: &'a std::collections::HashMap<String, Picture>,
++    key: &str,
++    lit: bool,
++) -> Option<&'a Picture> {
++    lit.then(|| pack.get(&format!("{key}:pressed")))
++        .flatten()
++        .or_else(|| pack.get(key))
++}
++
++/// The pack's picture for the button that sends `name`: the one for what the player is doing, else
++/// its usual one.
++fn pack_picture<'a>(
++    pack: &'a std::collections::HashMap<String, Picture>,
++    name: &str,
++    stance: Stance,
++    lit: bool,
++) -> Option<&'a Picture> {
++    if pack.is_empty() {
++        return None;
++    }
++    stance
++        .of(name)
++        .and_then(|state| held_picture(pack, &format!("{name}@{state}"), lit))
++        .or_else(|| held_picture(pack, name, lit))
++}
++
+ impl Extra {
+     fn load(path: &std::path::Path) -> Self {
+         let Some(root) = std::fs::read(path)
+@@ -211,6 +350,17 @@ impl Extra {
+                     .collect()
+             })
+             .unwrap_or_default();
++        let pack = section
++            .get("pack")
++            .and_then(|p| p.as_object())
++            .map(|pictures| {
++                pictures
++                    .iter()
++                    .take(96)
++                    .filter_map(|(name, picture)| Some((name.clone(), Picture::from_json(picture)?)))
++                    .collect()
++            })
++            .unwrap_or_default();
+         Self {
+             sprint_lock: flag("sprint_lock"),
+             buttons,
+@@ -222,6 +372,7 @@ impl Extra {
+             sprint_toggle: flag("sprint_toggle"),
+             look,
+             icons,
++            pack,
+         }
+     }
+ }
+@@ -1444,6 +1595,11 @@ impl Game<'_> {
+         let Some(size) = self.touch_surface() else {
+             return;
+         };
++        let stance = if with(|s| !s.extra.pack.is_empty()) {
++            self.touch_stance()
++        } else {
++            Stance::default()
++        };
+         let atlas = &self.gui.atlas;
+         let (w, h) = (batch.width, batch.height);
+         let aspect = size[0] / size[1];
+@@ -1458,6 +1614,7 @@ impl Game<'_> {
+             let sneaking = toggled.unwrap_or(s.sneak_latched || s.held.contains("key.sneak"));
+             let look = s.extra.look;
+             let icons = &s.extra.icons;
++            let pack = &s.extra.pack;
+             // GUI pixels to one of the screen's.
+             let pixel = batch.width / size[0];
+             let held: Vec<Control> = s
+@@ -1480,6 +1637,13 @@ impl Game<'_> {
+                     || (control == Control::Sneak && sneaking)
+                     || (control == Control::Sprint && s.sprint_latched);
+                 if let Some(look) = look {
++                    if let Some(picture) =
++                        binding(control).and_then(|name| pack_picture(pack, name, stance, lit))
++                    {
++                        let rect = [x * w, y * h, bw * w, bh * h];
++                        picture.draw(batch, atlas, rect, pixel, pack_alpha(p), [1.0; 3]);
++                        continue;
++                    }
+                     let icon = binding(control).and_then(|name| icons.get(name));
+                     let plate = Plate::new(look, [x * w, y * h, bw * w, bh * h], p, pixel);
+                     plate.button(batch, atlas, icon, &touch::label(control, false, false), lit);
+@@ -1528,6 +1692,11 @@ impl Game<'_> {
+                 let p = placed_extra(settings, place, size);
+                 let [x, y, bw, bh] = p.rect(aspect);
+                 if let Some(look) = look {
++                    if let Some(picture) = pack_picture(pack, name, stance, lit) {
++                        let rect = [x * w, y * h, bw * w, bh * h];
++                        picture.draw(batch, atlas, rect, pixel, pack_alpha(p), [1.0; 3]);
++                        continue;
++                    }
+                     let plate = Plate::new(look, [x * w, y * h, bw * w, bh * h], p, pixel);
+                     plate.button(batch, atlas, icons.get(name), label, lit);
+                     continue;
+@@ -1593,6 +1762,11 @@ impl Game<'_> {
+                         }
+                         let x = square[0] + (col + 1) as f32 * cell;
+                         let y = square[1] + (1 - row) as f32 * cell;
++                        if let Some(picture) = pack_picture(pack, name, stance, held == [col, row]) {
++                            let rect = [x, y, cell, cell];
++                            picture.draw(batch, atlas, rect, pixel, pack_alpha(move_p), [1.0; 3]);
++                            continue;
++                        }
+                         let plate = Plate::new(look, [x, y, cell, cell], move_p, pixel);
+                         plate.button(batch, atlas, icons.get(name), "", held == [col, row]);
+                     }
+@@ -1603,9 +1777,21 @@ impl Game<'_> {
+                         base[0] + (knob[0] - base[0]) * reach,
+                         base[1] + (knob[1] - base[1]) * reach,
+                     ];
+-                    Plate::new(look, square, move_p, pixel).pad(batch, atlas);
+-                    Plate::new(look, [centre[0] - nub / 2.0, centre[1] - nub / 2.0, nub, nub], move_p, pixel)
+-                        .thumb(batch, atlas, s.sprint_locked || s.sprint_latched);
++                    let alpha = pack_alpha(move_p);
++                    match pack.get("stick.frame") {
++                        Some(picture) => picture.draw(batch, atlas, square, pixel, alpha, [1.0; 3]),
++                        None => Plate::new(look, square, move_p, pixel).pad(batch, atlas),
++                    }
++                    let thumb = [centre[0] - nub / 2.0, centre[1] - nub / 2.0, nub, nub];
++                    let sprinting = s.sprint_locked || s.sprint_latched;
++                    match pack.get("stick.knob") {
++                        // Green while sprint is held on, as the built-in thumb is.
++                        Some(picture) => {
++                            let tint = if sprinting { [0.6, 1.0, 0.6] } else { [1.0; 3] };
++                            picture.draw(batch, atlas, thumb, pixel, alpha, tint);
++                        }
++                        None => Plate::new(look, thumb, move_p, pixel).thumb(batch, atlas, sprinting),
++                    }
+                 }
+                 return;
+             }
+@@ -1622,6 +1808,38 @@ impl Game<'_> {
+ }
+ 
+ impl Game<'_> {
++    /// The facts a touch pack's pictures change with. Never called with the touch state borrowed:
++    /// the crosshair's ray reads it.
++    fn touch_stance(&self) -> Stance {
++        let mut stance = Stance::default();
++        if let Some(p) = self.player.as_ref() {
++            stance.flying = p.flying;
++            stance.in_water = p.swimming || p.fluids.was_touching_water;
++            stance.hungry = !p.may_fly && !p.health.food.has_enough_food();
++        }
++        if let Some(id) = self.riding {
++            let creature = self.mobs.iter().any(|m| m.id == id);
++            stance.riding = Some(if creature { "horse" } else { "box" });
++        } else if let Some(Some(id)) = self.pick_entity_hit()
++            && let Ok(id) = u32::try_from(id)
++        {
++            stance.aimed = if let Some(m) = self.mobs.iter().find(|m| m.id == id) {
++                let kind = m.kind.id.to_string();
++                match kind.strip_prefix("minecraft:").unwrap_or(&kind) {
++                    "horse" | "donkey" | "mule" | "camel" | "llama" | "skeleton_horse"
++                    | "zombie_horse" => Some("horse"),
++                    "pig" | "strider" | "happy_ghast" => Some("mount"),
++                    _ => None,
++                }
++            } else {
++                let vehicle = self.boats.iter().any(|b| b.id == id)
++                    || self.carts.iter().any(|c| c.id == id);
++                vehicle.then_some("box")
++            };
++        }
++        stance
++    }
++
+     /// The inventory's Close (an X) and Keyboard (a little keyboard) buttons.
+     fn draw_touch_menu_buttons(&self, batch: &mut HudBatch) {
+         let Some(size) = self.touch_surface() else {

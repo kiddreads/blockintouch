@@ -4,6 +4,7 @@
 
 import CryptoKit
 import Foundation
+import UIKit
 
 enum HorizonTouchFile {
     static var url: URL { AppPaths.documents.appendingPathComponent("touch-controls.json") }
@@ -71,7 +72,8 @@ enum HorizonTouchFile {
         value.isFinite ? min(max(value, low), high) : fallback
     }
 
-    /// The JSON for `layout` with `settings`.
+    /// The JSON for `layout` with `settings`, drawn with `pack`'s pictures when a pack style is
+    /// picked; `aspect` is the screen's width over its height.
     ///
     /// Horizon's iOS touch path (horizon-client game/interface/touch_input.rs) reads only the
     /// placements, `button_visibility` (through `Settings::visible`), `left_handed` and the look
@@ -80,9 +82,11 @@ enum HorizonTouchFile {
     /// shown or hidden outright, never left to follow the scheme. Its own custom buttons need a key
     /// token per button and have no tray, so ours go in a `blockintouch` section that our patch
     /// (horizon-patch/touch-set.patch) reads: the extra buttons, the More tray, sprint lock.
-    static func json(for chosen: TouchLayout, settings: TouchSettings) -> [String: Any] {
-        let layout = settings.prepared(chosen)
-        let style = settings.pixelStyle(for: layout)
+    static func json(for chosen: TouchLayout, settings: TouchSettings, pack: TouchPackSkin? = nil,
+                     aspect: Double = 4.0 / 3) -> [String: Any] {
+        let layout = settings.prepared(chosen, pack: pack, aspect: aspect)
+        // Where a pack has no texture, the dark plates stand in.
+        let style = pack == nil ? settings.pixelStyle(for: layout) : .dark
         let visible = layout.controls.filter { !$0.hidden }
         let scheme = layout.effectiveScheme
         let mode = scheme.usesDpad ? 2 : scheme == .tap ? 1 : 0
@@ -104,7 +108,8 @@ enum HorizonTouchFile {
         }
         let pad = visible.first { $0.kind == .dpad || $0.kind == .joystick }
         // The pixel layouts' D-pad is a real one (elsewhere Horizon plays a D-pad as a joystick).
-        let pixelDpad = layout.pixelLook && hasDpad && pad?.kind == .dpad
+        // A pack with D-pad arms makes any D-pad layout a real one.
+        let pixelDpad = (layout.pixelLook || pack?.hasDpad == true) && hasDpad && pad?.kind == .dpad
         if hasDpad { // Horizon's D-pad row: sneak is the pad's centre, wherever the pad is
             let x = pad?.x ?? 0.13, y = pad?.y ?? 0.76, size = (pad?.size ?? 0.32) * (pixelDpad ? 1.0 / 3 : 0.3)
             rows[2][Slot.sneak.rawValue] = place(x, y, size * scale, opacity(pad))
@@ -148,7 +153,7 @@ enum HorizonTouchFile {
         if visibility[Slot.move.rawValue] == hidden { visibility[Slot.move.rawValue] = followScheme }
         if hasDpad { visibility[Slot.sneak.rawValue] = shown }
 
-        return [
+        var file: [String: Any] = [
             "mode": modeNames[mode],
             "split_controls": scheme == .dpadCrosshair,
             "left_handed": settings.leftHanded || layout.mirrored,
@@ -190,6 +195,12 @@ enum HorizonTouchFile {
                 "more": extras.contains { $0["tray"] as? Bool == true } ? (more ?? NSNull()) as Any : NSNull(),
             ] as [String: Any],
         ]
+        // Read by horizon-patch/zz-touch-pack.patch.
+        if let pack, var section = file["blockintouch"] as? [String: Any] {
+            section["pack"] = pack.pictures
+            file["blockintouch"] = section
+        }
+        return file
     }
 
     /// Writes the file for this profile's layout before Horizon starts. Never throws: Horizon
@@ -199,7 +210,13 @@ enum HorizonTouchFile {
         let store = TouchStore.shared
         // The Touch panel's layout: Horizon has no per-installation choice (the Web engine's is its own).
         let layout = store.layout(store.settings.defaultLayout)
-        let object = json(for: layout, settings: store.settings)
+        let screen = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.bounds.size
+        let aspect = screen.map { Double(max($0.width, $0.height) / max(min($0.width, $0.height), 1)) } ?? 4.0 / 3
+        // A pack's D-pad and joystick buttons are different textures.
+        let pack = store.settings.packStyle.flatMap {
+            TouchPackLibrary.skin($0, dpad: layout.effectiveScheme.usesDpad, in: TouchPackStore.root)
+        }
+        let object = json(for: layout, settings: store.settings, pack: pack, aspect: aspect)
         // `data(withJSONObject:)` raises (an Objective-C exception `try?` can't catch) on anything it
         // can't write, such as NaN: check first, and leave Horizon its defaults or the file it has.
         guard JSONSerialization.isValidJSONObject(object),

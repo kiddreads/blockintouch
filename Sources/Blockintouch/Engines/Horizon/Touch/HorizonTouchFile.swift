@@ -11,7 +11,7 @@ enum HorizonTouchFile {
     /// the layout in Horizon's own editor and our choice is the same, their edits stay.
     private static let stampKey = "horizonTouchStamp"
     /// Raised whenever `json` changes what it writes for the same choice.
-    private static let formatVersion = "3"
+    private static let formatVersion = "4"
 
     /// Horizon's `Control` order (an index into each layout row and `button_visibility`).
     private enum Slot: Int, CaseIterable {
@@ -45,14 +45,30 @@ enum HorizonTouchFile {
         }
     }
 
+    /// The actions an extra button may send: exactly horizon-patch/touch-set.patch `EXTRA_ACTIONS`.
+    static let extraActions: Set<String> = [
+        "key.jump", "key.sneak", "key.sprint", "key.attack", "key.use", "key.inventory", "key.drop",
+        "key.swapOffhand", "key.pickItem", "key.chat", "key.command", "key.playerlist", "key.otherPlayers",
+        "key.friends", "key.advancements", "key.quickActions", "key.screenshot", "key.togglePerspective",
+        "key.smoothCamera", "key.toggleGui", "key.debug.overlay", "key.spectatorOutlines",
+        "key.toggleSpectatorShaderEffects", "pad.hotbarPrevious", "pad.hotbarNext", "pause",
+    ]
+
     /// What one of our extra buttons sends (horizon-patch/touch-set.patch `EXTRA_ACTIONS`): a key
     /// mapping, or "pause" for Escape. The wheel is the pad's own screen, which touch can't steer.
     private static func extraAction(for action: TouchAction) -> String? {
-        switch action {
+        let name: String? = switch action {
         case .pause: "pause"
         case .radialMenu, .more: nil
         default: action.mapping
         }
+        return name.flatMap { extraActions.contains($0) ? $0 : nil }
+    }
+
+    /// `value` in `low...high`; NaN or infinity (which `min`/`max` pass straight through, and which
+    /// JSONSerialization can't write: it raises, and the app goes down) gives `fallback`.
+    static func bounded(_ value: Double, _ low: Double, _ high: Double, else fallback: Double) -> Double {
+        value.isFinite ? min(max(value, low), high) : fallback
     }
 
     /// The JSON for `layout` with `settings`.
@@ -69,11 +85,12 @@ enum HorizonTouchFile {
         let scheme = layout.effectiveScheme
         let mode = scheme.usesDpad ? 2 : scheme == .tap ? 1 : 0
         let hasDpad = scheme.usesDpad
-        let scale = min(max(settings.buttonScale, 0.5), 2)
+        let scale = bounded(settings.buttonScale, 0.5, 2, else: 1)
 
+        // Every number Horizon reads is in the range its `Placement::sanitize` keeps, and finite.
         func place(_ x: Double, _ y: Double, _ size: Double, _ opacity: Double) -> [String: Any] {
-            ["center": [min(max(x, 0.025), 0.975), min(max(y, 0.025), 0.975)],
-             "size": min(max(size, 0.045), 0.45), "opacity": min(max(opacity, 0), 1)]
+            ["center": [bounded(x, 0.025, 0.975, else: 0.5), bounded(y, 0.025, 0.975, else: 0.5)],
+             "size": bounded(size, 0.045, 0.45, else: 0.15), "opacity": bounded(opacity, 0, 1, else: 0.65)]
         }
         func opacity(_ control: TouchControl?) -> Double {
             let value = settings.opacity * (control?.opacity ?? 1)
@@ -95,7 +112,7 @@ enum HorizonTouchFile {
         var more: [String: Any]? = nil
         func extra(_ action: TouchAction, _ p: [String: Any], tray: Bool) {
             guard let name = extraAction(for: action), extras.count < 48 else { return }
-            extras.append(["action": name, "label": action.shortTitle, "tray": tray, "place": p])
+            extras.append(["action": name, "label": String(action.shortTitle.prefix(16)), "tray": tray, "place": p])
         }
 
         for control in visible {
@@ -138,7 +155,7 @@ enum HorizonTouchFile {
             "shield_button": false,
             "button_visibility": visibility,
             "layouts": rows,
-            "sensitivity": min(max(settings.sensitivity, 0.1), 3),
+            "sensitivity": bounded(settings.sensitivity, 0.1, 3, else: 1),
             "sensitivity_horizontal": 1.0,
             "sensitivity_vertical": 1.0,
             "sprint_toggle": false,
@@ -170,8 +187,15 @@ enum HorizonTouchFile {
         let store = TouchStore.shared
         // The Touch panel's layout: Horizon has no per-installation choice (the Web engine's is its own).
         let layout = store.layout(store.settings.defaultLayout)
-        guard let data = try? JSONSerialization.data(withJSONObject: json(for: layout, settings: store.settings),
-                                                     options: [.prettyPrinted, .sortedKeys]) else { return }
+        let object = json(for: layout, settings: store.settings)
+        // `data(withJSONObject:)` raises (an Objective-C exception `try?` can't catch) on anything it
+        // can't write, such as NaN: check first, and leave Horizon its defaults or the file it has.
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        else {
+            Log.info(.touch, "Touch layout \(layout.name) not written for Horizon: it has a value JSON can't hold")
+            return
+        }
         // The format is part of the stamp: a file an older Blockintouch wrote is always replaced, even
         // when it is still the stamped one (build 11's hid attack and use in tap layouts and left
         // Horizon's iOS controls without the button scale).

@@ -81,6 +81,13 @@ for layout in TouchLayout.presets {
     // JSON-safe (it is written with JSONSerialization).
     if !JSONSerialization.isValidJSONObject(json) { failures.append("\(layout.name): not JSON") }
     let extras = (json["blockintouch"] as! [String: Any])["buttons"] as! [[String: Any]]
+    // Only actions Horizon's patch takes (it drops others), and the arrays at Horizon's lengths.
+    for e in extras where !HorizonTouchFile.extraActions.contains(e["action"] as? String ?? "") {
+        failures.append("\(layout.name): extra action \(e["action"] ?? "nil") isn't one Horizon knows")
+    }
+    if (json["button_visibility"] as? [Int])?.count != 14 || (json["layouts"] as? [[Any]])?.allSatisfy({ $0.count == 14 }) != true {
+        failures.append("\(layout.name): button rows aren't Horizon's 14 controls")
+    }
     let wanted = layout.controls.filter { !$0.hidden && $0.kind == .button && $0.action != .more }.count
     let built = (json["button_visibility"] as! [Int]).enumerated().filter { $0.element == 1 && $0.offset != 0 }.count
     if extras.count + built < wanted - 1 { // a D-pad's Sneak is its centre
@@ -96,6 +103,15 @@ for layout in TouchLayout.presets {
             failures.append("\(label): \(box.name) is off screen")
         }
     }
+}
+
+// Settings gone bad (NaN or infinity, which JSONSerialization raises on) still give a file it can write.
+var broken = TouchSettings()
+broken.buttonScale = .nan
+broken.opacity = .infinity
+broken.sensitivity = .nan
+for layout in TouchLayout.presets where !JSONSerialization.isValidJSONObject(HorizonTouchFile.json(for: layout, settings: broken)) {
+    failures.append("\(layout.name): NaN settings make a file JSONSerialization can't write")
 }
 
 if failures.isEmpty {

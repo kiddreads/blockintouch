@@ -34,30 +34,8 @@ struct TouchBindings {
     }
 
     func bit(_ action: TouchAction) -> Int? {
-        let name: String
-        switch action {
-        case .pause: return 9   // Start, while nothing is bound to it, is Escape.
-        case .jump: name = "key.jump"
-        case .sneak, .flyDown: name = "key.sneak"
-        case .sprint: name = "key.sprint"
-        case .attack: name = "key.attack"
-        case .use: name = "key.use"
-        case .inventory: name = "key.inventory"
-        case .drop: name = "key.drop"
-        case .swapOffhand: name = "key.swapOffhand"
-        case .pickBlock: name = "key.pickItem"
-        case .hotbarPrevious: name = "pad.hotbarPrevious"
-        case .hotbarNext: name = "pad.hotbarNext"
-        case .chat: name = "key.chat"
-        case .command: name = "key.command"
-        case .perspective: name = "key.togglePerspective"
-        case .playerList: name = "key.playerlist"
-        case .hideHUD: name = "key.toggleGui"
-        case .radialMenu: name = "pad.radial"
-        case .screenshot: name = "key.screenshot"
-        case .debugScreen: return nil
-        }
-        return bit(action: name)
+        if action == .pause { return 9 }   // Start, while nothing is bound to it, is Escape.
+        return action.mapping.flatMap { bit(action: $0) }
     }
 
     /// The presses that select hotbar slot 1-9: its own binding, else the nearest bound slot and

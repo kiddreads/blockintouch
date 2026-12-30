@@ -40,6 +40,7 @@ enum WebScripts {
         let relay = options.relay.trimmingCharacters(in: .whitespacesAndNewlines)
         var config: [String: Any] = [
             "namespace": build.namespace,
+            "version": build.version,
             "debug": options.debugLogs,
             "servers": servers,
             "relays": relay.isEmpty ? [[String: Any]]() : [["addr": relay, "comment": "My relay", "primary": true]],
@@ -61,6 +62,8 @@ enum WebScripts {
                 "haptics": touch.haptics,
                 "hideWithHardware": touch.hideWithHardware,
                 "tapUses": touch.tapUses,
+                "sprintLock": touch.sprintLock,
+                "sneakToggles": touch.sneakToggles,
             ] as [String: Any],
         ]
         if let layoutData = try? JSONEncoder().encode(layout),

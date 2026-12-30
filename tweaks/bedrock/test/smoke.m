@@ -165,6 +165,15 @@ int main(int argc, char **argv) {
         [overlay performSelector:@selector(press:) withObject:buttons[@"Sneak"]];
         CHECK(game.ended.count == 2, @"and lets go on the second press");
 
+        // the More tray: closed until asked for, closed again once a button in it has been used
+        CHECK(buttons[@"Attack"] && !buttons[@"Attack"].hidden && buttons[@"Pause"].hidden, @"More starts closed");
+        [overlay performSelector:@selector(press:) withObject:buttons[@"More"]];
+        CHECK(!buttons[@"Pause"].hidden, @"More opens it");
+        [overlay performSelector:@selector(press:) withObject:buttons[@"Pause"]];
+        [overlay performSelector:@selector(release_:) withObject:buttons[@"Pause"]];
+        CHECK(buttons[@"Pause"].hidden, @"and using a button closes it");
+        spin(0.2);
+
         // auto tap: asked for 50 a second, gets at most 6
         [game.began removeAllObjects];
         [game.ended removeAllObjects];

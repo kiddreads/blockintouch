@@ -620,6 +620,8 @@ struct DroppedFiles: View {
     /// Lower-case extensions wanted; empty takes anything, and "" also matches folders.
     let extensions: [String]
     var buttonTitle = "Import"
+    /// Offered when several .jar mods wait, so they are converted together.
+    var convertAll: (([URL]) -> Void)? = nil
     let run: (URL) -> Void
     @EnvironmentObject private var model: LauncherModel
     @Environment(\.look) private var look
@@ -635,6 +637,12 @@ struct DroppedFiles: View {
                         Spacer(minLength: 0)
                         Button(buttonTitle) { run(url) }.buttonStyle(.chunkyPrimary).disabled(model.working != nil)
                     }
+                }
+                let jars = files.filter { $0.pathExtension.lowercased() == "jar" }
+                if let convertAll, jars.count > 1 {
+                    Button("Convert all \(jars.count) .jar mods") { convertAll(jars) }
+                        .buttonStyle(.chunky(.primary, fill: true))
+                        .disabled(model.working != nil)
                 }
             }
         }

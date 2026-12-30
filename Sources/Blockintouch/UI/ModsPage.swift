@@ -46,7 +46,7 @@ struct ModsPage: View {
                           subtitle: profile.map { $0.name + " · " + $0.launcherSubtitle }
                               ?? "For Horizon installations") {
             if let profile, let content {
-                Button { model.requestImport(.custom(importer(content))) } label: {
+                Button { model.requestImport(.mods(profile, world: shownWorld, take: importer(content))) } label: {
                     Label("ADD FILE", systemImage: "plus.circle.fill")
                 }
                 .buttonStyle(.chunky(.primary, height: 64))
@@ -57,8 +57,9 @@ struct ModsPage: View {
             if let profile, let content {
                 profilePicker
                 kindPicker
-                DroppedFiles(title: "Add to " + profile.name, extensions: ["zip", "hmod", "hshader"], buttonTitle: "Add") {
-                    model.runImport(.custom(importer(content)), from: $0)
+                DroppedFiles(title: "Add to " + profile.name, extensions: ["zip", "jar", "hmod", "hshader"], buttonTitle: "Add",
+                             convertAll: { model.runImport(.mods(profile, world: shownWorld, take: importer(content)), from: $0) }) {
+                    model.runImport(.mods(profile, world: shownWorld, take: importer(content)), from: $0)
                 }
                 LauncherNote(hint)
                 if kind == .dataPack && !worlds.isEmpty { worldPicker }
@@ -201,10 +202,10 @@ struct ModsPage: View {
 
     private var hint: String {
         switch kind {
-        case .mod: "Content mods (.hmod) add blocks and items. Rust and WebAssembly mods, Java .jar mods and modpacks can’t run on iPad."
+        case .mod: "Content mods (.hmod) add blocks and items. A Java .jar is converted: its blocks, items, recipes and textures, not its code. Rust and WebAssembly mods and modpacks can’t run on iPad."
         case .resourcePack: "The last pack you turn on goes on top. Changes show the next time you play."
         case .shaderPack: "One shader pack at a time. Horizon also has built-in ones under Video Settings."
-        case .dataPack: "Horizon runs a data pack’s functions and predicates. Recipes, loot and worldgen don’t work."
+        case .dataPack: "Recipes, loot, tags, functions and worldgen work as in Java. A pack made for another Minecraft version may stop a world from loading."
         }
     }
 

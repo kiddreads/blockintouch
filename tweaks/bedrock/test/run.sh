@@ -40,7 +40,27 @@ b="$root/build/catalyst"
 run "Minecraft Essentials" "$b/MinecraftEssentials.dylib"
 run "single tweaks together" "$b/Hz120.dylib" "$b/NoDim.dylib" "$b/FullScreen.dylib" "$b/Input.dylib" "$b/Audio.dylib" \
     "$b/Thermal.dylib" "$b/ShareWorlds.dylib" "$b/Performance.dylib" "$b/HUD.dylib" "$b/PvP.dylib" \
-    "$b/TouchPlus.dylib" "$b/AutoTap.dylib"
+    "$b/TouchPlus.dylib" "$b/AutoTap.dylib" "$b/BatterySaver.dylib"
+
+cat > "$work/saver.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>batterySaverIdleSeconds</key><integer>2</integer>
+</dict></plist>
+PLIST
+# Hz120 loaded before and after: the saver wins either way
+for order in "Hz120 BatterySaver" "BatterySaver Hz120" "MinecraftEssentials BatterySaver"; do
+    rm -rf "$work/home"
+    mkdir -p "$work/home/Documents"
+    cp "$work/saver.plist" "$work/home/Documents/BedrockTweaks.plist"
+    echo "== battery saver: $order"
+    set -- $order
+    BT_SMOKE_SAVER=1 HOME="$work/home" CFFIXED_USER_HOME="$work/home" TMPDIR="$work/tmp" \
+        "$work/minecraftpe" "$b/$1.dylib" "$b/$2.dylib" 2>"$work/stderr" || {
+        status=1
+        tail -20 "$work/stderr"
+    }
+done
 
 echo "== world zip"
 world="$work/world"

@@ -12,6 +12,9 @@ Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chun
   no computer needed.
   Importing an already prepared resources folder or zip stays available as an advanced option.
   Without internet, singleplayer works with the profile saved at the last sign-in.
+  **Power saver** (Horizon Setup → Horizon Settings): Auto (only with Low Power Mode or a hot iPad),
+  Off, Balanced or Max; the player's own options come back when it is off. For Bedrock there is
+  `BatterySaver.dylib` ([tweaks](tweaks/bedrock/README.md)).
 - **Java #2 — Classic (JVM)**: Amethyst-iOS (AngelAuraMC/Amethyst-iOS, GPL-3.0) built into the app
   (`tools/amethyst/build.sh`): its launcher core, OpenJDK 8/17/21/25 for iOS, LWJGL3, renderers
   (MobileGlues, gl4es, ANGLE, MoltenVK/Zink) and touch/controller/keyboard input. Any Mojang version,

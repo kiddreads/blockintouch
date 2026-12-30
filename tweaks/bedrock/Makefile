@@ -43,6 +43,8 @@ Performance_SRC  := src/Performance.m
 Performance_FLAG := BT_PERFORMANCE
 HUD_SRC         := src/HUD.m
 HUD_FLAG        := BT_HUD
+BatterySaver_SRC  := src/BatterySaver.m src/Performance.m
+BatterySaver_FLAG := BT_BATTERYSAVER
 
 PvP_SRC         := src/HUD.m
 PvP_FLAG        := BT_PVP
@@ -51,7 +53,7 @@ TouchPlus_FLAG  := BT_TOUCHPLUS
 AutoTap_SRC     := src/Controls.m
 AutoTap_FLAG    := BT_AUTOTAP
 
-SINGLES := Hz120 NoDim FullScreen Input Audio Thermal ShareWorlds Performance HUD PvP TouchPlus AutoTap
+SINGLES := Hz120 NoDim FullScreen Input Audio Thermal ShareWorlds Performance HUD PvP TouchPlus AutoTap BatterySaver
 MinecraftEssentials_SRC  := $(sort $(foreach name,$(SINGLES),$($(name)_SRC)))
 MinecraftEssentials_FLAG := BT_ALL
 NAMES := MinecraftEssentials $(SINGLES)

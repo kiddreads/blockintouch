@@ -10,6 +10,12 @@
 	<string>max</string>
 	<key>renderScale</key>
 	<integer>100</integer>
+	<key>batterySaver</key>
+	<string>auto</string>
+	<key>batterySaverIdleSeconds</key>
+	<integer>20</integer>
+	<key>batterySaverScale</key>
+	<integer>100</integer>
 	<key>audioMode</key>
 	<string>mix</string>
 	<key>pointerLock</key>

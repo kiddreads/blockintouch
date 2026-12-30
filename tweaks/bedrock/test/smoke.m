@@ -69,20 +69,74 @@ static UIView *viewOfClass(UIView *root, NSString *prefix) {
     return nil;
 }
 
+static void post(NSNotificationName name) {
+    [NSNotificationCenter.defaultCenter postNotificationName:name object:nil];
+    spin(0.1);
+}
+
+/// Seconds a render thread takes to ask for `count` drawables.
+static double drawables(int count) {
+    __block double took = 0;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [NSThread detachNewThreadWithBlock:^{
+        CAMetalLayer *layer = [CAMetalLayer layer];
+        CFTimeInterval start = CACurrentMediaTime();
+        for (int i = 0; i < count; i++) {
+            @autoreleasepool { (void)[layer nextDrawable]; }
+        }
+        took = CACurrentMediaTime() - start;
+        dispatch_semaphore_signal(done);
+    }];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    return took;
+}
+
+/// The battery saver beside Hz120, with a 2 s idle time.
+static void batterySaver(void) {
+    Link *target = [Link new];
+    post(UIApplicationDidBecomeActiveNotification);
+    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:target selector:@selector(tick:)];
+    CHECK(link.preferredFrameRateRange.preferred == 60, @"a new link is held to 60 (%g)", link.preferredFrameRateRange.preferred);
+    link.preferredFramesPerSecond = 120;
+    CHECK(link.preferredFrameRateRange.preferred == 60, @"the game can't raise it past Hz120 or itself (%g)",
+          link.preferredFrameRateRange.preferred);
+    spin(3.5);
+    CHECK(link.preferredFrameRateRange.preferred == 30, @"30 after 2 s without input (%g)", link.preferredFrameRateRange.preferred);
+    post(UITextFieldTextDidChangeNotification);
+    CHECK(link.preferredFrameRateRange.preferred == 60, @"input restores 60 at once (%g)", link.preferredFrameRateRange.preferred);
+    post(UIApplicationWillResignActiveNotification);
+    CHECK(link.preferredFrameRateRange.preferred == 30, @"30 when not in front (%g)", link.preferredFrameRateRange.preferred);
+    double slow = drawables(16);
+    CHECK(slow > 0.4, @"a render thread is paced to 30 (15 frames in %.2f s)", slow);
+    post(UIApplicationDidEnterBackgroundNotification);
+    CHECK(link.preferredFrameRateRange.preferred == 10, @"10 in the background (%g)", link.preferredFrameRateRange.preferred);
+    post(UIApplicationWillEnterForegroundNotification);
+    post(UIApplicationDidBecomeActiveNotification);
+    CHECK(link.preferredFrameRateRange.preferred == 60, @"and 60 again in front (%g)", link.preferredFrameRateRange.preferred);
+    [link invalidate];
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     catchCrashes();
     @autoreleasepool {
+        BOOL saverOnly = getenv("BT_SMOKE_SAVER") != NULL;
         for (int i = 1; i < argc; i++) {
             void *handle = dlopen(argv[i], RTLD_NOW | RTLD_GLOBAL);
             CHECK(handle != NULL, @"loads %s %s", strrchr(argv[i], '/') + 1, handle ? "" : dlerror());
+        }
+        if (saverOnly) {
+            batterySaver();
+            printf(failures ? "%d FAILED\n" : "all passed\n", failures);
+            return failures ? 1 : 0;
         }
         NSString *log = [NSString stringWithContentsOfFile:
             [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/BedrockTweaks.log"]
                                                   encoding:NSUTF8StringEncoding error:nil] ?: @"";
         for (NSString *expected in @[@"120 Hz: on", @"No dimming: on", @"Full screen: on", @"Input: on",
                                      @"Audio: on", @"Thermal: on", @"Share worlds: on", @"Performance: render scale 75%",
-                                     @"Controls: on", @"HUD: on", @"PvP widgets: on", @"Touch: low latency on"]) {
+                                     @"Controls: on", @"HUD: on", @"PvP widgets: on", @"Touch: low latency on",
+                                     @"Battery saver: on"]) {
             CHECK([log containsString:expected], @"log says \"%@\"", expected);
         }
 

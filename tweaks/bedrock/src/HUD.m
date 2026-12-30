@@ -147,30 +147,9 @@ static void setDown(NSMutableOrderedSet<NSString *> *set, NSString *name, BOOL d
     else [set removeObject:name];
 }
 
-/// Makes `setter` wrap whatever block the game installs, then re-installs the current one.
 static void wrapHandler(id object, SEL getter, SEL setter, id (^wrap)(id handler)) {
     static const void *ours = &ours;
-    static NSMutableSet *hooked;
-    if (!hooked) hooked = [NSMutableSet set];
-    if (!object) return;
-    Class cls = object_getClass(object);
-    NSString *name = [NSString stringWithFormat:@"%@ %@", NSStringFromClass(cls), NSStringFromSelector(setter)];
-    if (![hooked containsObject:name]) {
-        [hooked addObject:name];
-        __block IMP original = NULL;
-        original = BTTReplace(cls, setter, ^(id me, id handler) {
-            if (handler && !objc_getAssociatedObject(handler, ours)) {
-                handler = [wrap(handler) copy];
-                objc_setAssociatedObject(handler, ours, @YES, OBJC_ASSOCIATION_RETAIN);
-            }
-            ((void (*)(id, SEL, id))original)(me, setter, handler);
-        });
-    }
-    id current = ((id (*)(id, SEL))objc_msgSend)(object, getter);
-    if (current && objc_getAssociatedObject(current, ours)) return;
-    id handler = [wrap(current) copy];
-    objc_setAssociatedObject(handler, ours, @YES, OBJC_ASSOCIATION_RETAIN);
-    ((void (*)(id, SEL, id))objc_msgSend)(object, setter, handler);
+    BTTWrapHandler(object, getter, setter, ours, wrap);
 }
 
 static void onMain(dispatch_block_t block) {

@@ -1,4 +1,5 @@
 // Blockintouch Bedrock tweaks: shared helpers. AGPL-3.0.
+#import <QuartzCore/QuartzCore.h>
 #import "BTCommon.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -151,4 +152,46 @@ void BTTOnWindows(void (^block)(UIWindow *window)) {
             if (window.windowLevel == UIWindowLevelNormal) block(window);
         }
     });
+}
+
+// A wrapper remembers every caller already inside it, so two callers never wrap each other again.
+static id marked(id handler, id inner, const void *key) {
+    const void *slot = sel_registerName("btt_wrappedBy"); // the same pointer in every dylib
+    NSSet *marks = (inner ? objc_getAssociatedObject(inner, slot) : nil) ?: [NSSet set];
+    objc_setAssociatedObject(handler, slot, [marks setByAddingObject:[NSValue valueWithPointer:key]],
+                             OBJC_ASSOCIATION_RETAIN);
+    return handler;
+}
+
+static BOOL wrappedBy(id handler, const void *key) {
+    return [objc_getAssociatedObject(handler, sel_registerName("btt_wrappedBy"))
+        containsObject:[NSValue valueWithPointer:key]];
+}
+
+void BTTWrapHandler(id object, SEL getter, SEL setter, const void *key, id (^wrap)(id handler)) {
+    static NSMutableSet *hooked;
+    if (!hooked) hooked = [NSMutableSet set];
+    if (!object) return;
+    Class cls = object_getClass(object);
+    NSString *name = [NSString stringWithFormat:@"%@ %@ %p", NSStringFromClass(cls), NSStringFromSelector(setter), key];
+    if (![hooked containsObject:name]) {
+        [hooked addObject:name];
+        __block IMP original = NULL;
+        original = BTTReplace(cls, setter, ^(id me, id handler) {
+            if (handler && !wrappedBy(handler, key)) handler = marked([wrap(handler) copy], handler, key);
+            ((void (*)(id, SEL, id))original)(me, setter, handler);
+        });
+    }
+    id current = ((id (*)(id, SEL))objc_msgSend)(object, getter);
+    if (current && wrappedBy(current, key)) return;
+    ((void (*)(id, SEL, id))objc_msgSend)(object, setter, marked([wrap(current) copy], current, key));
+}
+
+// An object every dylib can reach: a selector's address and a system class are the same in all.
+void BTTSetFrameCap(NSInteger fps) {
+    objc_setAssociatedObject(CADisplayLink.class, sel_registerName("btt_frameCap"), @(fps), OBJC_ASSOCIATION_RETAIN);
+}
+
+NSInteger BTTFrameCap(void) {
+    return [objc_getAssociatedObject(CADisplayLink.class, sel_registerName("btt_frameCap")) integerValue];
 }

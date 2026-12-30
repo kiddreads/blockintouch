@@ -24,10 +24,13 @@ static void applyToViews(UIView *view) {
     for (UIView *child in view.subviews) applyToViews(child);
 }
 
-void BTTInstallPerformance(NSInteger defaultScale) {
-    NSInteger percent = BTTInteger(@"renderScale", defaultScale);
-    if (percent >= 100 || percent <= 0 || !BTTClaim("renderscale")) return;
-    ratio = MAX(50, percent) / 100.0;
+void BTTInstallRenderScale(NSInteger percent) {
+    if (percent >= 100 || percent <= 0) return;
+    CGFloat wanted = MAX(50, percent) / 100.0;
+    BOOL installed = ratio < 1;
+    ratio = MIN(ratio, wanted);
+    BTTLog(@"Performance: render scale %.0f%%", ratio * 100);
+    if (installed) return; // the hooks read `ratio` each time
 
     // Clamping (not multiplying) keeps it stable when the game reads a value back and sets it again.
     SEL factor = @selector(setContentScaleFactor:);
@@ -60,5 +63,10 @@ void BTTInstallPerformance(NSInteger defaultScale) {
         // after the game has built its view
         dispatch_async(dispatch_get_main_queue(), ^{ applyToViews(window); });
     });
-    BTTLog(@"Performance: render scale %.0f%%", ratio * 100);
+}
+
+void BTTInstallPerformance(NSInteger defaultScale) {
+    NSInteger percent = BTTInteger(@"renderScale", defaultScale);
+    if (percent >= 100 || percent <= 0 || !BTTClaim("renderscale")) return;
+    BTTInstallRenderScale(percent);
 }

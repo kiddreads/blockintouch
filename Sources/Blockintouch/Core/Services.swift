@@ -19,6 +19,7 @@ struct LauncherSettings: Codable, Equatable, Sendable {
     var uiScale: Double = 1.0                // 1.0 chunky default, 1.25 extra chunky
     var horizonRenderDistance: Int = 10
     var horizonFullscreen: Bool = true
+    var horizonPowerSaver: String = "auto"   // HorizonPowerSaver.Choice
     var keepScreenAwake: Bool = true
     var showActivityLog: Bool = false
     /// The account each engine last played as, keyed by EngineKind.rawValue.

@@ -29,6 +29,7 @@ Essentials does no harm: it just switches that feature on.
 | `AutoTap.dylib` | Slow auto tap button for AFK farms (at most 6 per second) |
 | `PvP.dylib` | Crosshair, FPS, CPS, keystrokes / mouse / controller display (display only) |
 | `HUD.dylib` | FPS, memory, thermal state |
+| `BatterySaver.dylib` | 60 fps at most, 30 when nothing is being done, optional 90 % render scale |
 
 Downloads: the `bedrock-tweaks-N` releases of this repository (highest N).
 
@@ -51,6 +52,27 @@ Minecraft.
 **Builds** → *Tweaks for every version* (or *Tweaks for this version*) → **Add a tweak** → pick the
 dylibs, or a `.zip` of them. They are signed with your certificate on import. Keep **Load tweaks** on in
 the version's Minecraft settings; **Play without tweaks** is the way out if something misbehaves.
+
+## Battery saver
+
+While it is saving:
+
+- **60 fps** at most (half the frames of a ProMotion screen).
+- **30 fps** after 20 s without touches, keys, mouse or controller (`batterySaverIdleSeconds`; AFK, menus,
+  reading chat), and while Minecraft isn't in front; 10 in the background. Any input restores 60 at once.
+  A held button, key or stick counts as input. It cannot tell a still picture from a moving one: idle is
+  what it goes by.
+- 30 fps while the device is critically hot.
+- Sound and networking are not touched.
+
+`batterySaver` is `auto` in Essentials (saving only while iOS Low Power Mode is on or the device is
+running hot) and `on` with `BatterySaver.dylib`; **Features** in Essentials switches it. The 90 % render
+scale (`batterySaverScale`) is off by default; when set, it applies from launch whenever the saver isn't
+`off`.
+
+**With Hz120 or Performance:** BatterySaver wins on the frame limit: while it is saving, `frameRate` can't
+go above its limit (a lower `frameRate`, such as `stable30`, still applies). With two render scales, the
+lower one applies. Use dylibs from the same release: an older `Hz120.dylib` doesn't step aside.
 
 ## Using them
 
@@ -95,6 +117,9 @@ Button layouts and presets are in `Documents/BedrockControls.plist`; the log of 
 | `audio` | true | |
 | `audioMode` | `mix` | `mix`, `duck` (plays even with the silent switch on), `solo` (stops other audio), `game` |
 | `thermal` | true | |
+| `batterySaver` | `auto` (`BatterySaver` `on`) | `auto`, `on`, `off` |
+| `batterySaverIdleSeconds` | 20 | seconds without input before 30 fps; 0 = never |
+| `batterySaverScale` | 100 | 90 renders 90 % of native resolution |
 | `shareWorlds` | true | |
 | `lowLatencyTouch` | true | |
 | `touchSensitivity` | 1 | 0.2–3 |
@@ -119,8 +144,10 @@ Button layouts and presets are in `Documents/BedrockControls.plist`; the log of 
 
 ## Limits, and what was left out
 
-- Nothing runs per frame, with two exceptions that exist only while switched on: an FPS readout counts
-  each presented frame (one atomic increment), and the sensitivity curve adds a little per touch event.
+- Nothing runs per frame, with three exceptions that exist only while switched on: an FPS readout counts
+  each presented frame (one atomic increment), the sensitivity curve adds a little per touch event, and the
+  battery saver checks each frame a game thread asks for against its limit (one atomic read while it
+  isn't limiting). Its idle check is a 1 s timer.
 - iOS can't go above the screen's refresh rate, has no 90 Hz ProMotion step (90 usually becomes 80), and
   still throttles for heat and Low Power Mode. Set Minecraft's own frame-rate option high as well.
 - Lower render scale depends on how the game sizes its Metal view. If taps land wrong or the picture is

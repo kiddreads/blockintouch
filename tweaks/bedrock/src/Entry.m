@@ -29,6 +29,11 @@ __attribute__((constructor)) static void BTTStart(void) {
 #elif defined(BT_ALL)
         BTTInstallPerformance(100);
 #endif
+#if defined(BT_BATTERYSAVER)
+        BTTInstallBatterySaver(@"on"); // its own dylib: installing it is asking for it
+#elif defined(BT_ALL)
+        BTTInstallBatterySaver(@"auto"); // after Performance, whose lower render scale wins
+#endif
 #if defined(BT_ALL) || defined(BT_SHAREWORLDS)
         BTTInstallShareWorlds();
 #endif

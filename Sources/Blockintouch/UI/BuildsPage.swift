@@ -10,11 +10,13 @@ struct BuildsPage: View {
     @EnvironmentObject private var model: LauncherModel
     @ObservedObject private var runtime = BedrockRuntime.shared
     @Environment(\.look) private var look
+    @State private var signerChoice = BedrockSigning.preferred
 
     var body: some View {
         let builds = model.bedrock.builds.sorted { $0.imported > $1.imported }
         LauncherPageShell(title: "Bedrock Builds",
-                          subtitle: "\(builds.count) imported · your own Minecraft for iOS, played right here",
+                          subtitle: "\(builds.count) imported · your own Minecraft for iOS, "
+                              + (runtime.runsInApp ? "played right here" : "played through LiveContainer"),
                           artwork: LauncherArt.iosKeyArt) {
             Button { model.requestImport(.ipa) } label: { Label("IMPORT IPA", systemImage: "square.and.arrow.down.fill") }
                 .buttonStyle(.chunky(.primary, height: 64))
@@ -61,6 +63,18 @@ struct BuildsPage: View {
             ChunkyToggle(title: "Open builds in LiveContainer instead",
                          detail: "For when Minecraft won't run inside Blockintouch. Needs LiveContainer installed.",
                          isOn: Binding(get: { runtime.useLiveContainer }, set: { runtime.useLiveContainer = $0 }))
+            if runtime.runsInApp {
+                Text("Signing").font(look.font(17, .bold))
+                HStack(spacing: look.s(8)) {
+                    ForEach(BedrockSigning.Signer.allCases, id: \.self) { signer in
+                        ChunkyChoice(title: signer.title, selected: signer == signerChoice) {
+                            signerChoice = signer
+                            BedrockSigning.preferred = signer
+                        }
+                    }
+                }
+                LauncherNote("Automatic signs with Apple’s code and uses Blockintouch’s own signer if iOS doesn’t accept it. Set Minecraft up again after changing this.")
+            }
         }
     }
 
@@ -419,6 +433,36 @@ private struct MinecraftDiagnosticsPanel: View {
             LauncherDetail(title: "Game Mode", value: Bundle.main.object(forInfoDictionaryKey: "GCSupportsGameMode") as? Bool == true
                            ? "Requested" : "Not requested")
             LauncherDetail(title: "Thermal state", value: Self.thermal(ProcessInfo.processInfo.thermalState.rawValue))
+            LauncherDivider()
+            HStack {
+                Text("Self-test").font(look.font(17, .bold))
+                Spacer(minLength: 0)
+                if let report = runtime.state.selfTest {
+                    Text(report.passed ? "PASSED" : "PROBLEMS").font(look.font(15, .heavy))
+                        .foregroundStyle(report.passed ? look.mint : LauncherLook.sand)
+                }
+            }
+            if let report = runtime.state.selfTest {
+                ForEach(report.steps) { step in
+                    HStack(alignment: .top, spacing: look.s(8)) {
+                        Image(systemName: Self.symbol(step.outcome)).foregroundStyle(Self.tint(step.outcome, look))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(step.title).font(look.font(16, .bold))
+                            Text(step.detail + (step.milliseconds.map { String(format: " · %.0f ms", $0) } ?? ""))
+                                .font(look.font(14)).foregroundStyle(look.muted)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                Text("Run " + report.date.formatted(date: .abbreviated, time: .shortened)).font(look.font(13)).foregroundStyle(look.muted)
+            } else {
+                LauncherNote("Checks on this iPad what Minecraft needs: memory, keychain, links, and patching, signing and loading a tiny stand-in program the way Minecraft is.")
+            }
+            Button { Task { await runtime.runSelfTest() } } label: {
+                Label(runtime.selfTestRunning ? "Testing…" : "Run self-test", systemImage: "checkmark.seal")
+            }
+            .buttonStyle(.chunky(.secondary, fill: true))
+            .disabled(runtime.selfTestRunning)
             if let last = runtime.state.timings.first {
                 LauncherDivider()
                 Text("Last game").font(look.font(17, .bold))
@@ -440,6 +484,23 @@ private struct MinecraftDiagnosticsPanel: View {
             if !memory {
                 LauncherNote("Without extra memory Minecraft can stutter or close in big worlds. Install Blockintouch with SideStore (or siboot) from a build that asks for it.")
             }
+        }
+    }
+
+    static func symbol(_ outcome: SelfTestReport.Outcome) -> String {
+        switch outcome {
+        case .passed: "checkmark.circle.fill"
+        case .failed: "xmark.octagon.fill"
+        case .skipped: "minus.circle"
+        case .info: "info.circle"
+        }
+    }
+
+    static func tint(_ outcome: SelfTestReport.Outcome, _ look: LauncherLook) -> Color {
+        switch outcome {
+        case .passed: look.mint
+        case .failed: LauncherLook.sand
+        case .skipped, .info: look.muted
         }
     }
 

@@ -32,6 +32,7 @@ struct LibraryPage: View {
             if java {
                 LauncherColumns {
                     HorizonVersionPanel()
+                    WebBuildsPanel()
                     ClassicVersionsPanel()
                 } aside: {
                     advanced
@@ -131,7 +132,9 @@ private struct ClassicVersionsPanel: View {
         let shown = model.catalog.versions(snapshots: snapshots, old: old, matching: search)
         let made = Set(model.profiles(for: .java).filter { $0.engine == .amethyst }.map(\.version))
         LauncherPanel(title: "CLASSIC JAVA · AMETHYST") {
-            LauncherNote("Every Java version. Choose one to make an installation; Play opens Amethyst, where you pick the same version. Needs JIT.")
+            LauncherNote(EmbeddedJava.active
+                ? "Every Java version. Choose one to make an installation and press Play: it runs right here. Needs JIT."
+                : "Every Java version. Choose one to make an installation; Play opens Amethyst, where you pick the same version. Needs JIT.")
             ChunkyField(placeholder: "Search versions", text: $search)
             HStack(spacing: look.s(8)) {
                 ChunkyChoice(title: "Snapshots", symbol: snapshots ? "checkmark" : nil, selected: snapshots) { snapshots.toggle() }
@@ -204,7 +207,8 @@ private struct BedrockVersions: View {
     private func card(_ build: BedrockBuild) -> some View {
         let profiles = model.profiles(for: .bedrock)
         return LauncherPanel(title: build.isPreview ? "PREVIEW" : "RELEASE",
-                             badge: build.liveContainerBundleName?.isEmpty == false ? "IN LIVECONTAINER" : nil) {
+                             badge: !BedrockRuntime.shared.runsInApp && build.liveContainerBundleName?.isEmpty == false
+                                 ? "IN LIVECONTAINER" : nil) {
             Text("Minecraft " + build.version).font(look.font(24, .heavy))
             Text("Build \(build.build) · \(LauncherFormat.bytes(build.bytes))" + (build.isEncrypted ? " · encrypted, won’t run" : ""))
                 .font(look.font(15)).foregroundStyle(look.muted)

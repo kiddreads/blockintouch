@@ -198,7 +198,9 @@ final class ContentLibrary: ObservableObject {
         }
         if paths.contains("pack.mcmeta") {
             if paths.contains(where: { $0.hasPrefix("data/") }) && !paths.contains(where: { $0.hasPrefix("assets/") }) {
-                throw BlockintouchError.message("That's a data pack. Put it in a world's datapacks folder in Files.")
+                throw BlockintouchError.message(engine == .horizon
+                    ? "That's a data pack. Add it on Mods & Packs, under Data Packs."
+                    : "That's a data pack. Put it in a world's datapacks folder in Files.")
             }
             try copy(to: "resourcepacks", as: name)
             return .resourcePack

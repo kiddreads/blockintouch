@@ -89,6 +89,11 @@ private struct LauncherPresentations: ViewModifier {
                         model.page = .horizon
                         model.runImport(.horizon, from: url)
                     }
+                    Button("Java (Web) client") {
+                        model.edition = .java
+                        model.page = .library
+                        model.runImport(.webBuild, from: url)
+                    }
                 }
                 ForEach(GameEdition.allCases) { edition in
                     if let profile = model.selectedProfile(for: edition) {
@@ -112,6 +117,7 @@ private struct LauncherPresentations: ViewModifier {
         case .editor(let profile, let engine): ProfileEditorSheet(original: profile, engine: engine)
         case .profiles: ProfilePickerSheet()
         case .classicHelp: ClassicJavaHelpSheet()
+        case .webSettings(let profile): WebSettingsSheet(profile: profile)
         }
     }
 }

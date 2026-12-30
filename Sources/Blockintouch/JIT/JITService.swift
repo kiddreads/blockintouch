@@ -45,12 +45,9 @@ final class JITService: ObservableObject {
         return true
     }
 
-    /// Engines that run faster with JIT: Classic Java while it runs inside Blockintouch
-    /// (the embedded Amethyst engine, switched on in Classic Java setup).
+    /// Engines that run faster with JIT: Classic Java while it runs inside Blockintouch.
     static func wants(_ profile: GameProfile) -> Bool {
-        profile.engine == .amethyst
-            && FileManager.default.fileExists(atPath: Bundle.main.bundlePath + "/AngelAuraAmethyst")
-            && UserDefaults.standard.bool(forKey: "classicJava.embedded")
+        profile.engine == .amethyst && EmbeddedJava.active
     }
 
     static var hardware: String {
@@ -217,7 +214,7 @@ final class JITService: ObservableObject {
     /// Amethyst's Universal JIT script, bundled with the embedded Classic Java engine. StikDebug
     /// runs it on TXM devices (iPadOS 26+), where the debugger has to stay attached.
     static var universalScript: Data? {
-        try? Data(contentsOf: Bundle.main.bundleURL.appendingPathComponent("UniversalJIT26.js"))
+        try? Data(contentsOf: EmbeddedJava.jitScriptURL)
     }
 
     /// The fallback order after the built-in enabler: StikDebug (with the script on TXM devices),

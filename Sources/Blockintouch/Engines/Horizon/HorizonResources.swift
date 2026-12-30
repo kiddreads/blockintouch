@@ -68,7 +68,7 @@ final class HorizonResources: ObservableObject {
     /// horizon-prepare writes horizon-resources.json (what was prepared) and, only once it has
     /// finished, horizon-prepare.json. The game reads block-tags.json and assets/.
     nonisolated static func validate(_ folder: URL) throws {
-        let wrong = BlockintouchError.message("These aren't Horizon resources. Zip the folder horizon-prepare made.")
+        let wrong = BlockintouchError.message("These aren't Horizon resources. Download Minecraft in Versions.")
         guard let data = try? Data(contentsOf: folder.appendingPathComponent("horizon-resources.json")),
               let manifest = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { throw wrong }
@@ -76,10 +76,10 @@ final class HorizonResources: ObservableObject {
             throw BlockintouchError.message("These resources are for Minecraft \(version). Horizon needs 26.4.1.")
         }
         if let found = manifest["data_version"] as? Int, found != dataVersion {
-            throw BlockintouchError.message("These resources don't match Horizon's 26.4.1. Prepare them again.")
+            throw BlockintouchError.message("These resources don't match Horizon's 26.4.1. Download Minecraft in Versions.")
         }
         guard Files.exists(folder.appendingPathComponent("horizon-prepare.json")) else {
-            throw BlockintouchError.message("Preparation didn't finish. Run horizon-prepare with --complete, then import again.")
+            throw BlockintouchError.message("These resources aren't finished. Download Minecraft in Versions.")
         }
         guard Files.exists(folder.appendingPathComponent("block-tags.json")),
               Files.isDirectory(folder.appendingPathComponent("assets"))
@@ -91,7 +91,7 @@ final class HorizonResources: ObservableObject {
         let archive = try Zip.open(source)
         let members = Zip.files(archive)
         guard let prefix = Zip.root(holding: "horizon-resources.json", in: members, maxDepth: 3) else {
-            throw BlockintouchError.message("These aren't Horizon resources. Zip the folder horizon-prepare made.")
+            throw BlockintouchError.message("These aren't Horizon resources. Download Minecraft in Versions.")
         }
         // .local/ holds the preparer's scratch files.
         let wanted = members.filter { !$0.path.dropFirst(prefix.count).hasPrefix(".local/") }
@@ -106,7 +106,7 @@ final class HorizonResources: ObservableObject {
         guard let root = ([source] + children).first(where: {
             Files.exists($0.appendingPathComponent("horizon-resources.json"))
         }) else {
-            throw BlockintouchError.message("That folder has no horizon-resources.json. Pick the folder horizon-prepare made.")
+            throw BlockintouchError.message("That folder has no horizon-resources.json. Pick a prepared Horizon resources folder.")
         }
         var files: [String] = []
         if let walker = manager.enumerator(atPath: root.path) {

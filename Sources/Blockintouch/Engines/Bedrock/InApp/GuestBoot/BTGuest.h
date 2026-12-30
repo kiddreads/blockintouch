@@ -36,6 +36,15 @@ BOOL BTGuestHasEntitlement(NSString *name);
 /// True while a debugger has enabled JIT for this process.
 BOOL BTGuestJITEnabled(void);
 
+/// Minecraft's keychain group for a slot (0: shared by all versions, 1…15: one per version), and
+/// whether this install was granted it.
+NSString *_Nullable BTGuestMinecraftKeychainGroup(NSInteger slot);
+BOOL BTGuestKeychainGroupAvailable(NSString *_Nullable group);
+
+/// Self-test: loads a patched, signed stand-in program and returns what its main() returned
+/// (42 means it ran with its initializer and arguments), or -1 with `error` set.
+int BTGuestSelfTestRun(NSString *path, NSString *_Nullable *_Nullable error);
+
 /// Security's private identity constructor (used by LiveContainer's PKCS#12 reader).
 SecIdentityRef _Nullable SecIdentityCreate(CFAllocatorRef _Nullable allocator, SecCertificateRef certificate,
                                            SecKeyRef privateKey) CF_RETURNS_RETAINED;

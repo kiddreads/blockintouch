@@ -7,6 +7,7 @@ on:
     paths:
       - Sources/Blockintouch/Engines/Bedrock/InApp/**
       - tools/bedrock-guest-test/**
+      - tools/bedrock-signer-test/**
       - .github/workflows/bedrock-guest.yml
   workflow_dispatch:
 
@@ -21,3 +22,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Patch, sign, load and run a stand-in program
         run: tools/bedrock-guest-test/run.sh "$RUNNER_TEMP/guest"
+
+  # Blockintouch's own signer (InApp/Signing), checked against codesign, openssl and the kernel.
+  signer:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign, verify and load with Blockintouch's own signer
+        run: tools/bedrock-signer-test/run.sh "$RUNNER_TEMP/signer"

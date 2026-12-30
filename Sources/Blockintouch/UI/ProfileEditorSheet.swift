@@ -51,6 +51,20 @@ struct ProfileEditorSheet: View {
                     }
                 }
             }
+            if engine == .web {
+                accountPanel
+                LauncherPanel(title: "SERVERS, VIDEO AND CONTROLS") {
+                    if let original, original.engine == .web {
+                        Button { save(then: .webSettings(original)) } label: {
+                            Label("Java (Web) settings", systemImage: "slider.horizontal.3")
+                        }
+                        .buttonStyle(.chunky(.secondary, fill: true))
+                        .disabled(version.isEmpty)
+                    } else {
+                        LauncherNote("Create the installation, then open its Java (Web) settings from the Play page.")
+                    }
+                }
+            }
             if engine == .horizon {
                 accountPanel
                 LauncherPanel(title: "JOIN A SERVER ON START (OPTIONAL)") {
@@ -82,7 +96,7 @@ struct ProfileEditorSheet: View {
         } footer: {
             HStack(spacing: look.s(12)) {
                 Button("CANCEL") { model.sheet = nil }.buttonStyle(.chunky(.secondary, fill: true, height: 64))
-                Button(original == nil ? "CREATE" : "SAVE") { save() }
+                Button(original == nil ? "CREATE" : "SAVE") { save(then: nil) }
                     .buttonStyle(.chunky(.primary, fill: true, height: 64))
                     // a Bedrock installation may be made before its IPA is imported
                     .disabled(engine != .bedrockIPA && version.isEmpty)
@@ -139,7 +153,7 @@ struct ProfileEditorSheet: View {
 
     /// An existing installation keeps its edition, and with it its files.
     private var engineChoices: [EngineKind] {
-        guard let original else { return [.bedrockIPA, .horizon, .amethyst] }
+        guard let original else { return [.bedrockIPA, .horizon, .web, .amethyst] }
         return EngineKind.allCases.filter { $0.edition == original.edition }
     }
 
@@ -148,6 +162,7 @@ struct ProfileEditorSheet: View {
         case .bedrockIPA: "Minecraft"
         case .horizon: "Horizon"
         case .amethyst: "Classic Java" + (version.isEmpty ? "" : " " + version)
+        case .web: "Java (Web)"
         }
     }
 
@@ -217,7 +232,24 @@ struct ProfileEditorSheet: View {
                     }
                 }
                 .buttonStyle(.chunky(.secondary, fill: true, height: 64))
-                LauncherNote("Blockintouch opens Amethyst. Choose the same version there; Amethyst downloads the game.")
+                LauncherNote(EmbeddedJava.active
+                    ? "Play downloads this version from Mojang and runs it inside Blockintouch."
+                    : "Blockintouch opens Amethyst. Choose the same version there; Amethyst downloads the game.")
+            case .web:
+                if model.webBuilds.builds.isEmpty {
+                    LauncherNote("No web clients yet. Import your own Eaglercraft file first.")
+                    Button("Import in Versions") {
+                        model.sheet = nil
+                        model.edition = .java
+                        model.page = .library
+                    }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+                } else {
+                    ForEach(model.webBuilds.builds) { build in
+                        versionRow(build.id, title: build.name,
+                                   detail: build.versionText + (build.isWasm ? " · WebAssembly" : ""))
+                    }
+                }
             }
         }
     }
@@ -260,10 +292,12 @@ struct ProfileEditorSheet: View {
             version = model.horizon.installedVersions.last ?? HorizonResources.minecraftVersion
         case .amethyst:
             version = model.catalog.versions.first { $0.type == "release" }?.id ?? ""
+        case .web:
+            version = model.webBuilds.builds.last?.id ?? ""
         }
     }
 
-    private func save() {
+    private func save(then next: LauncherSheet? = nil) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback = defaultName
         // a fresh copy of the stored profile, so playtime recorded meanwhile is kept
@@ -276,10 +310,14 @@ struct ProfileEditorSheet: View {
         profile.icon = icon
         let address = server.trimmingCharacters(in: .whitespacesAndNewlines)
         profile.options["server"] = engine == .horizon && !address.isEmpty ? address : nil
-        profile.options[AccountService.profileOption] = engine == .horizon && ownAccount
+        profile.options[AccountService.profileOption] = (engine == .horizon || engine == .web) && ownAccount
             && model.accounts.accounts.contains { $0.id == accountID } ? accountID : nil
         model.save(profile, isNew: original == nil)
-        model.sheet = nil
+        if case .webSettings = next {
+            model.sheet = .webSettings(profile)
+        } else {
+            model.sheet = nil
+        }
     }
 }
 
@@ -355,13 +393,41 @@ struct ClassicJavaHelpSheet: View {
     @EnvironmentObject private var model: LauncherModel
     @Environment(\.look) private var look
     @State private var installed = DeviceCapabilities.canOpen(scheme: "amethyst")
+    @State private var builtIn = EmbeddedJava.enabled
+    @State private var jit = EmbeddedJava.jitEnabled
+    @State private var launcherError: String?
 
     var body: some View {
-        LauncherSheetScaffold(title: "Set up Classic Java", subtitle: "Runs in the Amethyst app", close: { model.sheet = nil }) {
+        LauncherSheetScaffold(title: "Set up Classic Java",
+                              subtitle: builtIn && EmbeddedJava.included ? "Runs inside Blockintouch" : "Runs in the Amethyst app",
+                              close: { model.sheet = nil }) {
+            if EmbeddedJava.included {
+                LauncherPanel(title: "BUILT-IN JAVA", badge: builtIn ? "ON" : "BETA") {
+                    Toggle(isOn: $builtIn) {
+                        Text("Play Classic Java inside Blockintouch").font(look.font(18, .bold))
+                    }
+                    .onChange(of: builtIn) { _, value in EmbeddedJava.enabled = value }
+                    LauncherNote("Amethyst’s Java \(EmbeddedJava.runtimes.map(String.init).joined(separator: ", ")), LWJGL and renderers are part of this build. "
+                                 + "Play downloads your version from Mojang (Fabric and Quilt too), then the game takes over the screen. "
+                                 + "Quitting Minecraft closes Blockintouch. Untested on iPad yet.")
+                    LauncherStep(number: 1, title: "Enable JIT for Blockintouch",
+                                 detail: "In StikDebug (or SideStore) with its VPN on. On iPadOS 26 and later, long-press Blockintouch in StikDebug, "
+                                 + "tap Assign Script and pick Java/UniversalJIT26.js in Blockintouch’s files.", done: jit)
+                    LauncherStep(number: 2, title: "Press Play", detail: "If JIT is off, Play asks StikDebug and waits.")
+                    Button("Open Amethyst’s launcher (Forge, modpacks, controls)") {
+                        do { try EmbeddedJava.openLauncher() } catch { launcherError = error.localizedDescription }
+                    }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+                    if let launcherError { LauncherNote(launcherError) }
+                }
+                .onAppear { EmbeddedJava.exportJITScript() }
+            }
             LauncherPanel(title: "STATUS", badge: installed ? "FOUND" : "NOT FOUND") {
                 Text(installed ? "Amethyst is installed." : "Amethyst isn’t installed yet.")
                     .font(look.font(20, .bold))
-                LauncherNote("Blockintouch has no Java runtime of its own yet. Play opens Amethyst, where you pick the version.")
+                LauncherNote(EmbeddedJava.included
+                    ? "This is only needed with built-in Java turned off. Then Play opens Amethyst, where you pick the version."
+                    : "This build has no Java runtime of its own. Play opens Amethyst, where you pick the version.")
             }
             LauncherPanel(title: "HOW") {
                 LauncherStep(number: 1, title: "Install Amethyst", detail: "With SideStore, like Blockintouch.", done: installed)
@@ -376,7 +442,10 @@ struct ClassicJavaHelpSheet: View {
             }
         } footer: {
             HStack(spacing: look.s(12)) {
-                Button("Check again") { installed = DeviceCapabilities.canOpen(scheme: "amethyst") }
+                Button("Check again") {
+                    installed = DeviceCapabilities.canOpen(scheme: "amethyst")
+                    jit = EmbeddedJava.jitEnabled
+                }
                     .buttonStyle(.chunky(.secondary, fill: true))
                 Button("Done") { model.sheet = nil }
                     .buttonStyle(.chunky(.primary, fill: true))

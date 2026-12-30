@@ -1,0 +1,43 @@
+diff --git a/crates/horizon-client/src/game/network/remote/mining.rs b/crates/horizon-client/src/game/network/remote/mining.rs
+index b141802..629fd39 100644
+--- a/crates/horizon-client/src/game/network/remote/mining.rs
++++ b/crates/horizon-client/src/game/network/remote/mining.rs
+@@ -92,7 +92,12 @@ impl Game<'_> {
+                 sequence: seq,
+             }));
+             if let Some(r) = self.remote.as_mut() {
+-                r.destroy_delay = 5;
++                // Blockintouch (Ultimate Client): no delay before the next block.
++                r.destroy_delay = if horizon_ultimate_hooks::world::no_break_delay() {
++                    0
++                } else {
++                    5
++                };
+             }
+             return true;
+         }
+@@ -181,7 +186,9 @@ impl Game<'_> {
+         let Some((pos, last_face, done)) = self.remote.as_ref().and_then(|r| r.destroying) else {
+             return true;
+         };
+-        let done = done + progress;
++        // Blockintouch (Ultimate Client): faster digging. Only the accumulated ticks are
++        // scaled, not the instant-break test on START, which the server judges by itself.
++        let done = done + progress * horizon_ultimate_hooks::world::break_speed();
+         if self.veto_mining_prediction(pos, hit.face, false, done) {
+             return false;
+         }
+@@ -206,7 +213,12 @@ impl Game<'_> {
+                 // held attack resumes it without sending a second START.
+                 r.destroying = Some((pos, face, 0.0));
+                 r.is_destroying = false;
+-                r.destroy_delay = 5;
++                // Blockintouch (Ultimate Client): no delay before the next block.
++                r.destroy_delay = if horizon_ultimate_hooks::world::no_break_delay() {
++                    0
++                } else {
++                    5
++                };
+             }
+             self.mining = None;
+             self.local_client_break_progress(pos, -1);

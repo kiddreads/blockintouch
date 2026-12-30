@@ -18,6 +18,7 @@ final class LauncherModel: ObservableObject {
     let accounts: AccountService
     let bedrock: BedrockLibrary
     let horizon: HorizonResources
+    let webBuilds: WebBuildLibrary
     let content: ContentLibrary
     let catalog: JavaCatalog
     let network = NetworkMonitor()
@@ -44,7 +45,7 @@ final class LauncherModel: ObservableObject {
     /// Files waiting in the Documents/Import drop folder.
     @Published private(set) var dropped: [URL] = []
     /// Bumped whenever something on disk may have changed, so pages look again.
-    @Published private(set) var revision = 0
+    @Published var revision = 0
     /// Horizon's game files are downloading.
     @Published private(set) var downloading = false
     private var downloadTask: Task<Void, Never>?
@@ -94,6 +95,7 @@ final class LauncherModel: ObservableObject {
         content = ContentLibrary()
         catalog = JavaCatalog()
         engines = EngineFactory.make(accounts: accounts, bedrock: bedrock, horizon: horizon, settings: settingsStore)
+        webBuilds = WebBuildLibrary.shared
 
         let defaults = UserDefaults.standard
         edition = defaults.string(forKey: Self.editionKey).flatMap(GameEdition.init(rawValue:)) ?? .bedrock
@@ -108,6 +110,8 @@ final class LauncherModel: ObservableObject {
         forward(horizon)
         forward(catalog)
         forward(inbox)
+        forward(webBuilds)
+        connectWeb()
         forward(network)
         accounts.network = network
 
@@ -138,6 +142,8 @@ final class LauncherModel: ObservableObject {
             inbox.post(.warning, "Minecraft stopped", error)
             log.append("Minecraft: " + error)
         }
+        // start the browser engine now if a Java (Web) installation is up next
+        if let profile = selectedProfile(for: .java) { prewarmWeb(profile) }
     }
 
     /// Back in front: files may have arrived through Files, and JIT or LiveContainer may have changed.
@@ -217,6 +223,7 @@ final class LauncherModel: ObservableObject {
         selectedProfileIDs[profile.edition.rawValue] = profile.id.uuidString
         UserDefaults.standard.set(selectedProfileIDs, forKey: Self.selectionKey)
         edition = profile.edition
+        prewarmWeb(profile)
     }
 
     func save(_ profile: GameProfile, isNew: Bool) {
@@ -250,7 +257,9 @@ final class LauncherModel: ObservableObject {
                 } catch { return error.localizedDescription }
             }.value
             profileStore.add(finished)
-            if let failure {
+            if finished.engine == .web {
+                await copyWebSaves(from: profile, to: finished)
+            } else if let failure {
                 inbox.post(.warning, "Duplicated without files", failure)
             } else {
                 inbox.post(.success, "Installation duplicated", finished.name)
@@ -259,6 +268,7 @@ final class LauncherModel: ObservableObject {
     }
 
     func confirmDelete(_ profile: GameProfile) {
+        if profile.engine == .web { return confirmDeleteWeb(profile) }
         let files = profile.edition == .java
         var actions = [LauncherAlert.Action(title: files ? "Delete, keep worlds" : "Delete installation", destructive: true) { [weak self] in
             self?.delete(profile, deleteFiles: false)
@@ -276,7 +286,7 @@ final class LauncherModel: ObservableObject {
                               symbol: "trash.fill", actions: actions)
     }
 
-    private func delete(_ profile: GameProfile, deleteFiles: Bool) {
+    func delete(_ profile: GameProfile, deleteFiles: Bool) {
         profileStore.delete(profile, deleteFiles: deleteFiles)
         inbox.post(.info, "Installation deleted", profile.name)
         revision += 1
@@ -316,6 +326,12 @@ final class LauncherModel: ObservableObject {
             }
         case .amethyst:
             sheet = .classicHelp
+        case .web:
+            if webBuilds.builds.isEmpty {
+                page = .library
+            } else {
+                sheet = .editor(profile, profile.engine)
+            }
         }
     }
 
@@ -419,7 +435,7 @@ final class LauncherModel: ObservableObject {
                 })
                 guard token == launchToken else { return }
                 ChunkyHaptics.success()
-                if profile.engine != .horizon { LaunchBreadcrumb.finish(.handedOff) }
+                if profile.engine != .horizon && profile.engine != .web { LaunchBreadcrumb.finish(.handedOff) }
                 log.append(profile.name + " started.")
                 switch profile.engine {
                 case .bedrockIPA:
@@ -429,6 +445,12 @@ final class LauncherModel: ObservableObject {
                 case .amethyst: inbox.post(.success, "Opened Amethyst", "Choose \(profile.version) there and press Play.")
                 case .horizon:
                     // launch returns just before Horizon takes over: leave the screen awake for the game
+                    launch = nil
+                    launchTask = nil
+                    return
+                case .web:
+                    // the game's screen is up; webGameClosed() ends the session
+                    LaunchBreadcrumb.finish(.launched)
                     launch = nil
                     launchTask = nil
                     return
@@ -555,14 +577,28 @@ final class LauncherModel: ObservableObject {
         launchTask?.cancel()
     }
 
-    private func setAwake(_ on: Bool) {
+    func setAwake(_ on: Bool) {
         UIApplication.shared.isIdleTimerDisabled = on && settings.keepScreenAwake
+    }
+
+    // MARK: - Java (Web)
+
+    private func connectWeb() {
+        (engines[.web] as? WebEngine)?.onExit = { [weak self] _ in self?.webGameClosed() }
+    }
+
+    private func webGameClosed() {
+        if let playSession { credit(playSession) }
+        playSession = nil
+        LaunchBreadcrumb.finish(.exited)
+        setAwake(false)
+        revision += 1
     }
 
     // MARK: - Playtime
 
     private func beginPlaySession(_ profile: GameProfile) {
-        let inApp = profile.engine == .horizon
+        let inApp = profile.engine == .horizon || profile.engine == .web
         playSession = PlaySession(profileID: profile.id, inApp: inApp, since: inApp ? Date() : nil)
         profileStore.markPlayed(profile.id, seconds: 0)
     }
@@ -696,6 +732,7 @@ final class LauncherModel: ObservableObject {
         switch importRequest {
         case .ipa: [UTType(filenameExtension: "ipa") ?? .zip, .zip]
         case .horizon: [.zip, .folder]
+        case .webBuild: [.html, .zip, .folder]
         case .content, .custom, .none: [.data, .folder]
         }
     }
@@ -737,6 +774,8 @@ final class LauncherModel: ObservableObject {
                     try await horizon.importResources(from: url, progress: progress)
                     horizon.load()
                     importedHorizon()
+                case .webBuild:
+                    imported(try await webBuilds.importBuild(from: url, progress: progress))
                 case .custom(let take):
                     try await take(url)
                 case .content(let profile):
@@ -858,6 +897,10 @@ final class LauncherModel: ObservableObject {
             addOpened(url, to: .bedrock)
         case "jar", "hmod", "hshader":
             addOpened(url, to: .java)
+        case "html", "htm":
+            edition = .java
+            page = .library
+            runImport(.webBuild, from: url)
         default:
             openedFile = url
         }

@@ -22,10 +22,17 @@ private struct StorageReport: Sendable {
     var imports: Int64 = 0
     var unfinished: [URL] = []
     var unfinishedBytes: Int64 = 0
+    /// Java (Web): imported clients, each installation's browser storage, and copies in Files.
+    var webClients: [String: Int64] = [:]
+    var webSaves: [UUID: Int64] = [:]
+    var webBackups: Int64 = 0
+    var webExports: Int64 = 0
+    var webDownloads: Int64 = 0
 
     var total: Int64 {
         let folders = (versions + instances).reduce(0) { $0 + $1.bytes }
-        return folders + builds.values.reduce(0, +) + download + logs + temporary + imports + unfinishedBytes
+        let web = webClients.values.reduce(0, +) + webSaves.values.reduce(0, +) + webBackups + webExports + webDownloads
+        return folders + builds.values.reduce(0, +) + download + logs + temporary + imports + unfinishedBytes + web
     }
 
     static var temporaryFolders: [URL] {
@@ -138,6 +145,7 @@ struct StoragePage: View {
             LauncherColumns {
                 if let report {
                     java(report)
+                    web(report)
                     bedrock(report)
                     instances(report)
                     other(report)
@@ -150,7 +158,20 @@ struct StoragePage: View {
         }
         .task(id: "\(model.revision).\(cleared).\(model.working == nil)") {
             let builds = model.bedrock.builds.map { (id: $0.id, file: model.bedrock.fileURL(for: $0)) }
-            let measured = await Task.detached(priority: .utility) { StorageReport.measure(builds: builds) }.value
+            var measured = await Task.detached(priority: .utility) { StorageReport.measure(builds: builds) }.value
+            let clients = model.webBuilds.builds.map { (id: $0.id, folder: model.webBuilds.folder($0)) }
+            let stores = await WebSaves.stored()
+            let folders = stores.map { (id: $0, folder: WebSaves.dataFolder($0)) }
+            let (backups, exports, downloads) = (WebSaves.backups, WebSaves.exports, WebSaves.downloads)
+            measured = await Task.detached(priority: .utility) { [measured] in
+                var report = measured
+                for client in clients { report.webClients[client.id] = Files.size(client.folder) }
+                for store in folders { report.webSaves[store.id] = store.folder.map(Files.size) ?? 0 }
+                report.webBackups = Files.size(backups)
+                report.webExports = Files.size(exports)
+                report.webDownloads = Files.size(downloads)
+                return report
+            }.value
             if !Task.isCancelled { report = measured }
         }
     }
@@ -162,7 +183,7 @@ struct StoragePage: View {
             Button { model.exportBackup() } label: { Label("Export backup to Files", systemImage: "square.and.arrow.up.fill") }
                 .buttonStyle(.chunky(.primary, fill: true, height: 64))
                 .disabled(busy)
-            LauncherNote("Java worlds, settings, installations and touch layouts. No sign-ins, game files or Minecraft for iOS worlds.")
+            LauncherNote("Java worlds, settings, installations and touch layouts. No sign-ins, game files or Minecraft for iOS worlds. Java (Web) worlds aren’t in it: export them from their installation’s settings.")
         }
     }
 
@@ -181,6 +202,53 @@ struct StoragePage: View {
                     confirm("Clear the download store?",
                             "A repair will download those files again.",
                             button: "Clear") { HorizonPreparer.clearDownloads() }
+                }
+            }
+        }
+    }
+
+    private func web(_ report: StorageReport) -> some View {
+        LauncherPanel(title: "JAVA (WEB)") {
+            if model.webBuilds.builds.isEmpty && report.webSaves.isEmpty { LauncherNote("No web clients or saves.") }
+            ForEach(model.webBuilds.builds) { build in
+                StorageRow(title: build.name, detail: "Imported client", bytes: report.webClients[build.id] ?? build.bytes, disabled: busy) {
+                    model.confirmDeleteWebBuild(build)
+                }
+            }
+            ForEach(report.webSaves.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
+                let profile = model.profiles.first { $0.id == id }
+                let name = profile?.name ?? "Deleted installation"
+                StorageRow(title: name, detail: "Worlds and game settings", bytes: report.webSaves[id] ?? 0, disabled: busy) {
+                    model.alert = LauncherAlert(title: "Delete the saves of \(name)?",
+                                                message: "Its web worlds and game settings are deleted. This cannot be undone.",
+                                                symbol: "trash.fill", actions: [
+                        .init(title: "Delete saves", destructive: true) {
+                            Task {
+                                do {
+                                    try await WebSaves.delete(id)
+                                } catch {
+                                    model.fail("Couldn’t delete the saves", error.localizedDescription)
+                                }
+                                cleared += 1
+                            }
+                        },
+                        .init(title: "Cancel")
+                    ])
+                }
+            }
+            webFiles("Backups", report.webBackups, WebSaves.backups,
+                     "Every backup made on leaving the game is deleted.")
+            webFiles("Exported saves", report.webExports, WebSaves.exports, "The .btsave files in Web Exports are deleted.")
+            webFiles("Downloads from the game", report.webDownloads, WebSaves.downloads,
+                     "Worlds and screenshots the game saved to Web Downloads are deleted.")
+        }
+    }
+
+    @ViewBuilder private func webFiles(_ title: String, _ bytes: Int64, _ folder: URL, _ warning: String) -> some View {
+        if bytes > 0 {
+            StorageRow(title: title, detail: "In Files", bytes: bytes, disabled: busy) {
+                confirm("Delete " + title.lowercased() + "?", warning, button: "Delete") {
+                    try? FileManager.default.removeItem(at: folder)
                 }
             }
         }

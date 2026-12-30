@@ -1,0 +1,142 @@
+# Minecraft Bedrock tweaks (iOS)
+
+Small dylibs for your own Minecraft for iOS (`com.mojang.minecraftpe`), run in
+[LiveContainer](https://github.com/LiveContainer/LiveContainer) or Blockintouch. They only use
+Objective-C method swizzling on system classes: no JIT, no code patching, no CydiaSubstrate, no
+reading or changing game memory. They do nothing in any other app.
+
+**Status:** built by CI and smoke-tested under Mac Catalyst (`make test`). Not yet tested on an iPad or
+iPhone, or against Minecraft itself.
+
+No cheats: nothing touches multiplayer logic, Marketplace content, or Xbox / Mojang checks.
+
+## Which file
+
+Install **`MinecraftEssentials.dylib`** (everything, with switches), *or* pick singles. A single next to
+Essentials does no harm: it just switches that feature on.
+
+| File | What it does |
+| --- | --- |
+| `Hz120.dylib` | Display links ask for the screen maximum (ProMotion); frame pacing |
+| `NoDim.dylib` | Screen stays awake |
+| `FullScreen.dylib` | No status bar, home indicator auto-hides, edge swipes need a second swipe |
+| `Input.dylib` | Prefers pointer lock for a mouse (iPad). Keyboard, mouse and controller input pass through untouched |
+| `Audio.dylib` | Game sound mixes with (or ducks) your music instead of stopping it |
+| `Thermal.dylib` | Marks play as latency-critical activity and logs thermal state / Low Power Mode |
+| `ShareWorlds.dylib` | Three-finger double tap: share a world as `.mcworld` |
+| `Performance.dylib` | Lower render scale (85 % on its own) for more FPS |
+| `TouchPlus.dylib` | Placeable touch buttons, low-latency touch, sensitivity curve, dead zone, layout presets |
+| `AutoTap.dylib` | Slow auto tap button for AFK farms (at most 6 per second) |
+| `PvP.dylib` | Crosshair, FPS, CPS, keystrokes / mouse / controller display (display only) |
+| `HUD.dylib` | FPS, memory, thermal state |
+
+Downloads: the `bedrock-tweaks-N` releases of this repository (highest N).
+
+## Install in LiveContainer
+
+1. **Tweaks** tab → **+** → *New folder* (say `Minecraft`) → open it → **+** → *Import Tweak* and pick the
+   dylibs. Importing signs them. If you copied them in with Files instead, open the folder and tap the
+   sign button.
+2. Long-press Minecraft → **Settings** → **Tweak Folder** → `Minecraft`. Leave *Don't Inject
+   TweakLoader* off.
+3. Start Minecraft.
+
+To load them without picking a folder, use the global folder: on LiveContainer **3.8.0 and older** that
+is the top level of the Tweaks tab; on **newer nightly builds** it is a folder named `global` inside it
+(`Tweaks/global/`). Global tweaks are injected into every guest app; these switch themselves off outside
+Minecraft.
+
+## Install in Blockintouch
+
+**Builds** → *Tweaks for every version* (or *Tweaks for this version*) → **Add a tweak** → pick the
+dylibs, or a `.zip` of them. They are signed with your certificate on import. Keep **Load tweaks** on in
+the version's Minecraft settings; **Play without tweaks** is the way out if something misbehaves.
+
+## Using them
+
+- **Four-finger tap** (Essentials, TouchPlus, AutoTap): edit mode. Drag buttons; select one and drag its
+  yellow **⌖** onto the game's own button (the starting positions are guesses); resize, fade, delete,
+  add; save and load presets. In Essentials, **Features** switches features on and off (applies at the
+  next launch).
+- **Three-finger double tap** (Essentials, ShareWorlds): share a world. Save & Quit first.
+- **AFK button:** tap to start or stop; long-press for 3 / 4 / 6 per second or a custom speed,
+  tap or hold, attack or use target, auto-stop timer. A red banner shows while it runs. It stops when
+  Minecraft leaves the foreground. Attack and use targets start at the screen centre.
+
+**AutoTap and servers:** many servers forbid auto clickers and AFK farming at any speed, and can act
+against your account. The ±10 % timing jitter doesn't change that. Use it in your own worlds or where it
+is allowed.
+
+## Settings
+
+Read once at launch from `Documents/BedrockTweaks.plist` in Minecraft's data container
+([example](BedrockTweaks.plist)), then from `NSUserDefaults` keys `BTTweaks.<key>`, then the default.
+
+- LiveContainer: the container is under *Files → LiveContainer → Data → Application*.
+- Blockintouch: the container isn't visible in Files. Use **Features** in Essentials; a Blockintouch
+  settings screen can write the same plist to `<container>/Documents/BedrockTweaks.plist`.
+
+Button layouts and presets are in `Documents/BedrockControls.plist`; the log of the last launch is
+`Documents/BedrockTweaks.log`.
+
+"Default" is for Essentials. A feature's own dylib turns that feature on by default.
+
+| Key | Default | Values |
+| --- | --- | --- |
+| `enabled` | true | false switches every tweak off |
+| `hz120` | true | |
+| `frameRate` | `max` | `max`, `120`, `90`, `60`, `stable90`, `stable60` |
+| `hotFrameRate` | 0 | rate to drop to when the device is hot (serious / critical); 0 = don't |
+| `renderScale` | 100 (`Performance.dylib` 85) | 50–100 %; presets 100, 85, 75, 60 |
+| `noDimming` | true | |
+| `fullScreen` | true | |
+| `input` | true | |
+| `pointerLock` | `auto` | `auto` (only if the game doesn't decide itself), `always`, `off` |
+| `audio` | true | |
+| `audioMode` | `mix` | `mix`, `duck` (plays even with the silent switch on), `solo` (stops other audio), `game` |
+| `thermal` | true | |
+| `shareWorlds` | true | |
+| `lowLatencyTouch` | true | |
+| `touchSensitivity` | 1 | 0.2–3 |
+| `touchCurve` | 1 | 0.5–2; above 1 slows small drags and speeds fast ones |
+| `touchDeadZone` | 0 | 0–40 points |
+| `touchCurveArea` | `right` | `right`, `left`, `all` |
+| `touchControls` | false (`TouchPlus` true) | |
+| `haptics` | true | iPhone only (iPads have no Taptic Engine) |
+| `autoTap` | false (`AutoTap` true) | |
+| `autoTapCPS` | 3 | 0.1–6 |
+| `autoTapAction` | `tap` | `tap`, `hold` |
+| `autoTapMode` | `attack` | `attack`, `use` (which saved target it taps) |
+| `autoTapStopMinutes` | 0 | 0 = never |
+| `crosshair` | false (`PvP` true) | |
+| `crosshairStyle` | `cross` | `cross`, `dot`, `circle`, `crossdot` |
+| `crosshairColor` | `ffffff` | RRGGBB |
+| `crosshairSize` / `crosshairThickness` | 18 / 2 | points |
+| `fpsCounter`, `cps`, `keystrokes` | false (`PvP` true) | |
+| `showTouches` | false | |
+| `hud` | false (`HUD` true) | |
+| `log` | true | |
+
+## Limits, and what was left out
+
+- Nothing runs per frame, with two exceptions that exist only while switched on: an FPS readout counts
+  each presented frame (one atomic increment), and the sensitivity curve adds a little per touch event.
+- iOS can't go above the screen's refresh rate, has no 90 Hz ProMotion step (90 usually becomes 80), and
+  still throttles for heat and Low Power Mode. Set Minecraft's own frame-rate option high as well.
+- Lower render scale depends on how the game sizes its Metal view. If taps land wrong or the picture is
+  cut off, use 100.
+- Synthetic button touches go to the view under the target point. If a Minecraft update reads touches
+  some other way, the buttons and auto tap may not register.
+- **High-performance GPU:** iOS offers apps no such switch (the Metal ones are macOS only).
+- **Memory-warning and background handlers:** left alone; blocking them gets the game killed.
+- **Skipping intro / splash:** the splash is drawn by the game engine; there is nothing safe to hook.
+- **Hit haptics:** no signal outside game memory says a hit landed.
+- **Exposing worlds in Files:** that needs keys in the host's Info.plist, so Share worlds exports a copy.
+
+## Build
+
+`make` (Xcode's iOS SDK; arm64, iOS 15+) writes `build/ios/*.dylib`. `make test` builds for Mac
+Catalyst and runs the smoke test on an arm64 Mac. CI (`.github/workflows/bedrock-tweaks.yml`) does both;
+a push to `main` or a `bedrock-tweaks-N` tag publishes a pre-release that is never marked *Latest*.
+
+Licensed AGPL-3.0, like the rest of Blockintouch.

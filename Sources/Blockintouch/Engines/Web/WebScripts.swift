@@ -1,0 +1,100 @@
+// The scripts put into the game's page (Resources/web-*.js) and the settings handed to them.
+
+#if canImport(UIKit)
+import SwiftUI
+import UIKit
+
+enum WebScripts {
+    static func resource(_ name: String) throws -> String {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "js"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            throw BlockintouchError.message("Part of Java (Web) is missing from this copy of Blockintouch.")
+        }
+        return text
+    }
+
+    /// The page bridge and the controls, closed over `config`.
+    static func page(config: [String: Any]) throws -> String {
+        let json = try JSONSerialization.data(withJSONObject: config)
+        return "(function (CFG) {\n" + (try resource("web-bridge")) + "\n" + (try resource("web-controls"))
+            + "\n})(" + String(decoding: json, as: UTF8.self) + ");"
+    }
+
+    @MainActor
+    static func config(profile: GameProfile, build: WebBuild, options: WebOptions, host: WebServerHost,
+                       themeName: String, bindings: Any?, token: String, joinOverride: String? = nil) -> [String: Any] {
+        let store = TouchStore.shared
+        let touch = store.settings
+        let layout = store.layout(store.layoutID(for: profile))
+        var servers: [[String: String]] = []
+        var join = joinOverride ?? ""
+        for server in options.servers {
+            var address = server.address.trimmingCharacters(in: .whitespacesAndNewlines)
+            if server.isDirect {
+                guard let target = server.target else { continue }
+                address = host.relayAddress(token, host: target.host, port: target.port)
+            }
+            servers.append(["addr": address, "name": server.name.isEmpty ? server.address : server.name])
+            if join.isEmpty && server.id == options.joinServer { join = address }
+        }
+        let relay = options.relay.trimmingCharacters(in: .whitespacesAndNewlines)
+        var config: [String: Any] = [
+            "namespace": build.namespace,
+            "debug": options.debugLogs,
+            "servers": servers,
+            "relays": relay.isEmpty ? [[String: Any]]() : [["addr": relay, "comment": "My relay", "primary": true]],
+            "joinServer": join,
+            "blockFiles": !options.allowFiles,
+            "ownControls": options.gameControls,
+            "gamepad": options.mapController,
+            "fps": options.showStats,
+            "icons": options.gameControls ? [String: String]() : icons,
+            "titles": Dictionary(uniqueKeysWithValues: TouchAction.allCases.map { ($0.rawValue, $0.title) }),
+            "touch": [
+                "style": touch.style.rawValue,
+                "accent": touch.accent ?? hex((LauncherAccent(rawValue: themeName) ?? .green).face),
+                "opacity": touch.opacity,
+                "buttonScale": touch.buttonScale,
+                "leftHanded": touch.leftHanded,
+                "sensitivity": touch.sensitivity,
+                "invertY": touch.invertY,
+                "haptics": touch.haptics,
+                "hideWithHardware": touch.hideWithHardware,
+                "tapUses": touch.tapUses,
+            ] as [String: Any],
+        ]
+        if let layoutData = try? JSONEncoder().encode(layout),
+           let object = try? JSONSerialization.jsonObject(with: layoutData) {
+            config["layout"] = object
+        }
+        if let bindings { config["options"] = bindings }
+        return config
+    }
+
+    private static func hex(_ color: Color) -> String {
+        var (r, g, b, a) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+        guard UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) else { return "#3c8527" }
+        let part = { (value: CGFloat) in Int((min(max(value, 0), 1) * 255).rounded()) }
+        return String(format: "#%02x%02x%02x", part(r), part(g), part(b))
+    }
+
+    /// The same symbols the launcher's touch panel uses, as pictures the page can show.
+    @MainActor
+    private static let icons: [String: String] = {
+        var names = Dictionary(uniqueKeysWithValues: TouchAction.allCases.map { ($0.rawValue, $0.symbol) })
+        names["back"] = "chevron.backward"
+        names["keyboard"] = "keyboard"
+        names["up"] = "chevron.up"
+        names["down"] = "chevron.down"
+        names["left"] = "chevron.left"
+        names["right"] = "chevron.right"
+        let style = UIImage.SymbolConfiguration(pointSize: 44, weight: .bold)
+        return names.compactMapValues { symbol in
+            guard let image = UIImage(systemName: symbol, withConfiguration: style)?
+                .withTintColor(.white, renderingMode: .alwaysOriginal) else { return nil }
+            let data = UIGraphicsImageRenderer(size: image.size).pngData { _ in image.draw(at: .zero) }
+            return "data:image/png;base64," + data.base64EncodedString()
+        }
+    }()
+}
+#endif

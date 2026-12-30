@@ -76,6 +76,7 @@ enum LauncherSheet: Identifiable {
     case editor(GameProfile?, EngineKind)
     case profiles
     case classicHelp
+    case webSettings(GameProfile)
 
     var id: String {
         switch self {
@@ -86,6 +87,7 @@ enum LauncherSheet: Identifiable {
         case .editor(let profile, _): "editor:" + (profile?.id.uuidString ?? "new")
         case .profiles: "profiles"
         case .classicHelp: "classic"
+        case .webSettings(let profile): "web:" + profile.id.uuidString
         }
     }
 }
@@ -94,6 +96,8 @@ enum LauncherSheet: Identifiable {
 enum LauncherImport {
     case ipa
     case horizon
+    /// A browser build of the player's own: an .html, a zip or a folder.
+    case webBuild
     case content(GameProfile)
     /// A page that reads the file itself.
     case custom(@MainActor (URL) async throws -> Void)

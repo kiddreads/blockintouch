@@ -20,7 +20,7 @@ struct ContentPage: View {
         LauncherPageShell(title: "Worlds & Content",
                           subtitle: profile.map { $0.name + " · " + $0.launcherSubtitle }
                               ?? "Choose an installation first") {
-            if let profile {
+            if let profile, profile.engine != .web {
                 Button { model.requestImport(.content(profile)) } label: {
                     Label("ADD FILE", systemImage: "plus.circle.fill")
                 }
@@ -28,7 +28,14 @@ struct ContentPage: View {
                 .disabled(model.working != nil)
             }
         } content: {
-            if let profile {
+            if let profile, profile.engine == .web {
+                profilePicker
+                LauncherPanel(title: "JAVA (WEB)") {
+                    LauncherNote("This game keeps its worlds and packs itself. Add resource packs from the game’s own menu. Export and import worlds in its settings.")
+                    Button { model.sheet = .webSettings(profile) } label: { Label("Worlds and saves", systemImage: "globe.americas.fill") }
+                        .buttonStyle(.chunky(.primary, fill: true))
+                }
+            } else if let profile {
                 profilePicker
                 if kinds.count > 1 { kindPicker }
                 // the list below is Import/Minecraft.bedrock: files at the top of Import still need adding

@@ -1,0 +1,163 @@
+diff --git a/crates/horizon-client/src/game/modding/native_render_visibility.rs b/crates/horizon-client/src/game/modding/native_render_visibility.rs
+index 3a85e24..3ff0625 100644
+--- a/crates/horizon-client/src/game/modding/native_render_visibility.rs
++++ b/crates/horizon-client/src/game/modding/native_render_visibility.rs
+@@ -12,7 +12,9 @@ impl Game<'_> {
+     /// finishing) and once when the player joins, not every frame: a rebuild takes the workers a
+     /// few seconds. With no part answering, nothing is asked and the mesher keeps its no-mod path.
+     pub(super) fn refresh_render_visibility(&mut self) {
+-        let asked = mod_api::__private::has_scoped_hook(mod_api::HookId::BlockRenderVisibility);
++        // Blockintouch (Ultimate Client): XRay answers through the same table.
++        let asked = mod_api::__private::has_scoped_hook(mod_api::HookId::BlockRenderVisibility)
++            || horizon_ultimate_hooks::render::xray();
+         let mut hidden: Arc<[bool]> = if asked {
+             (0..self.pack.assets.registry.len())
+                 .map(|state| {
+diff --git a/crates/horizon-client/src/game/native_hooks/block_render_visibility.rs b/crates/horizon-client/src/game/native_hooks/block_render_visibility.rs
+index e760bbe..4071978 100644
+--- a/crates/horizon-client/src/game/native_hooks/block_render_visibility.rs
++++ b/crates/horizon-client/src/game/native_hooks/block_render_visibility.rs
+@@ -9,6 +9,18 @@ impl Game<'_> {
+         state: BlockStateId,
+         hidden: &mut bool,
+     ) {
++        // Blockintouch (Ultimate Client): XRay hides every block it does not keep.
++        if horizon_ultimate_hooks::render::xray()
++            && self
++                .pack
++                .assets
++                .registry
++                .state(state)
++                .is_some_and(|s| horizon_ultimate_hooks::render::xray_hides(&s.name))
++        {
++            *hidden = true;
++            return;
++        }
+         self.fire_block_render_visibility(state, hidden);
+     }
+ }
+diff --git a/crates/horizon-client/src/game/native_hooks/client_tick_post.rs b/crates/horizon-client/src/game/native_hooks/client_tick_post.rs
+index f9d966d..dcc61b3 100644
+--- a/crates/horizon-client/src/game/native_hooks/client_tick_post.rs
++++ b/crates/horizon-client/src/game/native_hooks/client_tick_post.rs
+@@ -5,5 +5,7 @@ impl Game<'_> {
+     /// Once a client tick, after the window's tick ran (`ClientTickEvent.Post`).
+     pub(in crate::game) fn native_client_tick_post(&mut self) {
+         self.fire_client_tick_post();
++        // Blockintouch (Ultimate Client): what its modules queued this tick goes out now.
++        self.ultimate_flush();
+     }
+ }
+diff --git a/crates/horizon-client/src/game/network/remote/apply_packet.rs b/crates/horizon-client/src/game/network/remote/apply_packet.rs
+index f1356f6..412a6d2 100644
+--- a/crates/horizon-client/src/game/network/remote/apply_packet.rs
++++ b/crates/horizon-client/src/game/network/remote/apply_packet.rs
+@@ -18,6 +18,10 @@ fn drop_long_properties(entries: &mut [horizon_protocol::packets::play::PlayerIn
+ 
+ impl Game<'_> {
+     pub(super) fn apply_packet_body(&mut self, packet: C) -> Result<()> {
++        // Blockintouch (Ultimate Client): a module may drop or rewrite the packet first.
++        let Some(packet) = self.ultimate_inbound(packet) else {
++            return Ok(());
++        };
+         self.observe_client_packet(&packet);
+         if let Some(r) = self.remote.as_mut() {
+             r.entity_mirror.apply(&packet);
+diff --git a/crates/horizon-client/src/game/network/remote/wire.rs b/crates/horizon-client/src/game/network/remote/wire.rs
+index 8b7d96e..81e4292 100644
+--- a/crates/horizon-client/src/game/network/remote/wire.rs
++++ b/crates/horizon-client/src/game/network/remote/wire.rs
+@@ -33,6 +33,13 @@ impl Game<'_> {
+     /// `Connection.send` for the game's play packets: a mod may cancel one
+     /// (`client_packet_send`), and the server never hears of it. True when queued.
+     pub(super) fn send_play_body(&self, packet: S) -> bool {
++        // Blockintouch (Ultimate Client): its own packets go first, then a module may drop or
++        // rewrite this one.
++        let packet = self.ultimate_outbound(packet);
++        self.ultimate_flush();
++        let Some(packet) = packet else {
++            return false;
++        };
+         let queued = self.remote.is_some() && !self.client_packet_send_canceled(&packet);
+         if let (true, Some(r)) = (queued, &self.remote) {
+             if let S::ContainerClick(click) = &packet {
+@@ -42,6 +49,79 @@ impl Game<'_> {
+         }
+         queued
+     }
++    /// Blockintouch (Ultimate Client): a packet the game sends, through the client's filter
++    /// (`horizon_ultimate_hooks::net`): None when a module dropped it.
++    fn ultimate_outbound(&self, packet: S) -> Option<S> {
++        use horizon_ultimate_hooks::net::{self as hooks, Verdict};
++        if !hooks::outbound_active() {
++            return Some(packet);
++        }
++        let id = packet.id();
++        let Some(name) = usize::try_from(id)
++            .ok()
++            .and_then(|i| horizon_protocol::ids::play::serverbound::NAMES.get(i))
++        else {
++            return Some(packet);
++        };
++        let encoded = packet.encode();
++        let mut reader = horizon_protocol::buf::Reader::new(&encoded);
++        let _ = reader.varint();
++        match hooks::outbound(name, reader.rest()) {
++            Verdict::Pass => Some(packet),
++            Verdict::Drop => None,
++            Verdict::Replace(body) => Some(S::decode(id, &body).unwrap_or(packet)),
++        }
++    }
++    /// Blockintouch (Ultimate Client): a packet from the server, through the client's filter: None
++    /// when a module dropped it.
++    pub(super) fn ultimate_inbound(
++        &self,
++        packet: horizon_protocol::packets::play::Clientbound,
++    ) -> Option<horizon_protocol::packets::play::Clientbound> {
++        use horizon_protocol::packets::play::Clientbound;
++        use horizon_ultimate_hooks::net::{self as hooks, Verdict};
++        if !hooks::inbound_active() {
++            return Some(packet);
++        }
++        let id = packet.id();
++        let Some(name) = usize::try_from(id)
++            .ok()
++            .and_then(|i| horizon_protocol::ids::play::clientbound::NAMES.get(i))
++        else {
++            return Some(packet);
++        };
++        let encoded = packet.encode();
++        let mut reader = horizon_protocol::buf::Reader::new(&encoded);
++        let _ = reader.varint();
++        match hooks::inbound(name, reader.rest()) {
++            Verdict::Pass => Some(packet),
++            Verdict::Drop => None,
++            Verdict::Replace(body) => Some(Clientbound::decode(id, &body).unwrap_or(packet)),
++        }
++    }
++    /// Blockintouch (Ultimate Client): sends the packets its modules queued, as they are: no mod
++    /// hears them. Before each packet the game sends and once a client tick.
++    pub(in crate::game) fn ultimate_flush(&self) {
++        if !horizon_ultimate_hooks::net::has_queued() {
++            return;
++        }
++        let queued = horizon_ultimate_hooks::net::take_queued();
++        let Some(r) = &self.remote else {
++            return;
++        };
++        for (name, body) in queued {
++            let Some(id) = horizon_protocol::ids::play::serverbound::NAMES
++                .iter()
++                .position(|n| *n == name)
++                .and_then(|i| i32::try_from(i).ok())
++            else {
++                continue;
++            };
++            if let Ok(packet) = S::decode(id, &body) {
++                r.session.send(packet);
++            }
++        }
++    }
+     pub(super) fn send_action_body(&self, action: i32) {
+         self.send(S::PlayerAction(play::PlayerAction {
+             action,

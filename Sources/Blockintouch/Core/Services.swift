@@ -22,6 +22,8 @@ struct LauncherSettings: Codable, Equatable, Sendable {
     var horizonPowerSaver: String = "auto"   // HorizonPowerSaver.Choice
     var keepScreenAwake: Bool = true
     var showActivityLog: Bool = false
+    /// Turn on JIT with the built-in enabler before an engine that wants it (Classic Java).
+    var jitAutoEnable: Bool = true
     /// The account each engine last played as, keyed by EngineKind.rawValue.
     var lastAccounts: [String: String] = [:]
     var msaClientID: String = "00000000402b5328" // same Microsoft client Blockintosh's Java sign-in uses

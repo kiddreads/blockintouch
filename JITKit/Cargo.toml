@@ -1,0 +1,38 @@
+[package]
+name = "blockintouch-jit"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Blockintouch's built-in JIT enabler: attaches the iPad's debugserver to Blockintouch and detaches, over idevice"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# jkcoxson/idevice (MIT), pinned to a commit. ring instead of aws-lc: no C build system needed.
+idevice = { git = "https://github.com/jkcoxson/idevice", rev = "b907d7887b8c71290970c94972ece1dc1d1bbe6a", default-features = false, features = [
+  "ring",
+  "tcp",
+  "tunnel_tcp_stack",
+  "core_device_proxy",
+  "rsd",
+  "remote_pairing",
+  "debug_proxy",
+  "mobile_image_mounter",
+  "tss",
+  "cryptexd",
+] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "macros", "fs"] }
+plist = "1.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
+panic = "unwind"
+
+[workspace]

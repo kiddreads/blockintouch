@@ -18,8 +18,9 @@ Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chun
 - **Java #2 — Classic (JVM)**: Amethyst-iOS (AngelAuraMC/Amethyst-iOS, GPL-3.0) built into the app
   (`tools/amethyst/build.sh`): its launcher core, OpenJDK 8/17/21/25 for iOS, LWJGL3, renderers
   (MobileGlues, gl4es, ANGLE, MoltenVK/Zink) and touch/controller/keyboard input. Any Mojang version,
-  Fabric and Quilt; Forge and Modrinth modpacks through Amethyst's own launcher. Needs JIT (StikDebug /
-  SideStore). Beta, off by default (Classic Java setup); otherwise it hands off to the Amethyst app.
+  Fabric and Quilt; Forge and Modrinth modpacks through Amethyst's own launcher. Needs JIT: Blockintouch turns
+  it on by itself (Settings → JIT: a pairing file and LocalDevVPN; chips without TXM), else through
+  StikDebug or SideStore. Beta, off by default (Classic Java setup); otherwise it hands off to the Amethyst app.
   Amethyst's GPL-3.0 code is combined with Blockintouch under AGPL-3.0 section 13; its licence and
   third-party notices ship in the app (`Amethyst-LICENSE.txt`, `Amethyst-NOTICE.txt`).
 - **Java (Web)**: an Eaglercraft client that you import yourself (offline `.html`, or a zip or folder),
@@ -45,3 +46,5 @@ Blockintosh UI code (AGPL-3.0).
 - **Saves.** Export and import as `.btsave` files; a backup is kept when you leave the game.
 
 Code: `Sources/Blockintouch/Engines/Web/` and `Resources/web-*.js`.
+
+Third-party notices for the built-in JIT enabler (idevice, StikDebug, SideStore) are in NOTICE.md.

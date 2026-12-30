@@ -103,6 +103,29 @@ workflows:
           nm -gU out/libblockintouch_prepare.dylib | grep -q _bit_prepare_assemble
           mkdir -p "$CACHE/$KEY" && cp out/libblockintouch_prepare.dylib "$CACHE/$KEY/"
           rm -rf "$CARGO_TARGET_DIR"
+      - name: JITKit (only when it changed)
+        script: |
+          KEY="jit-ios-$(cat JITKit/Cargo.toml $( [ -f JITKit/Cargo.lock ] && echo JITKit/Cargo.lock ) $(find JITKit/src -type f | LC_ALL=C sort) | shasum -a 256 | cut -c1-12)-v1"
+          CACHE="$HOME/blockintouch-cache/jit"
+          mkdir -p "$CACHE" out
+          find "$CACHE" -mindepth 1 -maxdepth 1 ! -name "$KEY" -exec rm -rf {} +
+          if [ -f "$CACHE/$KEY/libblockintouch_jit.dylib" ]; then
+            echo "Cached JIT enabler matches: skipping Rust."
+            cp "$CACHE/$KEY/libblockintouch_jit.dylib" out/
+            exit 0
+          fi
+          command -v rustup >/dev/null || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; }
+          . "$HOME/.cargo/env"
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios
+          rustup default stable
+          export CARGO_TARGET_DIR="$HOME/blockintouch-cache/jit-target"
+          if [ -f JITKit/Cargo.lock ]; then LOCKED=--locked; else LOCKED=; fi
+          (cd JITKit && cargo build $LOCKED --release --target aarch64-apple-ios)
+          cp "$CARGO_TARGET_DIR/aarch64-apple-ios/release/libblockintouch_jit.dylib" out/
+          install_name_tool -id @rpath/libblockintouch_jit.dylib out/libblockintouch_jit.dylib
+          nm -gU out/libblockintouch_jit.dylib | grep -q _bit_jit_run
+          mkdir -p "$CACHE/$KEY" && cp out/libblockintouch_jit.dylib "$CACHE/$KEY/"
+          rm -rf "$CARGO_TARGET_DIR"
       - name: Amethyst payload (only when its commit, runtimes or build script changed)
         script: |
           KEY="amethyst-ios-${AMETHYST_COMMIT}-jre$(echo $AMETHYST_JRES | tr ' ' '-')-$(cat tools/amethyst/build.sh tools/amethyst/BlockintouchBridge.m | shasum -a 256 | cut -c1-12)"
@@ -148,6 +171,8 @@ workflows:
           mkdir -p "$APP/Frameworks"
           rm -f "$APP/Frameworks/libhorizon_ios.dylib"
           if [ -f out/libhorizon_ios.dylib ]; then cp out/libhorizon_ios.dylib "$APP/Frameworks/"; else echo "Horizon engine missing"; fi
+          rm -f "$APP/Frameworks/libblockintouch_jit.dylib"
+          if [ -f out/libblockintouch_jit.dylib ]; then cp out/libblockintouch_jit.dylib "$APP/Frameworks/"; else echo "JIT enabler missing"; fi
           rm -f "$APP/Frameworks/libblockintouch_prepare.dylib"
           if [ -f out/libblockintouch_prepare.dylib ]; then cp out/libblockintouch_prepare.dylib "$APP/Frameworks/"; else echo "Preparer missing"; fi
           rm -rf "$APP/AngelAuraAmethyst" "$APP/java_runtimes" "$APP/libs" "$APP/libs_caciocavallo" "$APP/libs_caciocavallo17"

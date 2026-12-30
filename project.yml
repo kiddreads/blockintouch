@@ -73,9 +73,15 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        # Built-in JIT: finds this iPad's RemotePairing service through LocalDevVPN.
+        NSLocalNetworkUsageDescription: Blockintouch connects to this iPad's own debug service to turn on JIT.
+        NSBonjourServices:
+          - _remotepairing._tcp
         LSApplicationQueriesSchemes:
           - livecontainer
           - sidestore
+          - stikdebug
+          - stikjit
           - amethyst
           - minecraft
         CFBundleURLTypes:

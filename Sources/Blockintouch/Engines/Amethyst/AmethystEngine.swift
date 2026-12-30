@@ -77,10 +77,13 @@ final class AmethystEngine: GameEngine {
         try Task.checkCancellation()
 
         if !EmbeddedJava.jitEnabled {
-            progress(TaskProgress(title: "Waiting for JIT", detail: "Enable JIT for Blockintouch in StikDebug, then come back"))
+            progress(TaskProgress(title: "Turning on JIT", detail: "Built in first, then StikDebug or SideStore"))
             EmbeddedJava.exportJITScript()
             let asked = await EmbeddedJava.requestJIT()
-            Log.info(.engines, "Classic Java: waiting for JIT (asked a JIT app: \(asked))")
+            Log.info(.engines, "Classic Java: waiting for JIT (on or asked: \(asked))")
+            if !EmbeddedJava.jitEnabled {
+                progress(TaskProgress(title: "Waiting for JIT", detail: "Enable JIT for Blockintouch in StikDebug or SideStore, then come back"))
+            }
             while !EmbeddedJava.jitEnabled {
                 try await Task.sleep(nanoseconds: 300_000_000)
             }

@@ -139,10 +139,11 @@ private struct MinecraftBuildCard: View {
                     Button { play(profile, safe: false) } label: { Label("PLAY " + profile.name.uppercased(), systemImage: "play.fill") }
                         .buttonStyle(.chunky(.primary, fill: true, height: 68))
                         .disabled(model.launch != nil)
-                    if !runtime.tweaks(for: build.id).filter(\.enabled).isEmpty {
-                        Button { play(profile, safe: true) } label: { Label("Play without tweaks", systemImage: "shield.lefthalf.filled") }
-                            .buttonStyle(.chunky(.secondary, fill: true))
-                            .disabled(model.launch != nil)
+                    Button { play(profile, safe: true) } label: { Label("Safe launch", systemImage: "shield.lefthalf.filled") }
+                        .buttonStyle(.chunky(.secondary, fill: true))
+                        .disabled(model.launch != nil)
+                    if !BTGuestHasEntitlement("com.apple.developer.kernel.increased-memory-limit") {
+                        LauncherNote(BedrockRuntime.extraMemoryMissing)
                     }
                 } else {
                     Button {
@@ -424,6 +425,7 @@ private struct MinecraftDiagnosticsPanel: View {
 
     var body: some View {
         LauncherPanel(title: "MINECRAFT DIAGNOSTICS") {
+            if let crash = runtime.lastCrash { MinecraftCrashView(crash: crash) }
             let memory = BTGuestHasEntitlement("com.apple.developer.kernel.increased-memory-limit")
             let addressing = BTGuestHasEntitlement("com.apple.developer.kernel.extended-virtual-addressing")
             LauncherDetail(title: "Extra memory", value: memory ? "Granted" : "Not granted")
@@ -644,6 +646,48 @@ struct DroppedFiles: View {
                         .buttonStyle(.chunky(.primary, fill: true))
                         .disabled(model.working != nil)
                 }
+            }
+        }
+    }
+}
+
+// MARK: - The last crash
+
+private struct MinecraftCrashView: View {
+    let crash: BedrockRuntime.CrashReport
+    @EnvironmentObject private var model: LauncherModel
+    @ObservedObject private var runtime = BedrockRuntime.shared
+    @Environment(\.look) private var look
+    @State private var showing = false
+
+    private var url: URL { BedrockRuntime.reportURL(crash) }
+    private var text: String { (try? String(contentsOf: url, encoding: .utf8)) ?? "The report file is gone." }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: look.s(10)) {
+            Label("Minecraft crashed last time", systemImage: "exclamationmark.triangle.fill")
+                .font(look.font(19, .heavy)).foregroundStyle(LauncherLook.sand)
+            Text(crash.summary).font(look.font(15))
+            Text(crash.date.formatted(date: .abbreviated, time: .shortened)).font(look.font(13)).foregroundStyle(look.muted)
+            HStack(spacing: look.s(8)) {
+                Button("View") { showing = true }.buttonStyle(.chunky(.secondary, fill: true))
+                ShareLink(item: url) { Text("Share") }.buttonStyle(.chunky(.secondary, fill: true))
+                Button("Copy") {
+                    UIPasteboard.general.string = text
+                    model.inbox.post(.success, "Crash report copied", "Paste it wherever you need it.")
+                }
+                .buttonStyle(.chunky(.secondary, fill: true))
+            }
+            Button("Dismiss") { runtime.dismissCrash() }.buttonStyle(.chunky(.secondary))
+            LauncherDivider()
+        }
+        .sheet(isPresented: $showing) {
+            NavigationStack {
+                ScrollView([.vertical, .horizontal]) {
+                    Text(text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).padding()
+                }
+                .navigationTitle("Crash report")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showing = false } } }
             }
         }
     }

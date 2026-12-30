@@ -27,6 +27,8 @@ void BTGuestRelaunch(void);
 NSString *_Nullable BTGuestPatchExecutable(NSString *executablePath, BOOL *segCountMismatch);
 /// Marks arm64e slices of the bundle's libraries as LIB64, as LiveContainer does.
 void BTGuestFixupARM64e(NSURL *bundleURL);
+/// True when any slice still has FairPlay encryption (cryptid 1).
+BOOL BTGuestMachOEncrypted(NSString *path);
 /// True when the kernel accepts the file's code signature.
 BOOL BTGuestSignatureValid(NSString *path);
 /// The team this copy of Blockintouch is signed with, or nil (unsigned / simulator).
@@ -44,6 +46,16 @@ BOOL BTGuestKeychainGroupAvailable(NSString *_Nullable group);
 /// Self-test: loads a patched, signed stand-in program and returns what its main() returned
 /// (42 means it ran with its initializer and arguments), or -1 with `error` set.
 int BTGuestSelfTestRun(NSString *path, NSString *_Nullable *_Nullable error);
+
+/// Boot steps, one line each with fsync, so a hard kill still leaves the last one (relative to home).
+extern NSString *const BTGuestStepsPath;
+/// Starts a new steps file (setting up, or a launch) with its first line.
+void BTGuestStepsBegin(NSString *title);
+void BTGuestStep(const char *step);
+/// Crash capture for the game's process (BTCrash.m): signal and exception reports in Documents/Logs.
+void BTGuestCrashInstall(NSString *home);
+void BTGuestCrashFact(NSString *key, NSString *_Nullable value);
+void BTGuestCrashWriteException(NSException *exception);
 
 /// Security's private identity constructor (used by LiveContainer's PKCS#12 reader).
 SecIdentityRef _Nullable SecIdentityCreate(CFAllocatorRef _Nullable allocator, SecCertificateRef certificate,

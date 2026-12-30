@@ -5,6 +5,8 @@
 // app only: no private input APIs and no game memory is read or changed.
 //
 // Four-finger tap: edit mode (move, resize, fade, add, delete, presets; features in Essentials).
+// Less-used buttons sit in the More tray. Movement stays with the game's own joystick or d-pad, which
+// can't be seen from here, so sprint is a button that locks.
 // Auto tap: at most 6 taps a second (3 by default) with ±10% jitter, never running in the background.
 // Many servers forbid automated clicking at any speed: use it where that's allowed.
 #import <QuartzCore/QuartzCore.h>
@@ -15,6 +17,8 @@
 #define Overlay BT_CLASS(BTTOverlay)
 
 static const double maxTapsPerSecond = 6, minTapsPerSecond = 0.1;
+static const NSTimeInterval doubleTap = 0.35;
+static const NSInteger layoutVersion = 2; // 2: the full control set and the More tray
 
 // MARK: - Synthetic touches
 
@@ -72,7 +76,9 @@ static const double maxTapsPerSecond = 6, minTapsPerSecond = 0.1;
     NSMutableArray<NSMutableDictionary *> *buttons;
     NSMutableArray<UIButton *> *views;
     NSInteger selected;
+    BOOL trayOpen;
 }
+- (void)updateShown;
 @end
 
 static Overlay *overlay;
@@ -230,19 +236,55 @@ static NSMutableDictionary *button(NSString *title, NSString *kind, double x, do
               @"ux": @(tx), @"uy": @(ty), @"size": @52, @"alpha": @0.6} mutableCopy];
 }
 
-/// The targets are only starting guesses: drag each one onto the game's own button in edit mode.
+/// Where the n-th button of the More tray starts: rows beside the More button, clear of the others.
+static NSMutableDictionary *trayed(NSMutableDictionary *item, NSUInteger slot) {
+    item[@"tray"] = @YES;
+    item[@"size"] = @46;
+    item[@"x"] = @(0.23 + 0.08 * (slot % 7));
+    item[@"y"] = @(0.15 + 0.15 * (slot / 7));
+    return item;
+}
+
+/// Every control Bedrock's touch screen has. The targets are only starting guesses: drag each one onto
+/// the game's own button in edit mode. Drop is Bedrock's own way: holding the item's hotbar slot.
 static NSArray<NSMutableDictionary *> *defaultButtons(void) {
-    NSMutableArray *list = [NSMutableArray array];
-    [list addObjectsFromArray:@[
+    return @[
         button(@"Sneak", @"toggle", 0.07, 0.28, 0.12, 0.80),
         button(@"Sprint", @"toggle", 0.07, 0.42, 0.12, 0.68),
         button(@"Jump", @"toggle", 0.93, 0.42, 0.88, 0.78),
+        button(@"Attack", @"hold", 0.84, 0.42, 0.5, 0.5),
+        button(@"Use", @"hold", 0.84, 0.56, 0.5, 0.5),
+        // on screen rather than in the tray: flying needs them again and again
+        button(@"Up", @"hold", 0.75, 0.42, 0.88, 0.66),
+        button(@"Down", @"hold", 0.75, 0.56, 0.88, 0.90),
         button(@"Inv", @"tap", 0.93, 0.28, 0.66, 0.94),
-        button(@"Emote", @"tap", 0.80, 0.09, 0.56, 0.05),
-        button(@"View", @"tap", 0.88, 0.09, 0.44, 0.05),
         button(@"AFK", @"autotap", 0.07, 0.14, 0.5, 0.5),
-    ]];
-    return list;
+        button(@"More", @"more", 0.15, 0.14, 0.5, 0.5),
+        trayed(button(@"Drop", @"hold", 0, 0, 0.38, 0.94), 0),
+        trayed(button(@"Chat", @"tap", 0, 0, 0.47, 0.05), 1),
+        trayed(button(@"Pause", @"tap", 0, 0, 0.53, 0.05), 2),
+        trayed(button(@"Emote", @"tap", 0, 0, 0.56, 0.05), 3),
+        trayed(button(@"View", @"tap", 0, 0, 0.44, 0.05), 4),
+    ];
+}
+
+static BOOL hasMore(NSArray *list) {
+    return [[list valueForKey:@"kind"] containsObject:@"more"];
+}
+
+/// For layouts from older versions: what they lack goes into the tray, so nothing they placed moves.
+static void completeButtons(NSMutableArray<NSMutableDictionary *> *list) {
+    NSArray *titles = [list valueForKey:@"title"];
+    BOOL more = hasMore(list);
+    NSUInteger slot = 0;
+    for (NSMutableDictionary *item in defaultButtons()) {
+        if ([item[@"kind"] isEqualToString:@"autotap"]) continue; // added only when auto tap is on
+        if ([item[@"kind"] isEqualToString:@"more"]) {
+            if (!more) [list addObject:item];
+        } else if (![titles containsObject:item[@"title"]]) {
+            [list addObject:trayed(item, slot++)];
+        }
+    }
 }
 
 static NSMutableDictionary *savedLayouts(void) {
@@ -272,6 +314,7 @@ static void saveLayouts(NSDictionary *layouts) {
 static void saveCurrent(void) {
     NSMutableDictionary *layouts = savedLayouts();
     layouts[@"buttons"] = overlay->buttons;
+    layouts[@"version"] = @(layoutVersion);
     saveLayouts(layouts);
 }
 
@@ -399,12 +442,25 @@ static void markAutoButtons(void) {
         overlay->views[i].backgroundColor = autoRunning ? [UIColor colorWithRed:0.8 green:0 blue:0 alpha:0.8]
                                                         : [UIColor colorWithWhite:0 alpha:0.6];
     }
+    [overlay updateShown]; // a running auto tap stays on screen, tray or not
+}
+
+/// Sneak and Sprint are toggle buttons whose behaviour has its own setting.
+static BOOL isNamed(NSDictionary *item, NSString *title) {
+    return [item[@"kind"] isEqualToString:@"toggle"] && [item[@"title"] isEqualToString:title];
+}
+
+static BOOL sneakHolds(void) {
+    return ![BTTString(@"sneakMode", @"hold") isEqualToString:@"toggle"];
 }
 
 @implementation Overlay {
     UIStackView *toolbar;
     UIView *marker;
     NSMapTable<UIButton *, SyntheticTouch *> *held;
+    NSMutableSet<UIButton *> *latched; // sneak buttons a double tap left down
+    __weak UIButton *tapped;
+    NSTimeInterval tappedAt;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -413,6 +469,7 @@ static void markAutoButtons(void) {
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         views = [NSMutableArray array];
         held = [NSMapTable strongToStrongObjectsMapTable];
+        latched = [NSMutableSet set];
         selected = -1;
     }
     return self;
@@ -424,12 +481,47 @@ static void markAutoButtons(void) {
     return (view == self && !editing) ? nil : view;
 }
 
+- (void)holdDown:(UIButton *)view at:(CGPoint)point {
+    SyntheticTouch *touch = touchDown(self.window, point);
+    if (!touch) return;
+    [held setObject:touch forKey:view];
+    view.layer.borderColor = UIColor.greenColor.CGColor;
+}
+
+- (void)lift:(UIButton *)view {
+    [latched removeObject:view];
+    if (![held objectForKey:view]) return;
+    touchUp([held objectForKey:view]);
+    [held removeObjectForKey:view];
+    view.layer.borderColor = UIColor.whiteColor.CGColor;
+}
+
 - (void)releaseHeld {
-    for (UIButton *view in held.keyEnumerator.allObjects) {
-        touchUp([held objectForKey:view]);
-        view.layer.borderColor = UIColor.whiteColor.CGColor;
+    for (UIButton *view in held.keyEnumerator.allObjects) [self lift:view];
+    [latched removeAllObjects];
+    [self updateShown];
+}
+
+/// Tray buttons show while More is open. One still holding the game's button stays, so it can be let go;
+/// without a More button nothing is hidden.
+- (void)updateShown {
+    BOOL tray = BTTWanted("buttons") && hasMore(buttons);
+    for (NSUInteger i = 0; i < views.count && i < buttons.count; i++) {
+        NSDictionary *item = buttons[i];
+        BOOL isAuto = [item[@"kind"] isEqualToString:@"autotap"];
+        BOOL stowed = tray && !editing && !trayOpen && [item[@"tray"] boolValue]
+            && ![held objectForKey:views[i]] && !(isAuto && autoRunning);
+        views[i].hidden = stowed || !BTTWanted(isAuto ? "autotap" : "buttons");
+        if ([item[@"kind"] isEqualToString:@"more"]) {
+            views[i].layer.borderColor = (trayOpen ? UIColor.yellowColor : UIColor.whiteColor).CGColor;
+        }
     }
-    [held removeAllObjects];
+}
+
+- (void)closeTray:(NSDictionary *)used {
+    if (![used[@"tray"] boolValue]) return;
+    trayOpen = NO;
+    [self updateShown];
 }
 
 - (void)reload {
@@ -459,7 +551,6 @@ static void markAutoButtons(void) {
         UIPanGestureRecognizer *drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)];
         drag.enabled = editing;
         [view addGestureRecognizer:drag];
-        view.hidden = !BTTWanted([item[@"kind"] isEqualToString:@"autotap"] ? "autotap" : "buttons");
         [views addObject:view];
         [self addSubview:view];
     }
@@ -481,7 +572,11 @@ static void markAutoButtons(void) {
     }
     if (toolbar) {
         CGSize fit = [toolbar systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+        toolbar.transform = CGAffineTransformIdentity;
         toolbar.frame = CGRectMake((size.width - fit.width) / 2, self.safeAreaInsets.top + 6, fit.width, MAX(36, fit.height));
+        // a phone can be narrower than every tool side by side
+        CGFloat scale = MIN(1, (size.width - 8) / fit.width);
+        toolbar.transform = CGAffineTransformMakeScale(scale, scale);
         [self bringSubviewToFront:toolbar];
     }
     [self placeMarker];
@@ -524,6 +619,7 @@ static void markAutoButtons(void) {
     haptic(UIImpactFeedbackStyleMedium);
     if (autoRunning) stopAutoTap(@"button");
     else startAutoTap(buttons[index]);
+    [self closeTray:buttons[index]];
 }
 
 - (void)longPress:(UILongPressGestureRecognizer *)press {
@@ -540,26 +636,40 @@ static void markAutoButtons(void) {
     CGPoint point = pointFor(item, @"tx", @"ty");
     NSString *kind = item[@"kind"];
     haptic(UIImpactFeedbackStyleLight);
-    if ([kind isEqualToString:@"tap"]) {
+    if ([kind isEqualToString:@"more"]) {
+        trayOpen = !trayOpen;
+        [self updateShown];
+    } else if ([kind isEqualToString:@"tap"]) {
         tapAt(self.window, point);
+    } else if (isNamed(item, @"Sneak") && sneakHolds()) {
+        // held while pressed; a double tap latches it, the next double tap lets go
+        NSTimeInterval now = CACurrentMediaTime();
+        BOOL twice = view == tapped && now - tappedAt < doubleTap;
+        tapped = twice ? nil : view;
+        tappedAt = now;
+        if ([latched containsObject:view]) {
+            if (twice) [self lift:view];
+            return;
+        }
+        if (![held objectForKey:view]) [self holdDown:view at:point];
+        if (twice && [held objectForKey:view]) [latched addObject:view];
     } else if ([held objectForKey:view]) { // a toggle pressed again
-        touchUp([held objectForKey:view]);
-        [held removeObjectForKey:view];
-        view.layer.borderColor = UIColor.whiteColor.CGColor;
+        [self lift:view];
     } else {
-        SyntheticTouch *touch = touchDown(self.window, point);
-        if (!touch) return;
-        [held setObject:touch forKey:view];
-        view.layer.borderColor = UIColor.greenColor.CGColor;
+        [self holdDown:view at:point];
     }
 }
 
 - (void)release_:(UIButton *)view {
     NSUInteger index = [views indexOfObject:view];
-    if (editing || index == NSNotFound || ![buttons[index][@"kind"] isEqualToString:@"hold"]) return;
-    touchUp([held objectForKey:view]);
-    [held removeObjectForKey:view];
-    view.layer.borderColor = UIColor.whiteColor.CGColor;
+    if (editing || index == NSNotFound) return;
+    NSDictionary *item = buttons[index];
+    if ([item[@"kind"] isEqualToString:@"more"]) return;
+    BOOL momentary = [item[@"kind"] isEqualToString:@"hold"]
+        || (isNamed(item, @"Sneak") && sneakHolds() && ![latched containsObject:view])
+        || (isNamed(item, @"Sprint") && !BTTBool(@"sprintLock", YES));
+    if (momentary) [self lift:view];
+    [self closeTray:item];
 }
 
 - (void)select_:(UIButton *)view {
@@ -602,7 +712,15 @@ static void markAutoButtons(void) {
     if (!editing) return;
     NSMutableArray<NSString *> *titles = [@[@"Done", @"Add", @"Presets"] mutableCopy];
     if (BTTWanted("menu")) [titles addObject:@"Features"];
-    if (selected >= 0) [titles addObjectsFromArray:@[@"Size −", @"Size +", @"Fade −", @"Fade +", @"Delete"]];
+    if (selected >= 0) {
+        [titles addObjectsFromArray:@[@"Size −", @"Size +", @"Fade −", @"Fade +", @"Delete"]];
+        NSDictionary *item = buttons[selected];
+        if (![item[@"kind"] isEqualToString:@"more"]) {
+            [titles addObject:[item[@"tray"] boolValue] ? @"Out of More" : @"To More"];
+        }
+        if (isNamed(item, @"Sneak")) [titles addObject:sneakHolds() ? @"Sneak: hold" : @"Sneak: toggle"];
+        if (isNamed(item, @"Sprint")) [titles addObject:BTTBool(@"sprintLock", YES) ? @"Lock: on" : @"Lock: off"];
+    }
     toolbar = [UIStackView new];
     toolbar.spacing = 4;
     for (NSString *title in titles) {
@@ -630,6 +748,12 @@ static void markAutoButtons(void) {
         [self presetsMenu];
     } else if ([title isEqualToString:@"Features"]) {
         featuresMenu();
+    } else if ([title hasPrefix:@"Sneak:"]) {
+        BTTSetSetting(@"sneakMode", sneakHolds() ? @"toggle" : @"hold");
+        [self buildToolbar];
+    } else if ([title hasPrefix:@"Lock:"]) {
+        BTTSetSetting(@"sprintLock", @(!BTTBool(@"sprintLock", YES)));
+        [self buildToolbar];
     } else if (selected >= 0 && selected < (NSInteger)buttons.count) {
         NSMutableDictionary *current = buttons[selected];
         double size = [current[@"size"] doubleValue], alpha = [current[@"alpha"] doubleValue];
@@ -637,6 +761,13 @@ static void markAutoButtons(void) {
             [buttons removeObjectAtIndex:selected];
             selected = -1;
             [self reload];
+            [self buildToolbar];
+        } else if ([title hasSuffix:@"More"]) {
+            current[@"tray"] = @(![current[@"tray"] boolValue]);
+            if ([current[@"tray"] boolValue] && !hasMore(buttons)) { // something has to open the tray
+                [buttons addObject:button(@"More", @"more", 0.15, 0.14, 0.5, 0.5)];
+                [self reload];
+            }
             [self buildToolbar];
         } else if ([title hasPrefix:@"Size"]) {
             current[@"size"] = @(MIN(120, MAX(32, size + ([title hasSuffix:@"+"] ? 8 : -8))));
@@ -652,10 +783,10 @@ static void markAutoButtons(void) {
 - (void)addMenu {
     NSMutableArray<NSString *> *titles = [NSMutableArray array];
     NSMutableArray<Action> *actions = [NSMutableArray array];
-    void (^offer)(NSString *, NSString *, NSString *) = ^(NSString *label, NSString *title, NSString *kind) {
+    void (^offer)(NSString *, NSMutableDictionary *) = ^(NSString *label, NSMutableDictionary *item) {
         [titles addObject:label];
         [actions addObject:^{
-            [overlay->buttons addObject:button(title, kind, 0.5, 0.3, 0.5, 0.5)];
+            [overlay->buttons addObject:[item mutableCopy]];
             overlay->selected = (NSInteger)overlay->buttons.count - 1;
             saveCurrent();
             [overlay reload];
@@ -663,17 +794,24 @@ static void markAutoButtons(void) {
         }];
     };
     if (BTTWanted("buttons")) {
-        offer(@"Tap button", @"Tap", @"tap");
-        offer(@"Hold button", @"Hold", @"hold");
-        offer(@"Toggle button", @"Toggle", @"toggle");
-        offer(@"Sneak (toggle)", @"Sneak", @"toggle");
-        offer(@"Sprint (toggle)", @"Sprint", @"toggle");
-        offer(@"Jump (toggle)", @"Jump", @"toggle");
-        offer(@"Inventory", @"Inv", @"tap");
-        offer(@"Emote", @"Emote", @"tap");
-        offer(@"Perspective", @"View", @"tap");
+        for (NSString *kind in @[@"tap", @"hold", @"toggle"]) {
+            NSString *title = kind.capitalizedString;
+            offer([title stringByAppendingString:@" button"], button(title, kind, 0.5, 0.3, 0.5, 0.5));
+        }
+        NSDictionary *labels = @{@"Inv": @"Inventory", @"View": @"Perspective", @"Up": @"Fly up",
+                                 @"Down": @"Fly down", @"Drop": @"Drop (hold hotbar slot)"};
+        for (NSMutableDictionary *item in defaultButtons()) {
+            if ([item[@"kind"] isEqualToString:@"autotap"]) continue;
+            if ([item[@"kind"] isEqualToString:@"more"] && hasMore(buttons)) continue;
+            // on screen, where it can be seen and placed
+            [item removeObjectForKey:@"tray"];
+            item[@"size"] = @52;
+            item[@"x"] = @0.5;
+            item[@"y"] = @0.3;
+            offer(labels[item[@"title"]] ?: item[@"title"], item);
+        }
     }
-    if (BTTWanted("autotap")) offer(@"Auto tap (AFK)", @"AFK", @"autotap");
+    if (BTTWanted("autotap")) offer(@"Auto tap (AFK)", button(@"AFK", @"autotap", 0.5, 0.3, 0.5, 0.5));
     menu(@"Add a button", @"Then drag its ⌖ onto the game's own button.", titles, actions);
 }
 
@@ -696,6 +834,7 @@ static void markAutoButtons(void) {
     }];
     void (^use)(NSArray *) = ^(NSArray *list) {
         overlay->buttons = buttonsFrom(list);
+        if (!hasMore(overlay->buttons)) completeButtons(overlay->buttons); // saved by an older version
         overlay->selected = -1;
         saveCurrent();
         [overlay reload];
@@ -714,6 +853,7 @@ static void markAutoButtons(void) {
     [self releaseHeld];
     editing = on;
     selected = -1;
+    trayOpen = NO;
     self.backgroundColor = on ? [UIColor colorWithWhite:0 alpha:0.25] : nil;
     for (UIButton *view in views) {
         for (UIGestureRecognizer *gesture in view.gestureRecognizers) {
@@ -721,6 +861,7 @@ static void markAutoButtons(void) {
         }
     }
     if (!on) saveCurrent();
+    [self updateShown];
     [self buildToolbar];
     [self setNeedsLayout];
 }
@@ -740,8 +881,11 @@ static void attach(UIWindow *window) {
     if (!window.rootViewController) return;
     if (!overlay) {
         overlay = [[Overlay alloc] initWithFrame:window.bounds];
-        id saved = savedLayouts()[@"buttons"];
+        NSDictionary *layouts = savedLayouts();
+        id saved = layouts[@"buttons"];
         overlay->buttons = saved ? buttonsFrom(saved) : [defaultButtons() mutableCopy];
+        // once: after that a button you delete stays deleted
+        if (saved && [layouts[@"version"] integerValue] < layoutVersion) completeButtons(overlay->buttons);
         // auto tap is useless without its button
         NSPredicate *isAuto = [NSPredicate predicateWithFormat:@"kind == 'autotap'"];
         if (BTTWanted("autotap") && ![overlay->buttons filteredArrayUsingPredicate:isAuto].count) {

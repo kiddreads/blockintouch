@@ -28,6 +28,9 @@ final class WebGameController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private let notice = UILabel()
     private var cover: UIView?
     private var locked = false
+    /// The page's typing bar: nil while closed, true when the game's field is at the bottom (chat).
+    private var typingLow: Bool?
+    private var keyboardCover: CGFloat = 0
     private var server = ""
     private var crashes: [Date] = []
     private var leaving = false
@@ -253,6 +256,9 @@ final class WebGameController: UIViewController, WKNavigationDelegate, WKUIDeleg
                      UIPointerLockState.didChangeNotification] {
             on(name) { [weak self] _ in self?.updatePointer() }
         }
+        on(UIResponder.keyboardWillChangeFrameNotification) { [weak self] note in self?.keyboardMoved(note) }
+        // WebKit may scroll the page to the field by itself; the lift below is the only movement wanted
+        on(UIResponder.keyboardDidChangeFrameNotification) { [weak self] _ in self?.web.scrollView.contentOffset = .zero }
     }
 
     /// The pause menu makes the game save; a few seconds in the background let it finish.
@@ -264,6 +270,28 @@ final class WebGameController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     private func run(_ script: String) { web.evaluateJavaScript(script, completionHandler: nil) }
 
+    // MARK: - the on-screen keyboard
+
+    private func keyboardMoved(_ note: Notification) {
+        guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+              let screen = view.window?.screen else { return }
+        let frame = view.convert(end, from: screen.coordinateSpace)
+        // a docked keyboard only: a floating one can be dragged out of the way
+        let docked = frame.maxY >= view.bounds.maxY - 1 && frame.width >= view.bounds.width - 1
+        keyboardCover = docked ? min(max(view.bounds.maxY - frame.minY, 0), view.bounds.height) : 0
+        liftForKeyboard()
+    }
+
+    /// Moves the game up so a field at its bottom sits above the keyboard. The view keeps its size: a
+    /// resize makes the game rebuild its screen, which empties the field being typed into.
+    private func liftForKeyboard() {
+        let lift = typingLow == true ? keyboardCover : 0
+        UIView.animate(withDuration: 0.25) { self.web.transform = CGAffineTransform(translationX: 0, y: -lift) }
+        web.scrollView.contentOffset = .zero
+        let height = view.bounds.height
+        if height > 0 { run("window.__btNative && window.__btNative.keyboard(\(Double(lift / height)))") }
+    }
+
     // MARK: - messages from the page
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -271,8 +299,12 @@ final class WebGameController: UIViewController, WKNavigationDelegate, WKUIDeleg
         switch type {
         case "lock":
             locked = body["on"] as? Bool ?? false
-            back.isHidden = locked
+            back.isHidden = locked || typingLow != nil
             updatePointer()
+        case "typing":
+            typingLow = body["on"] as? Bool == true ? body["low"] as? Bool ?? false : nil
+            back.isHidden = locked || typingLow != nil // it would sit over the start of the typed text
+            liftForKeyboard()
         case "haptic":
             haptic.impactOccurred()
         case "log":
@@ -429,7 +461,9 @@ final class WebGameController: UIViewController, WKNavigationDelegate, WKUIDeleg
         Log.notice(.web, reason + " Restarting it.")
         crashes = crashes.filter { $0.timeIntervalSinceNow > -300 } + [Date()]
         locked = false
+        typingLow = nil
         back.isHidden = false
+        liftForKeyboard()
         updatePointer()
         guard crashes.count < 3 else {
             let alert = UIAlertController(title: "The game keeps closing",

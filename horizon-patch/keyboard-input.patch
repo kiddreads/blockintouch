@@ -1,0 +1,485 @@
+diff --git a/ios/rust/winit/src/platform_impl/ios/view.rs b/ios/rust/winit/src/platform_impl/ios/view.rs
+index e3c3df51b379218f3bce13cea9f072bb91d50ed4..d311185f6f9b5dafa1f0d47cc7894fe09c3e789b 100644
+--- a/ios/rust/winit/src/platform_impl/ios/view.rs
++++ b/ios/rust/winit/src/platform_impl/ios/view.rs
+@@ -18,7 +18,7 @@ use super::app_state::{self, EventWrapper};
+ use super::window::WinitUIWindow;
+ use crate::dpi::PhysicalPosition;
+ use crate::event::{ElementState, Event, Force, KeyEvent, Touch, TouchPhase, WindowEvent};
+-use crate::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKeyCode, PhysicalKey};
++use crate::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKey, NativeKeyCode, PhysicalKey};
+ use crate::platform_impl::platform::DEVICE_ID;
+ use crate::platform_impl::KeyEventExtra;
+ use crate::window::{WindowAttributes, WindowId as RootWindowId};
+@@ -36,6 +36,40 @@ pub struct WinitViewState {
+ 
+     // Horizon iOS: the bar over the on-screen keyboard (Esc, Hide).
+     keyboard_bar: RefCell<Option<Retained<UIView>>>,
++    // Blockintouch: what was typed since the keyboard came up, shown in the bar (a `UILabel`), so
++    // it shows even where the field is out of sight.
++    typed: RefCell<String>,
++    mirror: RefCell<Option<Retained<AnyObject>>>,
++    // Blockintouch: the focused field's caret (`set_ime_cursor_area`, in points) and the
++    // keyboard's top edge (in the window), to keep the field above the keyboard.
++    ime_area: Cell<Option<CGRect>>,
++    keyboard_top: Cell<Option<CGFloat>>,
++}
++
++/// `CGAffineTransform`, for `-[UIView setTransform:]` (`CGFloat` is a double on 64-bit iOS).
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct AffineTransform {
++    a: CGFloat,
++    b: CGFloat,
++    c: CGFloat,
++    d: CGFloat,
++    tx: CGFloat,
++    ty: CGFloat,
++}
++
++unsafe impl objc2::Encode for AffineTransform {
++    const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
++        "CGAffineTransform",
++        &[
++            objc2::Encoding::Double,
++            objc2::Encoding::Double,
++            objc2::Encoding::Double,
++            objc2::Encoding::Double,
++            objc2::Encoding::Double,
++            objc2::Encoding::Double,
++        ],
++    );
+ }
+ 
+ declare_class!(
+@@ -347,6 +381,52 @@ declare_class!(
+             unsafe {
+                 let _: bool = msg_send![self, resignFirstResponder];
+             }
++            self.keyboard_moved(None);
++        }
++
++        // Blockintouch: the keyboard moved, came up or went away.
++        #[method(horizonKeyboardFrame:)]
++        fn horizon_keyboard_frame(&self, note: &AnyObject) {
++            let top = unsafe { self.keyboard_top_of(note) };
++            self.keyboard_moved(top);
++        }
++
++        // Blockintouch: the typing traits UIKit asks a `UIKeyInput` for. Without them the keyboard
++        // autocorrects and capitalizes into a field that can't take back what it was sent (a
++        // `UIKeyInput` has no text to replace), and smart quotes type characters commands reject.
++        #[method(autocorrectionType)]
++        fn autocorrection_type(&self) -> isize {
++            1 // UITextAutocorrectionTypeNo: also no predictive bar
++        }
++
++        #[method(autocapitalizationType)]
++        fn autocapitalization_type(&self) -> isize {
++            0 // UITextAutocapitalizationTypeNone
++        }
++
++        #[method(spellCheckingType)]
++        fn spell_checking_type(&self) -> isize {
++            1 // UITextSpellCheckingTypeNo
++        }
++
++        #[method(smartQuotesType)]
++        fn smart_quotes_type(&self) -> isize {
++            1 // UITextSmartQuotesTypeNo
++        }
++
++        #[method(smartDashesType)]
++        fn smart_dashes_type(&self) -> isize {
++            1 // UITextSmartDashesTypeNo
++        }
++
++        #[method(smartInsertDeleteType)]
++        fn smart_insert_delete_type(&self) -> isize {
++            1 // UITextSmartInsertDeleteTypeNo
++        }
++
++        #[method(inlinePredictionType)]
++        fn inline_prediction_type(&self) -> isize {
++            1 // UITextInlinePredictionTypeNo (iOS 17)
+         }
+     }
+ 
+@@ -396,8 +476,13 @@ impl WinitView {
+             pinch_last_delta: Cell::new(0.0),
+             pan_last_delta: Cell::new(CGPoint { x: 0.0, y: 0.0 }),
+             keyboard_bar: RefCell::new(None),
++            typed: RefCell::new(String::new()),
++            mirror: RefCell::new(None),
++            ime_area: Cell::new(None),
++            keyboard_top: Cell::new(None),
+         });
+         let this: Retained<Self> = unsafe { msg_send_id![super(this), initWithFrame: frame] };
++        this.observe_keyboard();
+ 
+         this.setMultipleTouchEnabled(true);
+ 
+@@ -572,8 +657,21 @@ impl WinitView {
+         // Horizon iOS: the keyboard's Return is the Enter key (send chat, confirm a field).
+         if text.to_string() == "\n" {
+             self.send_named_key(NamedKey::Enter, KeyCode::Enter);
++            // Sent (chat) or confirmed: the next line starts empty.
++            self.ivars().typed.borrow_mut().clear();
++            self.show_typed();
+             return;
+         }
++        {
++            let mut typed = self.ivars().typed.borrow_mut();
++            typed.push_str(&text.to_string());
++            // The bar shows the end of it; keep a line's worth.
++            let extra = typed.chars().count().saturating_sub(256);
++            if extra > 0 {
++                *typed = typed.chars().skip(extra).collect();
++            }
++        }
++        self.show_typed();
+         let window = self.window().unwrap();
+         let window_id = RootWindowId(window.id());
+         let mtm = MainThreadMarker::new().unwrap();
+@@ -674,7 +772,32 @@ impl WinitView {
+                 target: std::ptr::null::<AnyObject>(),
+                 action: None::<objc2::runtime::Sel>
+             ];
+-            let items = [&*escape as *const AnyObject, &*space, &*hide];
++            // Blockintouch: the typed text between them, its end in view, in case the field is
++            // where the keyboard covers it.
++            let label_class = AnyClass::get("UILabel")?;
++            let color_class = AnyClass::get("UIColor")?;
++            let width = (**self).window().map_or(320.0, |w| w.bounds().size.width);
++            let label_frame = CGRect {
++                origin: CGPoint { x: 0.0, y: 0.0 },
++                size: CGSize { width: (width - 160.0).max(120.0), height: 32.0 },
++            };
++            let label: Retained<AnyObject> =
++                msg_send_id![msg_send_id![label_class, alloc], initWithFrame: label_frame];
++            let _: () = msg_send![&*label, setTextAlignment: 1isize]; // centre
++            let _: () = msg_send![&*label, setLineBreakMode: 3isize]; // truncate the start
++            let ink: Retained<AnyObject> = msg_send_id![color_class, labelColor];
++            let _: () = msg_send![&*label, setTextColor: &*ink];
++            let typed: Retained<AnyObject> =
++                msg_send_id![msg_send_id![item_class, alloc], initWithCustomView: &*label];
++            *self.ivars().mirror.borrow_mut() = Some(label);
++            self.show_typed();
++            let space_after: Retained<AnyObject> = msg_send_id![
++                msg_send_id![item_class, alloc],
++                initWithBarButtonSystemItem: 5isize,
++                target: std::ptr::null::<AnyObject>(),
++                action: None::<objc2::runtime::Sel>
++            ];
++            let items = [&*escape as *const AnyObject, &*space, &*typed, &*space_after, &*hide];
+             let array: Retained<AnyObject> =
+                 msg_send_id![array_class, arrayWithObjects: items.as_ptr(), count: items.len()];
+             let _: () = msg_send![&*toolbar, setItems: &*array];
+@@ -684,6 +807,8 @@ impl WinitView {
+     }
+ 
+     fn handle_delete_backward(&self) {
++        self.ivars().typed.borrow_mut().pop();
++        self.show_typed();
+         let window = self.window().unwrap();
+         let window_id = RootWindowId(window.id());
+         let mtm = MainThreadMarker::new().unwrap();
+@@ -711,6 +836,233 @@ impl WinitView {
+     }
+ }
+ 
++impl WinitView {
++    /// Blockintouch: the keyboard came up for a field (`set_ime_allowed(true)`).
++    pub(crate) fn keyboard_requested(&self) {
++        self.ivars().typed.borrow_mut().clear();
++        self.show_typed();
++    }
++
++    /// Blockintouch: the field lost the focus.
++    pub(crate) fn keyboard_dismissed(&self) {
++        self.ivars().ime_area.set(None);
++        self.keyboard_moved(None);
++    }
++
++    /// Blockintouch: where the focused field's caret is (points, in the view).
++    pub(crate) fn set_ime_area(&self, area: CGRect) {
++        self.ivars().ime_area.set(Some(area));
++        self.shift_for_keyboard();
++    }
++
++    fn show_typed(&self) {
++        if let Some(label) = self.ivars().mirror.borrow().as_ref() {
++            let text = NSString::from_str(&self.ivars().typed.borrow());
++            unsafe {
++                let _: () = msg_send![&**label, setText: &*text];
++            }
++        }
++    }
++
++    fn observe_keyboard(&self) {
++        unsafe {
++            let Some(center_class) = AnyClass::get("NSNotificationCenter") else {
++                return;
++            };
++            let center: Retained<AnyObject> = msg_send_id![center_class, defaultCenter];
++            for name in ["UIKeyboardWillChangeFrameNotification", "UIKeyboardWillHideNotification"] {
++                let name = NSString::from_str(name);
++                let _: () = msg_send![
++                    &*center,
++                    addObserver: self,
++                    selector: sel!(horizonKeyboardFrame:),
++                    name: &*name,
++                    object: std::ptr::null::<AnyObject>()
++                ];
++            }
++        }
++    }
++
++    /// The keyboard's top edge in the window from a keyboard notification; `None` when it is
++    /// going or off screen.
++    unsafe fn keyboard_top_of(&self, note: &AnyObject) -> Option<CGFloat> {
++        let name: Retained<NSString> = msg_send_id![note, name];
++        if name.to_string() == "UIKeyboardWillHideNotification" {
++            return None;
++        }
++        let info: Option<Retained<AnyObject>> = msg_send_id![note, userInfo];
++        let key = NSString::from_str("UIKeyboardFrameEndUserInfoKey");
++        let value: Option<Retained<AnyObject>> = msg_send_id![&*info?, objectForKey: &*key];
++        let frame: CGRect = msg_send![&*value?, CGRectValue];
++        let window = (**self).window()?;
++        let screen: Retained<AnyObject> = msg_send_id![&*window, screen];
++        let space: Retained<AnyObject> = msg_send_id![&*screen, coordinateSpace];
++        let frame: CGRect = msg_send![&*window, convertRect: frame, fromCoordinateSpace: &*space];
++        let height = window.bounds().size.height;
++        (frame.size.height > 0.0 && frame.origin.y < height).then_some(frame.origin.y)
++    }
++
++    fn keyboard_moved(&self, top: Option<CGFloat>) {
++        self.ivars().keyboard_top.set(top);
++        self.shift_for_keyboard();
++    }
++
++    /// Slides the game up just enough that the focused field's caret clears the keyboard, never
++    /// so far that the caret leaves the top. A transform moves what is drawn and where touches
++    /// land together, and doesn't resize the drawable, so the game neither sees nor redraws it.
++    fn shift_for_keyboard(&self) {
++        let focused: bool = unsafe { msg_send![self, isFirstResponder] };
++        let shift = match (self.ivars().keyboard_top.get(), self.ivars().ime_area.get()) {
++            (Some(top), Some(area)) if focused => {
++                let margin = 12.0;
++                let below = area.origin.y + area.size.height + margin - top;
++                below.min(area.origin.y - margin).max(0.0)
++            }
++            _ => 0.0,
++        };
++        let transform = AffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: -shift };
++        unsafe {
++            let _: () = msg_send![self, setTransform: transform];
++        }
++    }
++}
++
++/// Blockintouch: a hardware keyboard's keys, from the window (the end of the responder chain, so
++/// they arrive whether or not the view has the keyboard focus). Keys that type, and Return and
++/// Backspace, already reach a focused field through `UIKeyInput` (`insertText:`,
++/// `deleteBackward`), so then only the others go as key events; in play every key does, held as
++/// long as it is held.
++pub(crate) fn hardware_presses(window: &WinitUIWindow, presses: &AnyObject, state: ElementState) {
++    let mtm = MainThreadMarker::new().unwrap();
++    let mut events = Vec::new();
++    unsafe {
++        let vc: Option<Retained<AnyObject>> = msg_send_id![window, rootViewController];
++        let view: Option<Retained<AnyObject>> = match vc {
++            Some(vc) => msg_send_id![&*vc, view],
++            None => None,
++        };
++        let typing = view.is_some_and(|v| {
++            let focused: bool = msg_send![&*v, isFirstResponder];
++            focused
++        });
++        let all: Retained<AnyObject> = msg_send_id![presses, allObjects];
++        let count: usize = msg_send![&*all, count];
++        for i in 0..count {
++            let press: Retained<AnyObject> = msg_send_id![&*all, objectAtIndex: i];
++            // `UIPress.key`: iOS 13.4.
++            let has_key: bool = msg_send![&*press, respondsToSelector: sel!(key)];
++            if !has_key {
++                continue;
++            }
++            let key: Option<Retained<AnyObject>> = msg_send_id![&*press, key];
++            let Some(key) = key else { continue };
++            let usage: isize = msg_send![&*key, keyCode];
++            let Some((code, named, location)) = hid_key(usage) else {
++                continue;
++            };
++            let typed: Retained<NSString> = msg_send_id![&*key, characters];
++            let bare: Retained<NSString> = msg_send_id![&*key, charactersIgnoringModifiers];
++            let (typed, bare) = (typed.to_string(), bare.to_string());
++            let prints = (named.is_none() || code == KeyCode::Space)
++                && !typed.is_empty()
++                && !typed.chars().any(char::is_control);
++            if typing && (prints || matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Backspace)) {
++                continue;
++            }
++            let logical_key = match named {
++                Some(named) => Key::Named(named),
++                None if !bare.is_empty() => Key::Character(smol_str::SmolStr::new(&bare)),
++                None => Key::Unidentified(NativeKey::Unidentified),
++            };
++            events.push(EventWrapper::StaticEvent(Event::WindowEvent {
++                window_id: RootWindowId(window.id()),
++                event: WindowEvent::KeyboardInput {
++                    device_id: DEVICE_ID,
++                    event: KeyEvent {
++                        text: (state == ElementState::Pressed && prints)
++                            .then(|| smol_str::SmolStr::new(&typed)),
++                        state,
++                        location,
++                        repeat: false,
++                        logical_key,
++                        physical_key: PhysicalKey::Code(code),
++                        platform_specific: KeyEventExtra {},
++                    },
++                    is_synthetic: false,
++                },
++            }));
++        }
++    }
++    app_state::handle_nonuser_events(mtm, events);
++}
++
++/// A key's HID usage (`UIKeyboardHIDUsage`) as winit's key code, named key and location.
++fn hid_key(usage: isize) -> Option<(KeyCode, Option<NamedKey>, KeyLocation)> {
++    use KeyCode as C;
++    use NamedKey as N;
++    const LETTERS: [KeyCode; 26] = [
++        C::KeyA, C::KeyB, C::KeyC, C::KeyD, C::KeyE, C::KeyF, C::KeyG, C::KeyH, C::KeyI, C::KeyJ,
++        C::KeyK, C::KeyL, C::KeyM, C::KeyN, C::KeyO, C::KeyP, C::KeyQ, C::KeyR, C::KeyS, C::KeyT,
++        C::KeyU, C::KeyV, C::KeyW, C::KeyX, C::KeyY, C::KeyZ,
++    ];
++    const DIGITS: [KeyCode; 10] = [
++        C::Digit1, C::Digit2, C::Digit3, C::Digit4, C::Digit5, C::Digit6, C::Digit7, C::Digit8,
++        C::Digit9, C::Digit0,
++    ];
++    const F: [(KeyCode, NamedKey); 12] = [
++        (C::F1, N::F1), (C::F2, N::F2), (C::F3, N::F3), (C::F4, N::F4), (C::F5, N::F5),
++        (C::F6, N::F6), (C::F7, N::F7), (C::F8, N::F8), (C::F9, N::F9), (C::F10, N::F10),
++        (C::F11, N::F11), (C::F12, N::F12),
++    ];
++    let standard = KeyLocation::Standard;
++    Some(match usage {
++        0x04..=0x1D => (LETTERS[(usage - 0x04) as usize], None, standard),
++        0x1E..=0x27 => (DIGITS[(usage - 0x1E) as usize], None, standard),
++        0x3A..=0x45 => {
++            let (code, named) = F[(usage - 0x3A) as usize];
++            (code, Some(named), standard)
++        }
++        0x28 => (C::Enter, Some(N::Enter), standard),
++        0x29 => (C::Escape, Some(N::Escape), standard),
++        0x2A => (C::Backspace, Some(N::Backspace), standard),
++        0x2B => (C::Tab, Some(N::Tab), standard),
++        0x2C => (C::Space, Some(N::Space), standard),
++        0x2D => (C::Minus, None, standard),
++        0x2E => (C::Equal, None, standard),
++        0x2F => (C::BracketLeft, None, standard),
++        0x30 => (C::BracketRight, None, standard),
++        0x31 => (C::Backslash, None, standard),
++        0x33 => (C::Semicolon, None, standard),
++        0x34 => (C::Quote, None, standard),
++        0x35 => (C::Backquote, None, standard),
++        0x36 => (C::Comma, None, standard),
++        0x37 => (C::Period, None, standard),
++        0x38 => (C::Slash, None, standard),
++        0x39 => (C::CapsLock, Some(N::CapsLock), standard),
++        0x49 => (C::Insert, Some(N::Insert), standard),
++        0x4A => (C::Home, Some(N::Home), standard),
++        0x4B => (C::PageUp, Some(N::PageUp), standard),
++        0x4C => (C::Delete, Some(N::Delete), standard),
++        0x4D => (C::End, Some(N::End), standard),
++        0x4E => (C::PageDown, Some(N::PageDown), standard),
++        0x4F => (C::ArrowRight, Some(N::ArrowRight), standard),
++        0x50 => (C::ArrowLeft, Some(N::ArrowLeft), standard),
++        0x51 => (C::ArrowDown, Some(N::ArrowDown), standard),
++        0x52 => (C::ArrowUp, Some(N::ArrowUp), standard),
++        0x58 => (C::NumpadEnter, Some(N::Enter), KeyLocation::Numpad),
++        0x64 => (C::IntlBackslash, None, standard),
++        0xE0 => (C::ControlLeft, Some(N::Control), KeyLocation::Left),
++        0xE1 => (C::ShiftLeft, Some(N::Shift), KeyLocation::Left),
++        0xE2 => (C::AltLeft, Some(N::Alt), KeyLocation::Left),
++        0xE3 => (C::SuperLeft, Some(N::Super), KeyLocation::Left),
++        0xE4 => (C::ControlRight, Some(N::Control), KeyLocation::Right),
++        0xE5 => (C::ShiftRight, Some(N::Shift), KeyLocation::Right),
++        0xE6 => (C::AltRight, Some(N::Alt), KeyLocation::Right),
++        0xE7 => (C::SuperRight, Some(N::Super), KeyLocation::Right),
++        _ => return None,
++    })
++}
++
+ /// Horizon iOS: the US keyboard key that types `c`, as a hardware keyboard reports it; characters
+ /// no key types alone stay unidentified (text only).
+ fn key_for_char(c: char) -> PhysicalKey {
+diff --git a/ios/rust/winit/src/platform_impl/ios/window.rs b/ios/rust/winit/src/platform_impl/ios/window.rs
+index a0e1daefdef7850d3f0b0e0fa34d16a4c0e7ea3b..c3d00268abc1e571d5ba4268b74660c6752cc6d7 100644
+--- a/ios/rust/winit/src/platform_impl/ios/window.rs
++++ b/ios/rust/winit/src/platform_impl/ios/window.rs
+@@ -70,6 +70,26 @@ declare_class!(
+             );
+             let _: () = unsafe { msg_send![super(self), resignKeyWindow] };
+         }
++
++        // Blockintouch: a hardware keyboard (`view::hardware_presses`). Each press goes on to
++        // UIKit too, which types it into a focused field.
++        #[method(pressesBegan:withEvent:)]
++        fn presses_began(&self, presses: &AnyObject, event: *mut AnyObject) {
++            super::view::hardware_presses(self, presses, crate::event::ElementState::Pressed);
++            let _: () = unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] };
++        }
++
++        #[method(pressesEnded:withEvent:)]
++        fn presses_ended(&self, presses: &AnyObject, event: *mut AnyObject) {
++            super::view::hardware_presses(self, presses, crate::event::ElementState::Released);
++            let _: () = unsafe { msg_send![super(self), pressesEnded: presses, withEvent: event] };
++        }
++
++        #[method(pressesCancelled:withEvent:)]
++        fn presses_cancelled(&self, presses: &AnyObject, event: *mut AnyObject) {
++            super::view::hardware_presses(self, presses, crate::event::ElementState::Released);
++            let _: () = unsafe { msg_send![super(self), pressesCancelled: presses, withEvent: event] };
++        }
+     }
+ );
+ 
+@@ -405,8 +425,15 @@ impl Inner {
+         warn!("`Window::set_window_icon` is ignored on iOS")
+     }
+ 
+-    pub fn set_ime_cursor_area(&self, _position: Position, _size: Size) {
+-        warn!("`Window::set_ime_cursor_area` is ignored on iOS")
++    /// Blockintouch: the focused field's caret, so the view can keep it above the keyboard.
++    pub fn set_ime_cursor_area(&self, position: Position, size: Size) {
++        let scale = self.view.contentScaleFactor() as f64;
++        let position: LogicalPosition<f64> = position.to_logical(scale);
++        let size: LogicalSize<f64> = size.to_logical(scale);
++        self.view.set_ime_area(CGRect {
++            origin: CGPoint { x: position.x as CGFloat, y: position.y as CGFloat },
++            size: CGSize { width: size.width as CGFloat, height: size.height as CGFloat },
++        });
+     }
+ 
+     /// Show / hide the keyboard. To show the keyboard, we call `becomeFirstResponder`,
+@@ -415,6 +442,7 @@ impl Inner {
+     /// <https://developer.apple.com/documentation/uikit/uiresponder/1621113-becomefirstresponder>
+     pub fn set_ime_allowed(&self, allowed: bool) {
+         if allowed {
++            self.view.keyboard_requested();
+             unsafe {
+                 self.view.becomeFirstResponder();
+             }
+@@ -422,6 +450,7 @@ impl Inner {
+             unsafe {
+                 self.view.resignFirstResponder();
+             }
++            self.view.keyboard_dismissed();
+         }
+     }
+ 

@@ -34,6 +34,10 @@ workflows:
         - $HOME/.cargo/git
         - $HOME/blockintouch-cache
     scripts:
+      - name: Touch layouts check
+        script: |
+          # Every preset has every control, and none overlap (tools/touch-check): seconds, before Rust.
+          tools/touch-check/run.sh
       - name: Engine key
         script: |
           # Outside the clone, so they survive between builds through the cache.

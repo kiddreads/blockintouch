@@ -1,0 +1,640 @@
+diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
+index 9ee12684aaa2ec6d5abe75df7c7fb43ad4619c14..6c9a175f8aca83f959749b9bebef593026890a17 100644
+--- a/crates/horizon-client/src/game/interface/touch_input.rs
++++ b/crates/horizon-client/src/game/interface/touch_input.rs
+@@ -16,6 +16,12 @@
+ //! hardware keyboard's (a search box, JEI's R and U, the hotbar's numbers). The keyboard goes
+ //! away with the inventory.
+ //!
++//! Blockintouch (horizon-patch/touch-set.patch): the launcher's extra buttons (every control in
++//! the game's Controls screen) from the file's `blockintouch` section, some of them in a More tray;
++//! Debug toggles the F3 screen; a sprint lock on the joystick; Sneak held (a double tap latches
++//! it) or, with vanilla's Toggle Crouch, toggled; a held hotbar slot drops its item, and a finger
++//! sliding along the hotbar changes slot.
++//!
+ //! State lives in a thread-local (the game runs on the main thread) so the upstream `Game`
+ //! struct stays untouched.
+ #![cfg(target_os = "ios")]
+@@ -40,6 +46,120 @@ const HOLD: Duration = Duration::from_millis(350);
+ /// screen reports a stream of tiny moves, whose sum went past this before a hold could start.
+ const STILL: f32 = 0.025;
+ 
++/// Two taps closer together than this are a double tap (sneak's latch, the sprint lock).
++const DOUBLE_TAP: Duration = Duration::from_millis(350);
++/// A hotbar slot held this long drops its item.
++const HOTBAR_HOLD: Duration = Duration::from_millis(500);
++/// The joystick pushed this far past its ring (a multiple of its radius) locks sprint.
++const SPRINT_RING: f32 = 1.2;
++/// How far forward (of the push's length) counts as forward.
++const FORWARD: f32 = 0.7;
++
++/// The actions an extra button may send (`Extra::load` drops any other): vanilla's key mappings
++/// the game routes (`gamepad::route`), Horizon's hotbar steps, and pause (Escape).
++const EXTRA_ACTIONS: [&str; 26] = [
++    "key.jump",
++    "key.sneak",
++    "key.sprint",
++    "key.attack",
++    "key.use",
++    "key.inventory",
++    "key.drop",
++    "key.swapOffhand",
++    "key.pickItem",
++    "key.chat",
++    "key.command",
++    "key.playerlist",
++    "key.otherPlayers",
++    "key.friends",
++    "key.advancements",
++    "key.quickActions",
++    "key.screenshot",
++    "key.togglePerspective",
++    "key.smoothCamera",
++    "key.toggleGui",
++    "key.debug.overlay",
++    "key.spectatorOutlines",
++    "key.toggleSpectatorShaderEffects",
++    "pad.hotbarPrevious",
++    "pad.hotbarNext",
++    "pause",
++];
++
++/// One of the launcher's extra buttons.
++#[derive(Clone)]
++struct ExtraButton {
++    action: &'static str,
++    label: String,
++    /// Shown only while the More tray is open.
++    tray: bool,
++    place: layout::Placement,
++}
++
++/// The file's `blockintouch` section, which Horizon's own `Settings` doesn't know.
++#[derive(Clone, Default)]
++struct Extra {
++    sprint_lock: bool,
++    buttons: Vec<ExtraButton>,
++    /// The More button, which opens and closes the tray.
++    more: Option<layout::Placement>,
++}
++
++impl Extra {
++    fn load(path: &std::path::Path) -> Self {
++        let Some(root) = std::fs::read(path)
++            .ok()
++            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
++        else {
++            return Self::default();
++        };
++        let Some(section) = root.get("blockintouch") else {
++            return Self::default();
++        };
++        let buttons = section
++            .get("buttons")
++            .and_then(|b| b.as_array())
++            .map(|list| {
++                list.iter()
++                    .take(48)
++                    .filter_map(|b| {
++                        let wanted = b.get("action")?.as_str()?;
++                        let action = EXTRA_ACTIONS.into_iter().find(|a| *a == wanted)?;
++                        Some(ExtraButton {
++                            action,
++                            label: b.get("label")?.as_str()?.chars().take(16).collect(),
++                            tray: b.get("tray").and_then(|t| t.as_bool()).unwrap_or(false),
++                            place: placement_of(b.get("place")?)?,
++                        })
++                    })
++                    .collect()
++            })
++            .unwrap_or_default();
++        Self {
++            sprint_lock: section
++                .get("sprint_lock")
++                .and_then(|v| v.as_bool())
++                .unwrap_or(false),
++            buttons,
++            more: section.get("more").and_then(placement_of),
++        }
++    }
++}
++
++/// A `Placement` as JSON (`center`, `size`, `opacity`), brought into range.
++fn placement_of(value: &serde_json::Value) -> Option<layout::Placement> {
++    let center = value.get("center")?.as_array()?;
++    let number = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_f64()).map(|v| v as f32);
++    let mut p = layout::Placement::new(
++        number(center.first())?,
++        number(center.get(1))?,
++        number(value.get("size"))?,
++    );
++    p.opacity = number(value.get("opacity")).unwrap_or(0.65);
++    p.sanitize();
++    Some(p)
++}
++
+ /// Actions the game reads once a tick, not by their presses: a tap shorter than a tick holds
+ /// them until the next one.
+ const READ_EACH_TICK: [&str; 2] = ["key.jump", "key.sprint"];
+@@ -52,8 +172,13 @@ enum Role {
+     Pointer { start: [f32; 2], pressed: bool },
+     /// Out of play: two fingers dragging scroll what's under them, as a mouse wheel.
+     Scroll,
+-    /// The joystick, from where the finger landed (pixels).
+-    Joystick { origin: [f32; 2] },
++    /// The joystick, from where the finger landed (pixels): when, and whether it went forward
++    /// (for the sprint lock's double tap).
++    Joystick {
++        origin: [f32; 2],
++        start: Instant,
++        forward: bool,
++    },
+     /// Turning the view; a tap uses, a still hold attacks.
+     Look {
+         start: Instant,
+@@ -65,6 +190,16 @@ enum Role {
+     },
+     /// A held layout button.
+     Button(Control),
++    /// A held extra button (an index into `Extra::buttons`).
++    ExtraButton(usize),
++    /// The More button.
++    More,
++    /// A finger on the hotbar: the slot under it, since when, and whether it is dropping.
++    Hotbar {
++        slot: usize,
++        since: Instant,
++        dropping: bool,
++    },
+     /// A finger on one of the inventory's buttons; it acts when lifted over it.
+     MenuButton(MenuButton),
+     /// Swallowed (a hotbar tap, a second pointer finger).
+@@ -77,7 +212,17 @@ struct State {
+     seen: bool,
+     fingers: Vec<(u64, Role, [f32; 2])>,
+     settings: Option<layout::Settings>,
+-    sneaking: bool,
++    extra: Extra,
++    /// The More tray is open.
++    tray_open: bool,
++    /// Hold mode's latch: a double tap keeps sneaking on after the finger lifts.
++    sneak_latched: bool,
++    /// When the Sneak button was last pressed, for the double tap.
++    sneak_tapped: Option<Instant>,
++    /// The joystick holds sprint (`SPRINT_RING`, or a double tap forward) until it lets go.
++    sprint_locked: bool,
++    /// When a quick forward push on the joystick last lifted, for the double tap.
++    forward_tapped: Option<Instant>,
+     /// Bound actions the touch controls hold (`input_holds`).
+     held: Holds,
+     /// The tick each of [`READ_EACH_TICK`] was last pressed in: a release in the same one waits
+@@ -146,6 +291,7 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+         let mut s = s.borrow_mut();
+         if s.settings.is_none() {
+             s.settings = Some(layout::Settings::load(&layout_file()));
++            s.extra = Extra::load(&layout_file());
+         }
+         f(&mut s)
+     })
+@@ -155,7 +301,18 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+ /// fractions of the height); in portrait the sizes go by the short side so buttons stay the same
+ /// size, and the top row moves below the Dynamic Island.
+ fn placed(settings: &layout::Settings, control: Control, size: [f32; 2]) -> layout::Placement {
+-    let mut p = settings.placement(control);
++    fit(settings.placement(control), size)
++}
++
++/// An extra button (or More) as `placed` puts a layout one: mirrored for left hands.
++fn placed_extra(settings: &layout::Settings, mut p: layout::Placement, size: [f32; 2]) -> layout::Placement {
++    if settings.left_handed {
++        p.center[0] = 1.0 - p.center[0];
++    }
++    fit(p, size)
++}
++
++fn fit(mut p: layout::Placement, size: [f32; 2]) -> layout::Placement {
+     if size[1] > size[0] {
+         p.size *= size[0] / size[1];
+         p.center[1] = p.center[1].max(0.085);
+@@ -177,7 +334,10 @@ fn binding(control: Control) -> Option<&'static str> {
+         Control::Perspective => "key.togglePerspective",
+         Control::Shield => "key.use",
+         Control::Offhand => "key.swapOffhand",
+-        Control::Move | Control::Settings | Control::Debug => return None,
++        // Blockintouch: the F3 screen, as the key does (`Route::DebugOverlay`).
++        Control::Debug => "key.debug.overlay",
++        // Settings opens a touch editor iOS builds don't have.
++        Control::Move | Control::Settings => return None,
+     })
+ }
+ 
+@@ -194,10 +354,21 @@ impl Game<'_> {
+             && self.player.is_some()
+     }
+ 
+-    /// A press flips sneaking and its release does nothing, by the controller's option or
+-    /// vanilla's. Otherwise sneaking is held, and the Sneak button holds it from tap to tap.
++    /// A press flips sneaking and its release does nothing, by vanilla's Toggle Crouch (which
++    /// Blockintouch's Sneak setting writes). Otherwise it is held while pressed, and a double tap
++    /// latches it. The controller's own toggle is for the stick click, not this button.
+     fn touch_sneak_toggles(&self) -> bool {
+-        self.settings.controller.toggle_sneak || self.settings.toggle_crouch
++        self.settings.toggle_crouch
++    }
++
++    /// Sneak from touch: as a key, so the controller's stick-click toggle doesn't apply to it.
++    fn touch_sneak(&mut self, down: bool) {
++        if !down && self.pad.holds_action("key.sneak") {
++            return;
++        }
++        if let Err(e) = self.pad_action_from("key.sneak", down, horizon_client::held::Source::Touch) {
++            log::warn!("Horizon: touch sneak: {e}");
++        }
+     }
+ 
+     /// The inventory is open (survival's, a container's or creative's), with nothing over it:
+@@ -278,7 +449,9 @@ impl Game<'_> {
+         let held = with(|s| {
+             s.fingers.clear();
+             s.scroll_from = None;
+-            s.sneaking = false;
++            s.sneak_latched = false;
++            s.sprint_locked = false;
++            s.tray_open = false;
+             s.held.clear()
+         });
+         for action in held {
+@@ -304,6 +477,10 @@ impl Game<'_> {
+         if !down && self.pad.holds_action(action) {
+             return;
+         }
++        if action == "key.sneak" {
++            self.touch_sneak(down);
++            return;
++        }
+         let result = if action == "pause" {
+             if down { self.pad_back() } else { Ok(()) }
+         } else {
+@@ -404,6 +581,33 @@ impl Game<'_> {
+         })
+     }
+ 
++    /// The extra button under `at`: the More tray's first while it is open, then More, then the
++    /// rest. `Err(())` is More itself.
++    fn touch_extra_at(&self, at: [f32; 2], size: [f32; 2]) -> Option<Result<usize, ()>> {
++        let point = [at[0] / size[0], at[1] / size[1]];
++        let aspect = size[0] / size[1];
++        with(|s| {
++            let settings = s.settings.as_ref()?;
++            let on = |p: layout::Placement| {
++                layout::contains(placed_extra(settings, p, size).rect(aspect), point)
++            };
++            let buttons = &s.extra.buttons;
++            if s.tray_open
++                && let Some(i) = buttons.iter().position(|b| b.tray && on(b.place))
++            {
++                return Some(Ok(i));
++            }
++            let has_tray = buttons.iter().any(|b| b.tray);
++            if has_tray && s.extra.more.is_some_and(|p| on(p)) {
++                return Some(Err(()));
++            }
++            buttons
++                .iter()
++                .position(|b| !b.tray && on(b.place))
++                .map(Ok)
++        })
++    }
++
+     /// Whether a finger landing at `at` in play is on the joystick's side.
+     fn touch_starts_joystick(&self, at: [f32; 2], size: [f32; 2]) -> bool {
+         with(|s| {
+@@ -495,30 +699,57 @@ impl Game<'_> {
+                 self.settings.gui_scale_inputs(),
+             );
+             let gui_point = [at[0] / gui.scale, at[1] / gui.scale];
+-            if let Some(control) = self.touch_button_at(at, size) {
++            if let Some(found) = self.touch_extra_at(at, size) {
++                match found {
++                    Err(()) => {
++                        with(|s| s.tray_open = !s.tray_open);
++                        Role::More
++                    }
++                    Ok(i) => {
++                        let action = with(|s| s.extra.buttons[i].action);
++                        self.touch_act(action, true);
++                        Role::ExtraButton(i)
++                    }
++                }
++            } else if let Some(control) = self.touch_button_at(at, size) {
+                 let action = binding(control).unwrap_or("");
+                 if control == Control::Sneak && self.touch_sneak_toggles() {
+                     self.touch_act(action, true);
+                     self.touch_act(action, false);
+                 } else if control == Control::Sneak {
+-                    let on = with(|s| {
+-                        s.sneaking = !s.sneaking;
+-                        s.sneaking
++                    // Held; a second press soon after the first latches it on, or off.
++                    let now = Instant::now();
++                    with(|s| {
++                        let double = s.sneak_tapped.is_some_and(|t| now - t < DOUBLE_TAP);
++                        s.sneak_tapped = (!double).then_some(now);
++                        if double {
++                            s.sneak_latched = !s.sneak_latched;
++                        }
+                     });
+-                    self.touch_act(action, on);
++                    // Held at most once: latched (or unlatching), it is down already, and the
++                    // finger's lift lets go unless it latched.
++                    if !self.touch_holds(action) {
++                        self.touch_act(action, true);
++                    }
+                 } else {
+                     self.touch_act(action, true);
+                 }
+                 Role::Button(control)
+             } else if let Some(slot) = aim::hotbar_slot(gui.width, gui.height, gui_point) {
+-                let action = HOTBAR_ACTIONS[slot.min(8)];
+-                self.touch_act(action, true);
+-                self.touch_act(action, false);
+-                Role::Ignored
++                self.touch_hotbar_select(slot);
++                Role::Hotbar {
++                    slot,
++                    since: Instant::now(),
++                    dropping: false,
++                }
+             } else if self.touch_starts_joystick(at, size)
+                 && !roles.iter().any(|r| matches!(r, Role::Joystick { .. }))
+             {
+-                Role::Joystick { origin: at }
++                Role::Joystick {
++                    origin: at,
++                    start: Instant::now(),
++                    forward: false,
++                }
+             } else if !roles.iter().any(|r| matches!(r, Role::Look { .. })) {
+                 Role::Look {
+                     start: Instant::now(),
+@@ -609,10 +840,90 @@ impl Game<'_> {
+                     self.look_turn(f64::from(turn[0] / 0.15), f64::from(turn[1] / 0.15));
+                 }
+             }
+-            Role::Joystick { .. } | Role::Button(_) | Role::MenuButton(_) | Role::Ignored => {}
++            Role::Joystick {
++                origin,
++                start,
++                forward,
++            } => {
++                let pushed = with(|s| {
++                    let settings = s.settings.as_ref()?;
++                    let radius = placed(settings, Control::Move, size).size / 2.0 * size[1];
++                    Some([(at[0] - origin[0]) / radius, (origin[1] - at[1]) / radius])
++                });
++                let Some(v) = pushed else {
++                    return;
++                };
++                let length = v[0].hypot(v[1]);
++                let ahead = length > 0.5 && v[1] > FORWARD * length;
++                let lock = with(|s| {
++                    if ahead && !forward
++                        && let Some(f) = s.fingers.iter_mut().find(|f| f.0 == id)
++                    {
++                        f.1 = Role::Joystick {
++                            origin,
++                            start,
++                            forward: true,
++                        };
++                    }
++                    let double = s.forward_tapped.is_some_and(|t| start.duration_since(t) < DOUBLE_TAP);
++                    let lock = s.extra.sprint_lock
++                        && !s.sprint_locked
++                        && ahead
++                        && (length > SPRINT_RING || double);
++                    if lock {
++                        s.sprint_locked = true;
++                        s.forward_tapped = None;
++                    }
++                    lock
++                });
++                if lock && self.touch_playing() {
++                    self.touch_act("key.sprint", true);
++                }
++            }
++            Role::Hotbar {
++                slot,
++                since: _,
++                dropping,
++            } => {
++                let gui = HudBatch::new(
++                    [size[0] as u32, size[1] as u32],
++                    self.settings.gui_scale_inputs(),
++                );
++                let gui_point = [at[0] / gui.scale, at[1] / gui.scale];
++                // Sliding along the hotbar selects what's under the finger, and starts its hold
++                // over: a drop goes with the slot it began on.
++                if let Some(now) = aim::hotbar_slot(gui.width, gui.height, gui_point)
++                    && now != slot
++                {
++                    if dropping {
++                        self.touch_act("key.drop", false);
++                    }
++                    self.touch_hotbar_select(now);
++                    with(|s| {
++                        if let Some(f) = s.fingers.iter_mut().find(|f| f.0 == id) {
++                            f.1 = Role::Hotbar {
++                                slot: now,
++                                since: Instant::now(),
++                                dropping: false,
++                            };
++                        }
++                    });
++                }
++            }
++            Role::Button(_)
++            | Role::ExtraButton(_)
++            | Role::More
++            | Role::MenuButton(_)
++            | Role::Ignored => {}
+         }
+     }
+ 
++    fn touch_hotbar_select(&mut self, slot: usize) {
++        let action = HOTBAR_ACTIONS[slot.min(8)];
++        self.touch_act(action, true);
++        self.touch_act(action, false);
++    }
++
+     fn touch_ended(&mut self, event_loop: &dyn EventLoopCtl, id: u64, at: [f32; 2], ended: bool) {
+         let Some(role) = with(|s| {
+             let i = s.fingers.iter().position(|f| f.0 == id)?;
+@@ -658,13 +969,46 @@ impl Game<'_> {
+                     self.touch_menu_button(button);
+                 }
+             }
+-            Role::Button(Control::Sneak) => {}
++            Role::Button(Control::Sneak) => {
++                // Toggle Crouch released it already; a latch keeps it.
++                if !self.touch_sneak_toggles() && !with(|s| s.sneak_latched) {
++                    self.touch_act("key.sneak", false);
++                }
++            }
+             Role::Button(control) => {
+                 if let Some(action) = binding(control) {
+                     self.touch_act(action, false);
+                 }
+             }
+-            Role::Joystick { .. } | Role::Ignored => {}
++            Role::ExtraButton(i) => {
++                let (action, tray) = with(|s| {
++                    let b = &s.extra.buttons[i];
++                    (b.action, b.tray)
++                });
++                self.touch_act(action, false);
++                // One control at a time from the tray: it closes behind it.
++                if tray {
++                    with(|s| s.tray_open = false);
++                }
++            }
++            Role::Hotbar { dropping, .. } => {
++                if dropping {
++                    self.touch_act("key.drop", false);
++                }
++            }
++            Role::Joystick { start, forward, .. } => {
++                let locked = with(|s| {
++                    // A quick push forward: the first of a double tap.
++                    let locked = std::mem::take(&mut s.sprint_locked);
++                    s.forward_tapped =
++                        (forward && !locked && start.elapsed() < DOUBLE_TAP).then(Instant::now);
++                    locked
++                });
++                if locked {
++                    self.touch_act("key.sprint", false);
++                }
++            }
++            Role::More | Role::Ignored => {}
+         }
+     }
+ 
+@@ -678,7 +1022,7 @@ impl Game<'_> {
+         with(|s| {
+             let radius = placed(s.settings.as_ref()?, Control::Move, size).size / 2.0 * size[1];
+             s.fingers.iter().find_map(|(_, role, at)| match role {
+-                Role::Joystick { origin } => {
++                Role::Joystick { origin, .. } => {
+                     let v = [(at[0] - origin[0]) / radius, (at[1] - origin[1]) / radius];
+                     let k = 1.0 / v[0].hypot(v[1]).max(1.0);
+                     Some([v[0] * k, -v[1] * k])
+@@ -726,6 +1070,26 @@ impl Game<'_> {
+         if start_attack {
+             self.touch_act("key.attack", true);
+         }
++        // A hotbar slot held still drops its item, held: the pad's held drop repeats it, and
++        // after a second throws the stack (`gamepad::HeldDrop`).
++        let drop = with(|s| {
++            let mut drop = false;
++            for f in &mut s.fingers {
++                if let Role::Hotbar {
++                    since, dropping, ..
++                } = &mut f.1
++                    && !*dropping
++                    && since.elapsed() >= HOTBAR_HOLD
++                {
++                    *dropping = true;
++                    drop = true;
++                }
++            }
++            drop
++        });
++        if drop {
++            self.touch_act("key.drop", true);
++        }
+     }
+ 
+     /// The touch controls over the HUD, in play, once a finger has touched the screen; over the
+@@ -761,7 +1125,7 @@ impl Game<'_> {
+             let Some(settings) = s.settings.as_ref() else {
+                 return;
+             };
+-            let sneaking = toggled.unwrap_or(s.sneaking);
++            let sneaking = toggled.unwrap_or(s.sneak_latched || s.held.contains("key.sneak"));
+             let held: Vec<Control> = s
+                 .fingers
+                 .iter()
+@@ -796,6 +1160,48 @@ impl Game<'_> {
+                     scale,
+                 );
+             }
++            // The extra buttons and More (lit while the tray is open), the tray over the rest.
++            let pressed: Vec<usize> = s
++                .fingers
++                .iter()
++                .filter_map(|f| match f.1 {
++                    Role::ExtraButton(i) => Some(i),
++                    _ => None,
++                })
++                .collect();
++            let has_tray = s.extra.buttons.iter().any(|b| b.tray);
++            let more = s.extra.more.filter(|_| has_tray).map(|p| (p, "More", s.tray_open));
++            let rest = s.extra.buttons.iter().enumerate().filter(|(_, b)| !b.tray);
++            let tray = s
++                .extra
++                .buttons
++                .iter()
++                .enumerate()
++                .filter(|(_, b)| b.tray && s.tray_open);
++            let extras = rest
++                .chain(tray)
++                .map(|(i, b)| (b.place, b.label.as_str(), pressed.contains(&i)))
++                .chain(more);
++            for (place, label, lit) in extras {
++                let p = placed_extra(settings, place, size);
++                let [x, y, bw, bh] = p.rect(aspect);
++                let centre = [(x + bw / 2.0) * w, (y + bh / 2.0) * h];
++                let radius = bh * h / 2.0;
++                let alpha = (p.opacity * if lit { 255.0 } else { 150.0 }) as u32;
++                let fill = (alpha << 24) | if lit { 0x00_60_60_60 } else { 0x00_20_20_20 };
++                batch.fill_disc(atlas, centre, radius, fill);
++                let tw = HudBatch::text_width(atlas, label);
++                let scale = (radius * 1.7 / tw).min(1.0);
++                batch.text_styled_scaled(
++                    atlas,
++                    &horizon_client::text::Text::literal(label.to_owned()),
++                    centre[0] - tw * scale / 2.0,
++                    centre[1] - 4.0 * scale,
++                    0xE0_FF_FF_FF,
++                    true,
++                    scale,
++                );
++            }
+             // The joystick: where the finger landed, else its resting place.
+             let move_p = placed(settings, Control::Move, size);
+             let radius = move_p.size / 2.0 * h;
+@@ -803,7 +1209,7 @@ impl Game<'_> {
+                 .fingers
+                 .iter()
+                 .find_map(|(_, role, at)| match role {
+-                    Role::Joystick { origin } => {
++                    Role::Joystick { origin, .. } => {
+                         let (b, k) = (to_gui(*origin), to_gui(*at));
+                         let d = [k[0] - b[0], k[1] - b[1]];
+                         let l = d[0].hypot(d[1]).max(radius) / radius;
+@@ -815,8 +1221,14 @@ impl Game<'_> {
+                     let c = [move_p.center[0] * w, move_p.center[1] * h];
+                     (c, c)
+                 });
+-            batch.fill_disc(atlas, base, radius, 0x50_20_20_20);
+-            batch.fill_disc(atlas, knob, radius * 0.42, 0xA0_C0_C0_C0);
++            // Green while the sprint lock holds.
++            let (ring, nub) = if s.sprint_locked {
++                (0x60_20_70_30, 0xC0_70_E0_70)
++            } else {
++                (0x50_20_20_20, 0xA0_C0_C0_C0)
++            };
++            batch.fill_disc(atlas, base, radius, ring);
++            batch.fill_disc(atlas, knob, radius * 0.42, nub);
+         });
+     }
+ }

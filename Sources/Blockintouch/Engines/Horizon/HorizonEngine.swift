@@ -126,7 +126,7 @@ final class HorizonEngine: GameEngine {
         let library = try HorizonRuntime.load()
         Log.info(.engines, "Horizon library loaded")
         let instance = AppPaths.ensure(AppPaths.instance(profile))
-        try writeRenderDistance(in: instance)
+        try writeOptions(in: instance)
         HorizonTouchFile.write(for: profile)
         guard FileManager.default.changeCurrentDirectoryPath(instance.path) else {
             throw BlockintouchError.message("This profile's game folder couldn't be opened.")
@@ -159,19 +159,25 @@ final class HorizonEngine: GameEngine {
         HorizonRuntime.start(library.run, arguments: arguments, keepAwake: settings.settings.keepScreenAwake)
     }
 
-    /// Sets `renderDistance` in the instance's options.txt, keeping every other line.
-    private func writeRenderDistance(in instance: URL) throws {
+    /// Sets `renderDistance`, and `toggleCrouch` from the Touch panel's Sneak choice, in the
+    /// instance's options.txt, keeping every other line.
+    private func writeOptions(in instance: URL) throws {
         let file = instance.appendingPathComponent("options.txt")
         var lines: [String] = []
         if Files.exists(file) {
             lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
             while lines.last?.isEmpty == true { lines.removeLast() }
         }
-        let line = "renderDistance:\(min(max(settings.settings.horizonRenderDistance, 2), 128))"
-        if let index = lines.firstIndex(where: { $0.hasPrefix("renderDistance:") }) {
-            lines[index] = line
-        } else {
-            lines.append(line)
+        let wanted = [
+            ("renderDistance", "\(min(max(settings.settings.horizonRenderDistance, 2), 128))"),
+            ("toggleCrouch", TouchStore.shared.settings.sneakToggles ? "true" : "false"),
+        ]
+        for (key, value) in wanted {
+            if let index = lines.firstIndex(where: { $0.hasPrefix(key + ":") }) {
+                lines[index] = key + ":" + value
+            } else {
+                lines.append(key + ":" + value)
+            }
         }
         try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
     }

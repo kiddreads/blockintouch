@@ -64,6 +64,9 @@ enum EmbeddedJava {
         let download: Download
         let launch: NoArgs
         let openLauncher: NoArgs
+        /// main.m calls it when Java's launcher runs main() again; checked here so a build
+        /// without it says so instead of ending the app.
+        let javaMain: UnsafeMutableRawPointer
     }
 
     private static var bridge: Bridge?
@@ -91,7 +94,8 @@ enum EmbeddedJava {
                             selectProfile: try symbol("bit_ame_select_profile", SelectProfile.self),
                             download: try symbol("bit_ame_download", Download.self),
                             launch: try symbol("bit_ame_launch", NoArgs.self),
-                            openLauncher: try symbol("bit_ame_open_launcher", NoArgs.self))
+                            openLauncher: try symbol("bit_ame_open_launcher", NoArgs.self),
+                            javaMain: try symbol("bit_ame_java_main", UnsafeMutableRawPointer.self))
         bridge = loaded
         return loaded
     }

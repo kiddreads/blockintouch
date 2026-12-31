@@ -376,7 +376,7 @@ final class LauncherModel: ObservableObject {
     }
 
     /// How Classic Java should get JIT: the settings' choice, or what the player picked when asked.
-    enum JITRoute { case automatic, builtIn, stikDebug, sideStore }
+    enum JITRoute { case automatic, builtIn, stikDebug, stikDebugAttached, sideStore }
 
     func play(_ profile: GameProfile, jit: JITRoute = .automatic) {
         guard launch == nil else { return }
@@ -434,6 +434,18 @@ final class LauncherModel: ObservableObject {
                         askForJIT(profile)
                         return
                     }
+                } else if JITService.wants(profile) && jit == .stikDebugAttached {
+                    // JIT is on already, but the player wants StikDebug to stay attached
+                    _ = try await turnOnJIT(jit, token: token)
+                    guard token == launchToken else { return }
+                }
+                // the debugger flag alone isn't enough: Java dies without code memory
+                if JITService.wants(profile) && JITService.shared.testCodeMemory() == false {
+                    launch = nil
+                    launchTask = nil
+                    setAwake(false)
+                    askForWorkingJIT(profile, triedStikDebug: jit == .stikDebugAttached)
+                    return
                 }
                 if needsDownload(profile) {
                     report(TaskProgress(title: "Downloading Minecraft", detail: profile.version), token: token)
@@ -514,6 +526,17 @@ final class LauncherModel: ObservableObject {
                 }
                 if !service.isOn, let last = service.last { log.append("JIT: " + last.title) }
             }
+        case .stikDebugAttached:
+            report(TaskProgress(title: title, detail: "Asking StikDebug to stay attached"), token: token)
+            EmbeddedJava.exportJITScript()
+            if await service.openStikDebugToStayAttached() {
+                report(TaskProgress(title: "Waiting for StikDebug",
+                                    detail: "Come back when it has attached. It needs “Always Run Scripts” on in its settings."),
+                       token: token)
+                for _ in 0..<300 where !(JITService.debuggerAttached && EmbeddedJava.jitEnabled) {
+                    try await Task.sleep(nanoseconds: 300_000_000)
+                }
+            }
         case .stikDebug, .sideStore:
             let stik = route == .stikDebug
             report(TaskProgress(title: title, detail: stik ? "Asking StikDebug" : "Opening SideStore"), token: token)
@@ -576,6 +599,26 @@ final class LauncherModel: ObservableObject {
         actions.append(.init(title: "Cancel"))
         Log.notice(.jit, "Classic Java not started: JIT is off")
         alert = LauncherAlert(title: "Turn on JIT first", message: message, symbol: "bolt.slash.fill", actions: actions)
+    }
+
+    /// The debugger flag is set but code memory fails: Java would end without a word, so it isn't
+    /// started.
+    private func askForWorkingJIT(_ profile: GameProfile, triedStikDebug: Bool) {
+        var message = "JIT is on, but this iPad didn’t let Blockintouch run the code it wrote, so Minecraft wasn’t started "
+            + "(Java would have closed the app). "
+        var actions: [LauncherAlert.Action] = []
+        if JITService.stikDebugInstalled {
+            message += "StikDebug can keep its debugger attached and map the memory for Java instead: turn on "
+                + "“Always Run Scripts” in StikDebug’s settings first."
+            if triedStikDebug { message += " Last time it didn’t stay attached." }
+            actions.append(.init(title: "Use StikDebug") { [weak self] in self?.play(profile, jit: .stikDebugAttached) })
+        } else {
+            message += "Install StikDebug, which can keep its debugger attached, then press Play again."
+        }
+        actions.append(.init(title: "Try again") { [weak self] in self?.play(profile) })
+        actions.append(.init(title: "Cancel"))
+        Log.error(.jit, "Classic Java not started: " + JITService.shared.state)
+        alert = LauncherAlert(title: "JIT doesn’t work yet", message: message, symbol: "bolt.slash.fill", actions: actions)
     }
 
     // MARK: - Horizon download

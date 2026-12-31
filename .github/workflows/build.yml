@@ -372,6 +372,12 @@ jobs:
             echo "AMETHYST=missing" >> "$GITHUB_ENV"
           fi
           du -sh "$APP"
+          # Java's launcher finds main() with dlsym and calls it again (Sources/Blockintouch/App/main.m),
+          # and the JIT code memory test is looked up the same way.
+          exports=$(xcrun dyld_info -exports "$APP/Blockintouch")
+          for symbol in _main _bit_jit_code_memory; do
+            grep -qw "$symbol" <<<"$exports" || { echo "$symbol isn't exported"; exit 1; }
+          done
           # Ad-hoc sign with the entitlements (extra memory, extended addressing) so the store that
           # installs Blockintouch asks for them; Minecraft runs in this process and needs them.
           find "$APP" -name "*.dylib" -exec codesign --force --sign - --timestamp=none {} \;

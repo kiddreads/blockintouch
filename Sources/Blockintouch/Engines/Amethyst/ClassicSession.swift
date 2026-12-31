@@ -18,6 +18,8 @@ enum ClassicSession {
         /// The first line that said Java failed.
         var failure: String?
         var inBackground = false
+        /// How JIT stood when Java started.
+        var jit: String?
     }
 
     struct Report {
@@ -46,10 +48,10 @@ enum ClassicSession {
     // MARK: While Java runs
 
     /// Right before Amethyst takes the screen.
-    static func begin(profile: GameProfile, version: String) {
+    static func begin(profile: GameProfile, version: String, jit: String) {
         queue.sync {
             let folder = AppPaths.instance(profile).pathComponents.suffix(2).joined(separator: "/")
-            marker = Marker(started: Date(), profile: profile.name, version: version, gameDirectory: folder)
+            marker = Marker(started: Date(), profile: profile.name, version: version, gameDirectory: folder, jit: jit)
             save()
             offset = 0
             partial = Data()
@@ -184,6 +186,8 @@ enum ClassicSession {
         let session = "\"\(last.profile)\" \(last.version), started \(when)"
         let lines = tail(javaLog, last: 60)
         let closedByPlayer = last.status == .closed && last.failure == nil
+        // Amethyst's last line before the JVM itself writes anything
+        let whileStarting = lines.last.map { $0.contains("Calling JLI_Launch") } ?? false
         if closedByPlayer {
             Log.notice(.java, "Previous Classic Java session was closed from the app switcher (\(session))")
         } else {
@@ -192,8 +196,10 @@ enum ClassicSession {
         let reason = last.failure.map { "Java reported: \($0)" }
             ?? (closedByPlayer ? "It was closed while running."
                 : last.inBackground ? "iOS ended it while it was in the background."
+                : whileStarting ? "It stopped while Java was starting, before Java wrote anything."
                 : "Java printed no error: iOS may have ended it (out of memory), or it froze and was closed.")
         Log.notice(.java, reason)
+        if let jit = last.jit { Log.notice(.java, "JIT when Java started: " + jit) }
         write("Last lines of Java's output (Java/latestlog.txt)", lines)
         writeReports(since: last.started, gameDirectory: AppPaths.documents.appendingPathComponent(last.gameDirectory))
         if closedByPlayer { return nil }

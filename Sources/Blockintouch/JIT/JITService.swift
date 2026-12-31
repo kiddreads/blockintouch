@@ -3,9 +3,11 @@ import UIKit
 
 /// Blockintouch's built-in JIT enabler: Blockintouch asks the iPad's own debugserver (through
 /// LocalDevVPN) to attach to it and detach, which marks the process CS_DEBUGGED. Chips without
-/// TXM (A12Z, and every chip before iPadOS 26) can then map writable, executable memory.
-/// On TXM devices the debugger has to stay attached and run a script (StikDebug), which
-/// Blockintouch can't do for itself: it hands those to StikDebug.
+/// TXM (A12Z, and every chip before iPadOS 26) can then run code they write themselves (on
+/// iPadOS 26 and later through two views of the same pages, see JITCodeMemory.c).
+/// Keeping a debugger attached is another process's job: at each of its stops the whole app is
+/// frozen, so it can't answer itself. On TXM devices, and when the code memory test fails after
+/// all, StikDebug stays attached and runs Amethyst's Universal JIT script.
 @MainActor
 final class JITService: ObservableObject {
     static let shared = JITService()
@@ -25,6 +27,8 @@ final class JITService: ObservableObject {
     @Published private(set) var step: String?
     @Published private(set) var last: Result?
     @Published private(set) var pairingKind = PairingStore.kind
+    /// The player asked StikDebug to keep its debugger attached for this run.
+    private(set) var scriptRequested = false
 
     private init() { refresh() }
 
@@ -32,17 +36,56 @@ final class JITService: ObservableObject {
 
     func refresh() {
         isOn = DeviceCapabilities.jitEnabled
-        memoryWorks = isOn ? Self.executableMemoryWorks() : nil
+        if !isOn || Self.debuggerAttached { memoryWorks = nil }
         pairingKind = PairingStore.kind
     }
 
-    /// Maps one page writable and executable, then unmaps it. Only tried while debugged.
-    nonisolated static func executableMemoryWorks() -> Bool {
-        let size = Int(getpagesize())
-        let page = mmap(nil, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | 0x800 /* MAP_JIT */, -1, 0)
-        guard let page, page != UnsafeMutableRawPointer(bitPattern: -1) else { return false }
-        munmap(page, size)
-        return true
+    /// True while a debugger is attached now (an app's parent is otherwise launchd).
+    nonisolated static var debuggerAttached: Bool { getppid() != 1 }
+
+    /// Writes and runs code the way Java will (JITCodeMemory.c). nil when it can't be told: JIT is
+    /// off, a debugger is attached (its script maps the memory), or the device has TXM.
+    @discardableResult
+    func testCodeMemory() -> Bool? {
+        guard DeviceCapabilities.jitEnabled, !Self.debuggerAttached, !Self.hasTXM else {
+            memoryWorks = nil
+            return nil
+        }
+        if memoryWorks == true { return true }
+        typealias Test = @convention(c) () -> Int32
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2) /* RTLD_DEFAULT */, "bit_jit_code_memory") else {
+            return nil
+        }
+        // written first: should the test end the app, the log says where
+        Log.notice(.jit, "Testing code memory")
+        let answer = unsafeBitCast(symbol, to: Test.self)()
+        memoryWorks = answer == 0
+        if answer == 0 {
+            Log.notice(.jit, "Code memory works")
+        } else {
+            let why = ["no executable mapping", "no second view of the pages", "the view couldn't be made writable",
+                       "running the code faulted", "the code gave a wrong answer"]
+            Log.error(.jit, "Code memory test failed: " + ((1...why.count).contains(Int(answer)) ? why[Int(answer) - 1] : "\(answer)"))
+        }
+        return memoryWorks
+    }
+
+    /// How JIT stands, for the report about a Java session that ended badly.
+    var state: String {
+        let flag = DeviceCapabilities.jitEnabled ? "debugger flag set" : "debugger flag not set"
+        let debugger = Self.debuggerAttached ? "debugger attached" + (scriptRequested ? " (StikDebug script)" : "") : "no debugger attached"
+        let memory = memoryWorks.map { $0 ? "code memory works" : "code memory fails" } ?? "code memory not tested"
+        return "\(flag), \(debugger), \(memory), TXM \(Self.hasTXM ? "yes" : "no"), \(Self.hardware)"
+    }
+
+    /// Right before Java starts. With StikDebug's debugger still attached on a device without TXM,
+    /// Amethyst and its Java are told to ask it for their code memory, as they do on TXM devices
+    /// (Amethyst's JIT_FLAGS: iOS 26, mirrored, TXM).
+    func prepareJavaLaunch() {
+        if scriptRequested && Self.debuggerAttached && !Self.hasTXM {
+            setenv("JIT_FLAGS", "0x7", 1)
+        }
+        Log.notice(.jit, "Starting Java with: " + state)
     }
 
     /// Engines that run faster with JIT: Classic Java while it runs inside Blockintouch.
@@ -79,7 +122,7 @@ final class JITService: ObservableObject {
     func enable(progress: ((String) -> Void)? = nil) async -> Bool {
         refresh()
         if isOn {
-            finish(Result(ok: true, title: "JIT is on", detail: "Already on."))
+            finish(onResult(detail: "Already on."))
             return true
         }
         guard !busy else { return false }
@@ -133,13 +176,21 @@ final class JITService: ObservableObject {
         }
         refresh()
         if isOn {
-            finish(Result(ok: true, title: "JIT is on", detail: memoryWorks == false
-                          ? "Debugged, but code memory didn't map." : "Turned on by Blockintouch."))
+            finish(onResult(detail: "Turned on by Blockintouch."))
         } else {
             finish(Result(ok: false, title: "JIT didn't turn on",
                           detail: "The debugger attached but iOS didn't mark Blockintouch. Try StikDebug.", stage: "verify"))
         }
         return isOn
+    }
+
+    /// The result when the debugger flag is set: it only counts if code memory works.
+    private func onResult(detail: String) -> Result {
+        if testCodeMemory() == false {
+            return Result(ok: false, title: "JIT is on, but code memory fails",
+                          detail: "Java couldn't run like this. StikDebug can keep its debugger attached instead.", stage: "memory")
+        }
+        return Result(ok: true, title: "JIT is on", detail: detail)
     }
 
     /// Checks the connection and the debug service without attaching.
@@ -223,6 +274,14 @@ final class JITService: ObservableObject {
     static func requestFromOtherApp() async -> Bool {
         if await openStikDebug(script: hasTXM ? universalScript : nil) { return true }
         return await openSideStore()
+    }
+
+    /// StikDebug with Amethyst's script, so that its debugger stays attached. On devices without
+    /// TXM, StikDebug only runs scripts with "Always Run Scripts" on in its settings.
+    func openStikDebugToStayAttached() async -> Bool {
+        guard let script = Self.universalScript else { return false }
+        scriptRequested = true
+        return await Self.openStikDebug(script: script)
     }
 
     static var stikDebugInstalled: Bool {

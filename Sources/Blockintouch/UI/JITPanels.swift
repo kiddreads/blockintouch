@@ -102,7 +102,7 @@ struct JITDiagnosticsPanel: View {
                 Button { Task { await jit.check() } } label: { Label("Check connection", systemImage: "network") }
                     .buttonStyle(.chunky(.secondary, fill: true))
                     .disabled(jit.busy)
-                Button { jit.refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                Button { jit.refresh(); jit.testCodeMemory() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .buttonStyle(.chunky(.secondary, fill: true))
             }
         }

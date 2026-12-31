@@ -33,7 +33,11 @@ JITKit/Cargo.toml, and follows the tunnel code in its `ffi` crate.
 Parts of the JIT flow are adapted from StikDebug (formerly StikJIT,
 https://github.com/StephenDev0/StikDebug, AGPL-3.0), compatible with Blockintouch's own
 licence: the TXM device rule, the RemotePairing port lookup over Bonjour, the Developer Disk
-Image choice (personalized or cryptex) and its download source, and the `enable-jit` link.
+Image choice (personalized or cryptex) and its download source, and the `enable-jit` link with
+its script. When a debugger has to stay attached, StikDebug runs Amethyst's `UniversalJIT26.js`
+(shipped with the embedded Java). The code memory test (JITCodeMemory.c) maps memory as the
+mirrored code cache of Amethyst's Java does
+(https://github.com/AngelAuraMC/angelauramc-openjdk-build).
 
 ### SideStore — AGPL-3.0
 The pairing-file export link (`sidestore://pairing?urlName=…`) follows SideStore's

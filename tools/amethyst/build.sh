@@ -118,6 +118,7 @@ rm -f "$BUILD/libawt_headless.dylib"
 test -f "$BUILD/AngelAuraAmethyst"
 file "$BUILD/AngelAuraAmethyst"
 nm -gU "$BUILD/AngelAuraAmethyst" | grep -E ' _bit_ame_' || { echo "bridge symbols missing"; exit 1; }
+nm -gU "$BUILD/AngelAuraAmethyst" | grep ' _bit_ame_java_main$' >/dev/null || { echo "Java's main() entry missing"; exit 1; }
 
 echo "== Java (launcher.jar, lwjgl.jar, patchjna_agent.jar)"
 make -C JavaApp -j"$JOBS" BOOTJDK="$BOOTJDK"

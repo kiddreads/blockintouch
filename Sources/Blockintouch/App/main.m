@@ -18,6 +18,9 @@
 /// LiveContainer's boot (Vendor/LiveContainer/LiveContainer/LCBootstrap.m).
 int LiveContainerMain(int argc, char *argv[]);
 
+// Exported so libjli's dlsym finds it: Xcode's Release build hides C symbols by default, and
+// Java then stops with "error locating main entrypoint". (The Swift main() this replaced was exported.)
+__attribute__((used, visibility("default")))
 int main(int argc, char *argv[]) {
     if (!pthread_main_np()) {
         // only Java's launcher calls main() again, always from another thread

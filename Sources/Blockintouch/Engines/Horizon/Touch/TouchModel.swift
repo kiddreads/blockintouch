@@ -370,8 +370,9 @@ extension TouchLayout {
         let missing = TouchAction.official.filter { !shown.contains($0) }
         guard !missing.isEmpty, !shown.contains(.more) else { return layout }
         layout.controls.append(TouchControl(action: .more, x: more.x, y: more.y, size: 0.075))
+        let left = Self.trayLeft(layout.controls)
         for (i, action) in missing.enumerated() {
-            layout.controls.append(TouchControl(action: action, x: Self.trayX + Double(i % Self.trayColumns) * Self.trayStep,
+            layout.controls.append(TouchControl(action: action, x: left + Double(i % Self.trayColumns) * Self.trayStep,
                                                 y: Self.trayY + Double(i / Self.trayColumns) * 0.12, size: 0.07, tray: true))
         }
         return layout
@@ -410,7 +411,7 @@ extension TouchLayout {
         }) else { return }
         let slot = controls.filter(\.tray).count
         controls[index].tray = true
-        controls[index].x = Self.trayX + Double(slot % Self.trayColumns) * Self.trayStep
+        controls[index].x = Self.trayLeft(controls) + Double(slot % Self.trayColumns) * Self.trayStep
         controls[index].y = Self.trayY + Double(slot / Self.trayColumns) * 0.12
         controls[index].size = 0.07
         if !controls.contains(where: { $0.action == .more && !$0.hidden }) {
@@ -444,6 +445,13 @@ extension TouchLayout {
     static let topBar = 0.15
 
     static let trayColumns = 6, trayX = 0.31, trayY = 0.2, trayStep = 0.07
+
+    /// The tray's first column: moved right when a large D-pad on the left reaches under it
+    /// (measured on a 4:3 screen, where controls are widest against the screen).
+    private static func trayLeft(_ controls: [TouchControl]) -> Double {
+        let pads = controls.filter { $0.kind == .dpad && !$0.hidden && $0.x < 0.5 }
+        return pads.map { $0.x + ($0.size + 0.07) * 3 / 8 + 0.002 }.reduce(trayX, max)
+    }
 
     /// Ids that were presets once, and the preset each one is now.
     private static let renamed = ["split": "miner"]

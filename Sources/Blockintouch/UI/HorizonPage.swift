@@ -301,9 +301,24 @@ struct HorizonTouchPanel: View {
             TouchAimingOptions()
             LauncherDivider()
             ChunkyToggle(title: "Left-handed", detail: "Mirror every control.", isOn: $store.settings.leftHanded)
-            ChunkyToggle(title: "Sprint lock",
-                         detail: "Push the joystick past its ring, or double-tap it forward, to keep sprinting until you let go. The joystick turns green.",
-                         isOn: $store.settings.sprintLock)
+            Text("Joystick sprint").font(look.font(17, .bold))
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(140)), spacing: look.s(8))], spacing: look.s(8)) {
+                ChunkyChoice(title: "Dragged far", selected: store.settings.sprintLock && store.settings.sprintFar) {
+                    store.settings.sprintLock = true
+                    store.settings.sprintFar = true
+                }
+                ChunkyChoice(title: "Past the ring", selected: store.settings.sprintLock && !store.settings.sprintFar) {
+                    store.settings.sprintLock = true
+                    store.settings.sprintFar = false
+                }
+                ChunkyChoice(title: "Off", selected: !store.settings.sprintLock) { store.settings.sprintLock = false }
+            }
+            LauncherNote(!store.settings.sprintLock
+                         ? "The joystick only walks. Sprint with the Sprint button."
+                         : (store.settings.sprintFar
+                            ? "Drag the joystick most of the way forward and you always sprint; a smaller push walks."
+                            : "Drag the joystick forward past its ring to sprint; inside the ring you walk.")
+                         + " A double tap forward sprints too. It lasts until you let go, and the joystick turns green.")
             Text("Sneak").font(look.font(17, .bold))
             HStack(spacing: look.s(8)) {
                 ChunkyChoice(title: "Hold", selected: !store.settings.sneakToggles) { store.settings.sneakToggles = false }

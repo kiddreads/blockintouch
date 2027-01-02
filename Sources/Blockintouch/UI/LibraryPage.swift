@@ -32,8 +32,9 @@ struct LibraryPage: View {
             if java {
                 LauncherColumns {
                     HorizonVersionPanel()
-                    WebBuildsPanel()
                     ClassicVersionsPanel()
+                    // only for who has a client: Blockintouch can't give one
+                    if !model.webBuilds.builds.isEmpty { WebBuildsPanel() }
                 } aside: {
                     advanced
                 }
@@ -49,6 +50,11 @@ struct LibraryPage: View {
             Button { model.requestImport(.horizon) } label: { Label("Import resources", systemImage: "folder.fill") }
                 .buttonStyle(.chunky(.secondary, fill: true))
                 .disabled(model.working != nil || model.downloading)
+            if model.webBuilds.builds.isEmpty {
+                Button { model.requestImport(.webBuild) } label: { Label("Import your own web client file", systemImage: "globe") }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+                    .disabled(model.working != nil)
+            }
             Button { model.page = .horizon } label: { Label("Horizon Setup", systemImage: "bolt.fill") }
                 .buttonStyle(.chunky(.secondary, fill: true))
         }

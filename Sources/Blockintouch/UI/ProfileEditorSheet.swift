@@ -246,8 +246,10 @@ struct ProfileEditorSheet: View {
 
     /// An existing installation keeps its edition, and with it its files.
     private var engineChoices: [EngineKind] {
-        guard let original else { return [.bedrockIPA, .horizon, .geode, .web, .amethyst] }
-        return EngineKind.allCases.filter { $0.edition == original.edition }
+        guard let original else { return [.bedrockIPA, .horizon, .geode, .amethyst] + (model.webBuilds.builds.isEmpty ? [] : [.web]) }
+        return EngineKind.allCases.filter {
+            $0.edition == original.edition && ($0 != .web || original.engine == .web || !model.webBuilds.builds.isEmpty)
+        }
     }
 
     private var defaultName: String {

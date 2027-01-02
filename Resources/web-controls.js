@@ -613,7 +613,8 @@ function sprintLock(finger, length, wanted) {
             lock = now - pushedForward < DOUBLE_TAP;
             pushedForward = now;
         }
-        if (length > 1.15) lock = true; // a little past, so a full push alone only walks
+        // far enough, or a little past the ring, so a full push alone only walks
+        if (length > (T.sprintFar ? 0.85 : 1.15)) lock = true;
     }
     if (lock && !finger.sprinting) {
         finger.sprinting = true;

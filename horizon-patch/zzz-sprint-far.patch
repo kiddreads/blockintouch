@@ -1,0 +1,44 @@
+diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
+index f80447f8..63c21efa 100644
+--- a/crates/horizon-client/src/game/interface/touch_input.rs
++++ b/crates/horizon-client/src/game/interface/touch_input.rs
+@@ -61,6 +61,8 @@ const DOUBLE_TAP: Duration = Duration::from_millis(350);
+ const HOTBAR_HOLD: Duration = Duration::from_millis(500);
+ /// The joystick pushed this far past its ring (a multiple of its radius) locks sprint.
+ const SPRINT_RING: f32 = 1.2;
++/// With `sprint_far`, this far is enough: nearly at the ring, so a smaller push still walks.
++const SPRINT_FAR: f32 = 0.85;
+ /// How far forward (of the push's length) counts as forward.
+ const FORWARD: f32 = 0.7;
+ 
+@@ -109,6 +111,8 @@ struct ExtraButton {
+ #[derive(Clone, Default)]
+ struct Extra {
+     sprint_lock: bool,
++    /// The joystick sprints from `SPRINT_FAR` on, not only past its ring.
++    sprint_far: bool,
+     buttons: Vec<ExtraButton>,
+     /// The More button, which opens and closes the tray.
+     more: Option<layout::Placement>,
+@@ -363,6 +367,7 @@ impl Extra {
+             .unwrap_or_default();
+         Self {
+             sprint_lock: flag("sprint_lock"),
++            sprint_far: flag("sprint_far"),
+             buttons,
+             more: section.get("more").and_then(placement_of),
+             crosshair_only: flag("crosshair_only"),
+@@ -878,7 +883,12 @@ impl Game<'_> {
+             } else {
+                 let length = v[0].hypot(v[1]);
+                 let ahead = length > 0.5 && v[1] > FORWARD * length;
+-                (ahead, length > SPRINT_RING)
++                let far = if s.extra.sprint_far {
++                    SPRINT_FAR
++                } else {
++                    SPRINT_RING
++                };
++                (ahead, length > far)
+             };
+             if ahead && !forward
+                 && let Some(f) = s.fingers.iter_mut().find(|f| f.0 == id)

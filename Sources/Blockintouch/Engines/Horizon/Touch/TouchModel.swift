@@ -634,6 +634,8 @@ struct TouchSettings: Codable, Equatable, Sendable {
     /// Sprint lock: pushing the joystick past its ring, or a double tap forward, sprints until the
     /// thumb lets go.
     var sprintLock = true
+    /// Sprint lock takes hold as soon as the joystick is dragged most of the way, not only past its ring.
+    var sprintFar = true
     /// Crosshair aiming in every layout (TouchLayout.aimingWithCrosshair); off, a tap on the world
     /// uses and a hold mines. The Crosshair and Split layouts aim this way either way.
     var crosshairAim = false
@@ -676,6 +678,7 @@ struct TouchSettings: Codable, Equatable, Sendable {
         get(.hideHints, &hideHints)
         get(.tapUses, &tapUses)
         get(.sprintLock, &sprintLock)
+        get(.sprintFar, &sprintFar)
         get(.crosshairAim, &crosshairAim)
         get(.sprintToggles, &sprintToggles)
         get(.bedrockToggles, &bedrockToggles)

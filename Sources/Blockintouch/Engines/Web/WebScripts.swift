@@ -74,6 +74,7 @@ enum WebScripts {
                 // Bedrock's tap to interact is tap to use, hold to mine (at the crosshair here).
                 "tapUses": touch.tapUses || layout.tapAim,
                 "sprintLock": touch.sprintLock,
+                "sprintFar": touch.sprintFar,
                 "sneakToggles": touch.sneakToggles(in: chosen),
             ] as [String: Any],
         ]

@@ -24,7 +24,9 @@ extension LauncherModel {
         let must = GeodeRenderer.metalOnly(profile.version)
         alert = LauncherAlert(
             title: files.count == 1 ? "One mod has to wait" : "\(files.count) mods have to wait",
-            message: (must ? "On iPhone and iPad only Crystall Metal can draw Minecraft \(profile.version). " : "Crystall Metal is this installation’s renderer. ")
+            message: (must ? "On iPhone and iPad only Crystall Metal can draw Minecraft \(profile.version). "
+                      : GeodeShader.renderer(profile) != (profile.options[GeodeRenderer.option] ?? "") ? "The Geode shader needs Crystall Metal. "
+                      : "Crystall Metal is this installation’s renderer. ")
                 + "These mods can’t run with it, so Geode sets them aside:\n\n" + files.joined(separator: "\n")
                 + "\n\nNothing is deleted. They wait in mods/crystall-metal-off and come back when you play with another renderer."
                 + (must ? " Shader packs don’t work with 26.4 yet." : ""),

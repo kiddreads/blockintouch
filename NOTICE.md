@@ -75,6 +75,10 @@ fork terms: Geode/Geode-NOTICE.txt, Geode/Crystall-LICENSE.txt and Geode/Crystal
 runtimes are the ones Classic Java ships (OpenJDK, GPL-2.0 with the Classpath Exception); Java 21's
 interpreter for playing without JIT is Crystall's build of the same OpenJDK.
 
+The "Geode shader" (Geode/Geode shader.zip) is based on the Crystall shader by Nichtpio1
+(mods/crystall-shader in the same source, GPL-3.0). tools/crystall/build.sh packs its files unchanged
+under the new name, with the licence and this credit inside the pack.
+
 ## Minecraft in Blockintouch (Sources/Blockintouch/Engines/Bedrock/InApp/Vendor)
 
 Minecraft runs inside Blockintouch with LiveContainer's own code, copied from LiveContainer 3.8.0

@@ -172,8 +172,6 @@ enum EmbeddedGeode {
 
     /// "on": Crystall's own mod (menus, servers, zoom; Fabric and Quilt for 1.21.11).
     static let modOption = "geodeMod"
-    /// "on": Crystall's built-in shader for old versions drawn with Metal.
-    static let shaderOption = "geodeShader"
 
     /// The Crystall profile Blockintouch plays through: one per installation. Its game folder is the
     /// installation's own (Documents/Instances/<id>), the same one Classic Java and the content pages
@@ -185,10 +183,10 @@ enum EmbeddedGeode {
             "name": "Blockintouch \(profile.id.uuidString)",
             "lastVersionId": versionID,
             "gameDir": "../../../" + instance.pathComponents.suffix(2).joined(separator: "/"), // from gameStore
-            "renderer": profile.options[GeodeRenderer.option] ?? "",
+            "renderer": GeodeShader.renderer(profile),
             "javaArgs": profile.options["javaArgs"] ?? "",
             "crystallMod": profile.options[modOption] ?? "",
-            "crystallShader": profile.options[shaderOption] ?? "",
+            "crystallShader": GeodeShader.builtIn(profile),
         ]) ?? ""
         let status = json.withCString { bridge.selectProfile($0) }
         guard status == 0 else { throw BlockintouchError.message("Geode couldn't use this installation (\(status)).") }

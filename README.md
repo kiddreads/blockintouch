@@ -22,7 +22,8 @@ Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chun
   no offline accounts), the same worlds and mods folder as Classic Java, and the same downloaded game files. Needs JIT;
   1.17 to 1.21.11 can also run without it, slowly. From 26.4 on only Crystall Metal can draw the world on iOS: Sodium,
   Iris and mods that need them are set aside (never deleted) after asking, and shader packs don't work there yet.
-  Crystall's crash reports, update check and PC link are off.
+  Crystall's crash reports, update check and PC link are off. An installation can switch on the **Geode shader**,
+  based on the Crystall shader ([which versions](tools/crystall/README.md#geode-shader)).
 - **Java #3 — Classic (JVM)**: Amethyst-iOS (AngelAuraMC/Amethyst-iOS, GPL-3.0) built into the app
   (`tools/amethyst/build.sh`): its launcher core, OpenJDK 8/17/21/25 for iOS, LWJGL3, renderers
   (MobileGlues, gl4es, ANGLE, MoltenVK/Zink) and touch/controller/keyboard input. Mojang versions up to 1.21.11,

@@ -45,7 +45,7 @@ index c3d00268..a7d99f9c 100644
 +        // Blockintouch: the key window is the one with the focus (`has_focus`); `becomeKeyWindow`
 +        // sends `Focused(true)`.
 +        if !self.window.isKeyWindow() {
-+            self.window.makeKeyWindow();
++            unsafe { self.window.makeKeyWindow() };
 +        }
      }
  

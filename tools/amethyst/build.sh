@@ -178,7 +178,7 @@ mkdir -p "$JRE_TMP"
 for v in $AMETHYST_JRES; do
   dest="$OUT/java_runtimes/java-$v-openjdk"
   rm -rf "$JRE_TMP"/* && mkdir -p "$dest"
-  curl -fsSL --retry 3 -o "$JRE_TMP/jre$v.zip" "$AMETHYST_JRE_BASE/jre$v-ios-aarch64.zip"
+  curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors -o "$JRE_TMP/jre$v.zip" "$AMETHYST_JRE_BASE/jre$v-ios-aarch64.zip"
   (cd "$JRE_TMP" && unzip -q "jre$v.zip")
   tar xf "$JRE_TMP"/jre"$v"-*.tar.xz -C "$dest"
   rm -rf "$dest"/{bin,include,jre,man,lib/{ct.sym,jspawnhelper,libjsig.dylib,src.zip,tools.jar}}

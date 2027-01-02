@@ -11,7 +11,7 @@ ZIP="${ZIPFOUNDATION:-$OUT/ZIPFoundation}"
 swiftc -emit-module -emit-library -static -module-name ZIPFoundation -o "$OUT/libZIPFoundation.a" \
   -emit-module-path "$OUT/ZIPFoundation.swiftmodule" "$ZIP"/Sources/ZIPFoundation/*.swift -suppress-warnings
 swiftc -o "$OUT/test" -I "$OUT" -L "$OUT" -lZIPFoundation -lz \
-  "$APP"/Core/{AppPaths,CoreTypes,Storage,ZipSupport}.swift \
+  "$APP"/Core/{AppPaths,CoreTypes,Storage,ZipSupport}.swift "$APP"/Content/ContentTypes.swift \
   "$APP"/Engines/Horizon/Content/{HorizonFormats,HorizonContent}.swift \
   "$APP"/Engines/Horizon/Convert/*.swift "$HERE/main.swift"
 "$OUT/test"

@@ -1,192 +1,243 @@
-// Mods, resource packs, shader packs and data packs of one Horizon installation: what is installed,
-// and what Horizon's registry and Modrinth offer for it.
+// Mods and packs for whichever installation the player is on: it says which engine, Minecraft and
+// loader that is, and offers only what works there. Modpacks need no installation.
 
 import SwiftUI
+import UIKit
 
 struct ModsPage: View {
     @EnvironmentObject private var model: LauncherModel
     @Environment(\.look) private var look
-    @ObservedObject private var installer = ContentInstaller.shared
+    @ObservedObject private var horizon = ContentInstaller.shared
+    @ObservedObject private var java = JavaContentInstaller.shared
+    @ObservedObject private var jobs = ContentJobs.shared
     @State private var kind: ContentKind = .mod
     @State private var browsing = false
     @State private var world = ""
-    @State private var worlds: [String] = []
-    @State private var items: [ContentItem] = []
-    @State private var records: [ContentRecord] = []
-    @State private var query = ""
-    @State private var searched = ""
-    @State private var chosenSource: ContentSource = .modrinth
-    @State private var hits: [ContentHit] = []
-    @State private var total = 0
-    @State private var loading = false
-    @State private var searchError: String?
+    @State private var listing = ShelfListing()
+    /// Modpacks on their own, whatever the installation.
+    @State private var packsOnly = false
+    @State private var anyPackVersion = false
 
-    private var profiles: [GameProfile] { model.profiles(for: .java).filter { $0.engine == .horizon } }
+    /// Every installation, the latest first.
+    private var profiles: [GameProfile] {
+        model.profiles.sorted { ($0.lastPlayed ?? $0.created) > ($1.lastPlayed ?? $1.created) }
+    }
 
+    /// The one last chosen or played; never just whichever Horizon installation there is.
     private var profile: GameProfile? {
-        let selected = model.selectedProfile(for: .java)
-        return selected?.engine == .horizon ? selected : profiles.first
+        let list = model.profiles(for: model.edition)
+        return list.first { $0.id.uuidString == model.selectedProfileIDs[model.edition.rawValue] }
+            ?? list.filter { $0.lastPlayed != nil }.max { ($0.lastPlayed ?? .distantPast) < ($1.lastPlayed ?? .distantPast) }
+            ?? list.first { $0.engine != .horizon } ?? list.first
     }
 
-    private var content: HorizonContent? { profile.map { HorizonContent(instance: AppPaths.instance($0)) } }
-
-    /// The world data packs go into.
-    private var shownWorld: String? {
-        kind == .dataPack ? (worlds.contains(world) ? world : worlds.first) : nil
+    private var shelf: ContentShelf? {
+        guard !packsOnly, let profile else { return nil }
+        switch profile.engine {
+        case .horizon: return HorizonShelf(profile: profile)
+        case .geode: return JavaShelf(profile: profile)
+        // the Amethyst app keeps its own folders
+        case .amethyst: return EmbeddedJava.active ? JavaShelf(profile: profile) : nil
+        case .web, .bedrockIPA: return nil
+        }
     }
 
-    private var sources: [ContentSource] {
-        kind == .resourcePack || kind == .dataPack ? [.modrinth, .horizon] : [.horizon]
+    private var shownKind: ContentKind {
+        guard let shelf else { return .modpack }
+        return shelf.kinds.contains(kind) ? kind : shelf.kinds.first ?? .modpack
     }
 
-    private var source: ContentSource { sources.contains(chosenSource) ? chosenSource : sources[0] }
+    private var subtitle: String {
+        if packsOnly { return "A modpack makes a new installation" }
+        guard let profile else { return "No installation yet" }
+        return profile.name + " · " + profile.launcherSubtitle
+    }
 
     var body: some View {
-        LauncherPageShell(title: "Mods & Packs",
-                          subtitle: profile.map { $0.name + " · " + $0.launcherSubtitle }
-                              ?? "For Horizon installations") {
-            if let profile, let content {
-                Button { model.requestImport(.mods(profile, world: shownWorld, take: importer(content))) } label: {
-                    Label("ADD FILE", systemImage: "plus.circle.fill")
-                }
-                .buttonStyle(.chunky(.primary, height: 64))
-                .disabled(model.working != nil)
-                .accessibilityHint("Adds a mod or pack to " + profile.name)
-            }
+        LauncherPageShell(title: "Mods & Packs", subtitle: subtitle) {
+            addButton
         } content: {
-            if let profile, let content {
-                profilePicker
-                kindPicker
-                DroppedFiles(title: "Add to " + profile.name, extensions: ["zip", "jar", "hmod", "hshader"], buttonTitle: "Add",
-                             convertAll: { model.runImport(.mods(profile, world: shownWorld, take: importer(content)), from: $0) }) {
-                    model.runImport(.mods(profile, world: shownWorld, take: importer(content)), from: $0)
-                }
-                LauncherNote(hint)
-                if kind == .dataPack && !worlds.isEmpty { worldPicker }
-                if kind == .dataPack && worlds.isEmpty {
-                    LauncherPanel(title: "") {
-                        LauncherEmpty(title: "No world yet",
-                                      message: "Data packs belong to a world. Create one in the game, then come back.",
-                                      art: LauncherArt.worldsBlock)
-                    }
-                } else {
-                    HStack(spacing: look.s(8)) {
-                        ChunkyChoice(title: "Installed", symbol: "checkmark.circle.fill", selected: !browsing) { browsing = false }
-                        ChunkyChoice(title: "Browse", symbol: "magnifyingglass", selected: browsing) { browsing = true }
-                    }
-                    if browsing { browser(content) } else { installed(content) }
-                }
-            } else {
-                LauncherPanel(title: "") {
-                    LauncherEmpty(title: "No Horizon installation",
-                                  message: "Mods and packs here are for the Horizon engine.",
-                                  art: LauncherArt.worldsBlock)
-                    Button("New installation") { model.sheet = .editor(nil, .horizon) }
-                        .buttonStyle(.chunky(.primary, fill: true))
+            picker
+            if packsOnly || profile == nil {
+                modpacks(for: nil)
+            } else if let profile {
+                switch profile.engine {
+                case .bedrockIPA: BedrockContentSection(profile: profile)
+                case .web: webSection(profile)
+                case .amethyst where shelf == nil: amethystSection(profile)
+                default:
+                    if let shelf { installationSection(shelf) }
                 }
             }
         }
         .task(id: reloadKey) { await reload() }
         .task(id: updateKey) { await checkUpdates() }
-        .task(id: searchKey) { await search(more: false) }
+    }
+
+    @ViewBuilder private var addButton: some View {
+        if let shelf, shownKind != .modpack {
+            Button { model.requestImport(shelf.addRequest(shownKind, world: listing.world, model: model)) } label: {
+                Label("ADD FILE", systemImage: "plus.circle.fill")
+            }
+            .buttonStyle(.chunky(.primary, height: 64))
+            .disabled(model.working != nil)
+            .accessibilityHint("Adds a file to " + shelf.profile.name)
+        } else if !packsOnly, let profile, profile.engine == .bedrockIPA {
+            Button { model.requestImport(.content(profile)) } label: { Label("ADD FILE", systemImage: "plus.circle.fill") }
+                .buttonStyle(.chunky(.primary, height: 64))
+                .disabled(model.working != nil)
+                .accessibilityHint("Adds a file to " + profile.name)
+        }
     }
 
     // MARK: - Loading
 
-    private var updateKey: String { (profile?.id.uuidString ?? "") + kind.rawValue + (shownWorld ?? "") }
+    /// The installation and what about it changes what is offered.
+    private var installationKey: String {
+        guard let shelf else { return "none" }
+        let profile = shelf.profile
+        return [profile.id.uuidString, profile.engine.rawValue, profile.version, profile.loader ?? ""].joined(separator: "|")
+    }
 
-    private var reloadKey: String { updateKey + String(model.revision) + "." + String(installer.revision) }
+    private var updateKey: String { installationKey + "|" + shownKind.rawValue + "|" + (listing.world ?? "") }
 
-    private var searchKey: String {
-        browsing ? kind.rawValue + source.rawValue + searched : ""
+    private var reloadKey: String {
+        [installationKey, shownKind.rawValue, world, String(model.revision), String(horizon.revision),
+         String(java.revision), String(jobs.jobs.count)].joined(separator: "|")
     }
 
     private func reload() async {
-        guard let content else { return }
-        let kind = kind
-        let chosen = world
-        let found = await Task.detached(priority: .userInitiated) {
-            let worlds = content.worlds()
-            let world = kind == .dataPack ? (worlds.contains(chosen) ? chosen : worlds.first) : nil
-            return (worlds, content.items(kind, world: world), content.records())
-        }.value
+        guard let shelf else {
+            listing = ShelfListing()
+            return
+        }
+        let found = await shelf.list(shownKind, world: world)
         guard !Task.isCancelled else { return }
-        (worlds, items, records) = found
+        listing = found
     }
 
     private func checkUpdates() async {
-        guard let content, kind != .dataPack || shownWorld != nil else { return }
-        let kind = kind
-        let world = shownWorld
-        let found = await Task.detached { content.items(kind, world: world) }.value
-        await installer.checkUpdates(found, in: content)
+        guard let shelf else { return }
+        await shelf.checkUpdates(shownKind, world: listing.world)
+        // what was found by checksum counts as installed
+        await reload()
     }
 
-    private func search(more: Bool) async {
-        guard browsing else { return }
-        if !more {
-            hits = []
-            total = 0
-        }
-        loading = true
-        searchError = nil
-        // "Show more" outlives a change of kind or words: its answer is then for another list.
-        let asked = searchKey
-        do {
-            switch source {
-            case .modrinth:
-                let page = try await Modrinth.search(kind, query: searched, offset: hits.count)
-                guard !Task.isCancelled, asked == searchKey else { return }
-                hits += page.hits.filter { new in !hits.contains { $0.id == new.id } }
-                total = page.total
-            case .horizon:
-                let index = try await HorizonRegistry.shared.load()
-                guard !Task.isCancelled, asked == searchKey else { return }
-                hits = index.search(kind, query: searched)
-                total = hits.count
-            }
-        } catch {
-            guard !Task.isCancelled, asked == searchKey else { return }
-            searchError = error.localizedDescription
-        }
-        loading = false
-    }
+    // MARK: - Installation
 
-    // MARK: - Pickers
-
-    private var profilePicker: some View {
+    private var picker: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: look.s(10)) {
                 ForEach(profiles) { item in
-                    let selected = item.id == profile?.id
-                    Button { model.select(item) } label: {
-                        HStack(spacing: look.s(10)) {
-                            LauncherProfileIcon(icon: item.icon, size: look.s(40))
+                    let selected = !packsOnly && item.id == profile?.id
+                    tile(selected: selected) {
+                        packsOnly = false
+                        listing = ShelfListing()
+                        model.select(item)
+                    } content: {
+                        LauncherProfileIcon(icon: item.icon, size: look.s(40))
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(item.name).font(look.font(17, .bold)).lineLimit(1)
+                            Text(item.engine.title).font(look.font(13)).foregroundStyle(look.muted).lineLimit(1)
                         }
-                        .padding(.horizontal, look.s(14))
-                        .frame(minHeight: look.s(60))
-                        .background(look.panel, in: RoundedRectangle(cornerRadius: look.radius(30, 6)))
-                        .overlay(RoundedRectangle(cornerRadius: look.radius(30, 6))
-                            .strokeBorder(selected ? look.mint : look.border, lineWidth: selected ? 3 : 1.5))
                     }
-                    .buttonStyle(ChunkyTileStyle())
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+                tile(selected: packsOnly || profile == nil) { packsOnly = true } content: {
+                    Image(systemName: "plus.square.on.square").font(look.font(24, .bold)).foregroundStyle(look.mint)
+                        .frame(width: look.s(40), height: look.s(40))
+                    Text("From a modpack").font(look.font(17, .bold)).lineLimit(1)
                 }
             }
             .padding(2)
         }
     }
 
-    private var kindPicker: some View {
+    private func tile<Content: View>(selected: Bool, action: @escaping () -> Void,
+                                     @ViewBuilder content: () -> Content) -> some View {
+        Button(action: action) {
+            HStack(spacing: look.s(10)) { content() }
+                .padding(.horizontal, look.s(14))
+                .frame(minHeight: look.s(60))
+                .background(look.panel, in: RoundedRectangle(cornerRadius: look.radius(30, 6)))
+                .overlay(RoundedRectangle(cornerRadius: look.radius(30, 6))
+                    .strokeBorder(selected ? look.mint : look.border, lineWidth: selected ? 3 : 1.5))
+        }
+        .buttonStyle(ChunkyTileStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func badges(_ profile: GameProfile) -> some View {
+        LauncherFlow(spacing: look.s(8)) {
+            LauncherBadge(text: profile.engine.title, symbol: "gearshape.fill")
+            LauncherBadge(text: "Minecraft " + profile.version, symbol: "cube.fill")
+            if profile.engine != .horizon {
+                LauncherBadge(text: profile.loader.map(GeodeLoaders.title) ?? "No mod loader", symbol: "puzzlepiece.extension.fill",
+                              tint: profile.loader == nil ? LauncherLook.sand : nil)
+            }
+        }
+    }
+
+    // MARK: - Java and Horizon
+
+    @ViewBuilder private func installationSection(_ shelf: ContentShelf) -> some View {
+        let profile = shelf.profile
+        badges(profile)
+        if let java = shelf as? JavaShelf {
+            if !java.hasModLoader {
+                LauncherGuidanceCard(title: "No mod loader",
+                                     message: profile.loader == nil
+                                         ? "Mods need Fabric, Quilt, Forge or NeoForge. Pick one in this installation’s settings."
+                                         : "\(GeodeLoaders.title(profile.loader ?? "")) doesn’t load mods from here. Pick Fabric, Quilt, Forge or NeoForge for mods.",
+                                     symbol: "puzzlepiece.extension.fill", buttonTitle: "Add a mod loader") {
+                    model.sheet = .editor(profile, profile.engine)
+                }
+            }
+            if profile.engine == .geode, case let waiting = EmbeddedGeode.waitingMods(profile), !waiting.isEmpty {
+                LauncherNote("Set aside while Crystall Metal draws: " + waiting.joined(separator: ", "))
+            }
+        }
+        kindPicker(shelf)
+        LauncherNote(shelf.hint(shownKind))
+        if shownKind == .modpack {
+            modpacks(for: profile)
+        } else {
+            DroppedFiles(title: "Add to " + profile.name, extensions: shelf.extensions, buttonTitle: "Add",
+                         convertAll: profile.engine == .horizon ? { files in
+                             model.runImport(shelf.addRequest(shownKind, world: listing.world, model: model), from: files)
+                         } : nil) {
+                model.runImport(shelf.addRequest(shownKind, world: listing.world, model: model), from: $0)
+            }
+            if shownKind == .dataPack && !listing.worlds.isEmpty { worldPicker }
+            if shownKind == .dataPack && listing.worlds.isEmpty {
+                LauncherPanel(title: "") {
+                    LauncherEmpty(title: "No world yet",
+                                  message: "Data packs belong to a world. Create one in the game, then come back.",
+                                  art: LauncherArt.worldsBlock)
+                }
+            } else {
+                HStack(spacing: look.s(8)) {
+                    ChunkyChoice(title: "Installed", symbol: "checkmark.circle.fill", selected: !browsing) { browsing = false }
+                    ChunkyChoice(title: "Browse", symbol: "magnifyingglass", selected: browsing) { browsing = true }
+                }
+                if browsing {
+                    if let java = shelf as? JavaShelf, shownKind == .mod {
+                        QuickInstallPanel(shelf: java, listing: listing).id(installationKey)
+                    }
+                    browser(shelf)
+                } else {
+                    installed(shelf)
+                }
+            }
+        }
+    }
+
+    private func kindPicker(_ shelf: ContentShelf) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(150)), spacing: look.s(8))], spacing: look.s(8)) {
-            ForEach(ContentKind.allCases) { item in
-                ChunkyChoice(title: item.title, symbol: item.symbol, selected: kind == item) {
-                    guard kind != item else { return }
+            ForEach(shelf.kinds) { item in
+                ChunkyChoice(title: item.title, symbol: item.symbol, selected: shownKind == item) {
+                    guard shownKind != item else { return }
+                    listing = ShelfListing()
                     kind = item
-                    items = []
-                    query = ""
-                    searched = ""
                 }
             }
         }
@@ -194,227 +245,280 @@ struct ModsPage: View {
 
     private var worldPicker: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(180)), spacing: look.s(8))], spacing: look.s(8)) {
-            ForEach(worlds, id: \.self) { item in
-                ChunkyChoice(title: item, symbol: "globe.americas.fill", selected: shownWorld == item) { world = item }
+            ForEach(listing.worlds, id: \.self) { item in
+                ChunkyChoice(title: item, symbol: "globe.americas.fill", selected: listing.world == item) { world = item }
             }
         }
     }
 
-    private var hint: String {
-        switch kind {
-        case .mod: "Content mods (.hmod) add blocks and items. A Java .jar is converted: its blocks, items, recipes and textures, not its code. Rust and WebAssembly mods and modpacks can’t run on iPad."
-        case .resourcePack: "The last pack you turn on goes on top. Changes show the next time you play."
-        case .shaderPack: "One shader pack at a time. Horizon also has built-in ones under Video Settings."
-        case .dataPack: "Recipes, loot, tags, functions and worldgen work as in Java. A pack made for another Minecraft version may stop a world from loading."
-        }
+    private func browser(_ shelf: ContentShelf) -> some View {
+        let kind = shownKind
+        return ContentBrowser(kind: kind, sources: shelf.sources(kind), sorts: shelf.sorts,
+                              categories: shelf.categories, search: shelf.search,
+                              state: { shelf.state(of: $0, kind, listing) },
+                              install: { shelf.install($0, kind, world: listing.world, model: model) })
+            .id(installationKey + kind.rawValue)
     }
 
     // MARK: - Installed
 
-    @ViewBuilder private func installed(_ content: HorizonContent) -> some View {
+    @ViewBuilder private func installed(_ shelf: ContentShelf) -> some View {
+        let items = listing.items.filter { $0.kind == shownKind }
         if items.isEmpty {
             LauncherPanel(title: "") {
-                LauncherEmpty(title: "No \(kind.title.lowercased()) yet",
-                              message: "Browse to install some, or add a file from Files.", symbol: kind.symbol)
+                LauncherEmpty(title: "No \(shownKind.title.lowercased()) yet",
+                              message: "Browse to install some, or add a file from Files.", symbol: shownKind.symbol)
                 Button("Browse") { browsing = true }.buttonStyle(.chunky(.primary, fill: true))
             }
         } else {
             LazyVGrid(columns: look.columns(360), spacing: look.s(14)) {
-                ForEach(items) { item in row(item, content) }
+                ForEach(items) { item in
+                    ContentRow(title: item.name, detail: shelf.detail(item), symbol: item.kind.symbol,
+                               selected: item.enabled && item.kind != .world, notes: shelf.notes(item),
+                               isOn: item.kind != .world && shelf.canToggle(item)
+                                   ? Binding(get: { item.enabled }, set: { shelf.setEnabled(item, $0, model: model) }) : nil,
+                               update: shelf.hasUpdate(item) ? { shelf.update(item, model: model) } : nil,
+                               updateTitle: shelf.updateTitle(item),
+                               updating: shelf.isBusy(item),
+                               remove: { shelf.delete(item, model: model) })
+                }
             }
         }
     }
 
-    private func row(_ item: ContentItem, _ content: HorizonContent) -> some View {
-        LauncherPanel(title: "", selected: item.enabled) {
+    // MARK: - Modpacks
+
+    /// `profile` narrows the packs to its Minecraft and loader unless the player asks for all.
+    @ViewBuilder private func modpacks(for profile: GameProfile?) -> some View {
+        let narrow = profile != nil && !anyPackVersion
+        let version = narrow ? profile?.version : nil
+        let loader = narrow && !ContentRules.modLoaders(profile?.loader).isEmpty ? profile?.loader : nil
+        LauncherFlow(spacing: look.s(8)) {
+            Button { model.requestPackFile() } label: {
+                Label("From a file (.mrpack or CurseForge .zip)", systemImage: "doc.badge.plus")
+            }
+            .buttonStyle(.chunky(.secondary))
+            .disabled(model.working != nil || PackInstaller.busy)
+            if profile == nil {
+                Button { model.sheet = .editor(nil, EmbeddedGeode.included ? .geode : .horizon) } label: {
+                    Label("New installation", systemImage: "plus")
+                }
+                .buttonStyle(.chunky(.secondary))
+            }
+        }
+        DroppedFiles(title: "Install a modpack", extensions: ["mrpack"], buttonTitle: "Install") { url in
+            model.runImport(.custom { try await model.importPack($0) }, from: url)
+        }
+        if let profile {
+            ChunkyToggle(title: "Only packs for Minecraft \(profile.version)", isOn: Binding(get: { !anyPackVersion },
+                                                                                           set: { anyPackVersion = !$0 }))
+        }
+        ContentBrowser(kind: .modpack, sources: [.modrinth, .curseforge], sorts: { _ in ContentSort.allCases },
+                       categories: { source, kind in
+                           if source == .modrinth { return (try? await Modrinth.categories(kind)) ?? [] }
+                           return (try? await CurseForgeKey.client().categories(kind)) ?? []
+                       },
+                       search: { source, kind, query, sort, category, offset in
+                           if source == .curseforge {
+                               return try await CurseForgeKey.client().search(kind, query: query, gameVersion: version,
+                                                                              loader: loader, category: category,
+                                                                              sort: sort, offset: offset)
+                           }
+                           let filter = ContentFilter(gameVersions: version.map { [$0] } ?? [],
+                                                      loaders: ContentRules.modLoaders(loader), category: category, sort: sort)
+                           return try await Modrinth.search(kind, query: query, filter: filter, offset: offset)
+                       },
+                       state: { _ in PackInstaller.busy ? .waiting : .available },
+                       install: { PackInstaller.install(.online($0, gameVersion: version, loader: loader), model: model) })
+            .id("packs|" + (version ?? "") + "|" + (loader ?? ""))
+    }
+
+    // MARK: - Installations that keep content their own way
+
+    @ViewBuilder private func webSection(_ profile: GameProfile) -> some View {
+        LauncherPanel(title: "JAVA (WEB)") {
+            LauncherNote("This game keeps its worlds and packs itself, and takes no mods. Add resource packs from the game’s own menu; export and import worlds in its settings.")
+            Button { model.sheet = .webSettings(profile) } label: { Label("Worlds and saves", systemImage: "globe.americas.fill") }
+                .buttonStyle(.chunky(.primary, fill: true))
+        }
+    }
+
+    @ViewBuilder private func amethystSection(_ profile: GameProfile) -> some View {
+        badges(profile)
+        LauncherGuidanceCard(title: "Amethyst has its own folders",
+                             message: "This installation opens in the Amethyst app, which can’t see files added here. Turn on built-in Java, or play it with Geode.",
+                             symbol: "folder.badge.questionmark", buttonTitle: "Classic Java setup") {
+            model.sheet = .classicHelp
+        }
+    }
+}
+
+/// An installed thing: update, on and off, and remove, in the same places for everything.
+struct ContentRow: View {
+    let title: String
+    let detail: String
+    let symbol: String
+    var selected = false
+    var notes: [String] = []
+    var isOn: Binding<Bool>? = nil
+    var update: (() -> Void)? = nil
+    var updateTitle = "Update"
+    var updating = false
+    var extra: (title: String, symbol: String, action: () -> Void)? = nil
+    let remove: () -> Void
+    @Environment(\.look) private var look
+
+    var body: some View {
+        LauncherPanel(title: "", selected: selected) {
             HStack(spacing: look.s(14)) {
-                icon(nil)
+                ContentIcon(symbol: symbol)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(item.name).font(look.font(20, .heavy)).lineLimit(2)
-                    Text([item.version, LauncherFormat.bytes(item.bytes), item.record?.source.title ?? ""]
-                        .filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(look.font(15)).foregroundStyle(look.muted).lineLimit(2)
+                    Text(title).font(look.font(20, .heavy)).lineLimit(2)
+                    Text(detail).font(look.font(15)).foregroundStyle(look.muted).lineLimit(2)
                 }
                 Spacer(minLength: 0)
             }
-            if let reason = installer.takenDown[item.id] { LauncherNote("Taken down: " + reason) }
-            if let blocked = item.blocked {
-                LauncherNote(blocked)
-            } else {
-                if let warning = item.warning { LauncherNote(warning) }
-                ChunkyToggle(title: item.enabled ? "On" : "Off",
-                             isOn: Binding(get: { item.enabled }, set: { set(item, $0, content) }))
-            }
+            ForEach(notes, id: \.self) { LauncherNote($0) }
+            if let isOn { ChunkyToggle(title: isOn.wrappedValue ? "On" : "Off", isOn: isOn) }
             HStack(spacing: look.s(10)) {
-                if installer.updates[item.id] != nil {
-                    Button { update(item, content) } label: {
-                        Label(installer.busy.contains(item.id) ? "Updating…" : "Update", systemImage: "arrow.down.circle.fill")
+                if let update {
+                    Button(action: update) {
+                        Label(updating ? "Updating…" : updateTitle, systemImage: "arrow.down.circle.fill")
                     }
                     .buttonStyle(.chunky(.primary, fill: true))
-                    .disabled(installer.busy.contains(item.id))
+                    .disabled(updating)
+                } else if let extra {
+                    Button(action: extra.action) { Label(extra.title, systemImage: extra.symbol) }
+                        .buttonStyle(.chunky(.primary, fill: true))
                 } else {
                     Spacer(minLength: 0)
                 }
-                Button { confirmDelete(item, content) } label: {
+                Button(action: remove) {
                     LauncherAssetImage(file: LauncherArt.trash, pixel: true, fallback: "trash.fill")
                         .frame(width: look.s(22), height: look.s(22))
                 }
                 .buttonStyle(.chunkyDestructive)
-                .accessibilityLabel("Delete " + item.name)
+                .accessibilityLabel("Delete " + title)
             }
         }
     }
+}
 
-    private func icon(_ url: URL?) -> some View {
+/// The usual first mods, offered only where a build exists for this Minecraft and loader.
+private struct QuickInstallPanel: View {
+    let shelf: JavaShelf
+    let listing: ShelfListing
+    @EnvironmentObject private var model: LauncherModel
+    @Environment(\.look) private var look
+    @ObservedObject private var jobs = ContentJobs.shared
+    @State private var builds: [String: ContentRelease]?
+    @State private var problem: String?
+
+    private var offered: [JavaContentInstaller.QuickMod] {
+        JavaContentInstaller.quickMods.filter { builds?[$0.slug] != nil }
+    }
+
+    private func isInstalled(_ mod: JavaContentInstaller.QuickMod) -> Bool {
+        listing.items.contains { $0.modIDs.contains(mod.modID) }
+            || builds?[mod.slug].map { listing.installed.contains("modrinth:" + $0.projectID) } == true
+    }
+
+    private func key(_ slug: String) -> String { "quick|" + shelf.profile.id.uuidString + "|" + slug }
+
+    var body: some View {
+        LauncherPanel(title: "QUICK INSTALL") {
+            if let problem {
+                LauncherNote(problem)
+                Button("Try again") { Task { await load() } }.buttonStyle(.chunky(.secondary))
+            } else if builds == nil {
+                ProgressView().frame(maxWidth: .infinity)
+            } else if offered.isEmpty {
+                LauncherNote("None of the usual mods has a build for Minecraft \(shelf.profile.version) yet.")
+            } else {
+                LauncherFlow(spacing: look.s(8)) {
+                    let pack = offered.filter { JavaContentInstaller.performancePack.contains($0.slug) }
+                    if pack.count > 1 {
+                        let missing = pack.filter { !isInstalled($0) }
+                        button("Performance pack", slug: "performance-pack", done: missing.isEmpty, mods: missing)
+                    }
+                    ForEach(offered) { mod in
+                        button(mod.name, slug: mod.slug, done: isInstalled(mod), mods: [mod])
+                    }
+                }
+            }
+        }
+        .task { await load() }
+    }
+
+    private func button(_ title: String, slug: String, done: Bool, mods: [JavaContentInstaller.QuickMod]) -> some View {
+        let busy = jobs.contains(key(slug))
+        return Button {
+            shelf.installQuick(mods, title: title, builds: builds ?? [:], key: key(slug), model: model)
+        } label: {
+            Label(busy ? "Installing…" : title, systemImage: done ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+        }
+        .buttonStyle(.chunky(done ? .secondary : .primary))
+        .disabled(done || busy)
+        .accessibilityValue(done ? "Installed" : "")
+    }
+
+    private func load() async {
+        problem = nil
+        do {
+            builds = try await JavaContentInstaller.shared.quickBuilds(shelf.target)
+        } catch {
+            if !(error is CancellationError) { problem = error.localizedDescription }
+        }
+    }
+}
+
+/// Bedrock: what the installation has, and files from the player, as on Worlds & Content.
+private struct BedrockContentSection: View {
+    let profile: GameProfile
+    @EnvironmentObject private var model: LauncherModel
+    @Environment(\.look) private var look
+    @Environment(\.openURL) private var openURL
+    @State private var items: [ContentLibrary.Item] = []
+
+    private var inApp: Bool { BedrockRuntime.shared.runsInApp }
+
+    var body: some View {
+        LauncherFlow(spacing: look.s(8)) {
+            LauncherBadge(text: profile.engine.title, symbol: "gearshape.fill")
+            LauncherBadge(text: profile.launcherVersionText, symbol: "cube.fill")
+        }
+        LauncherNote(inApp
+            ? "Worlds, resource packs, behavior packs and skin packs (.mcworld, .mcpack, .mcaddon) go straight into this version’s Minecraft folders. Turn packs on in Minecraft’s settings."
+            : "Keep .mcworld, .mcpack and .mcaddon files here, then tap Open in Minecraft and pick the game in the share sheet.")
+        // Blockintouch downloads nothing for Bedrock: the player does, on CurseForge's own site
+        Button { openURL(URL(string: "https://www.curseforge.com/minecraft-bedrock/addons")!) } label: {
+            Label("Find add-ons on CurseForge", systemImage: "safari")
+        }
+        .buttonStyle(.chunky(.secondary))
+        DroppedFiles(title: "Add to " + profile.name, extensions: ["mcworld", "mcpack", "mcaddon", "mctemplate"],
+                     buttonTitle: "Add") { model.runImport(.content(profile), from: $0) }
         Group {
-            if let url {
-                AsyncImage(url: url) { image in
-                    image.resizable().interpolation(.medium).scaledToFit()
-                } placeholder: {
-                    symbol
+            if items.isEmpty {
+                LauncherPanel(title: "") {
+                    LauncherEmpty(title: "Nothing added yet",
+                                  message: "Add a file from Files, AirDrop it to Blockintouch, or drop it in the Import folder.",
+                                  symbol: "shippingbox.fill")
                 }
             } else {
-                symbol
-            }
-        }
-        .frame(width: look.s(64), height: look.s(64))
-        .background(look.surface, in: RoundedRectangle(cornerRadius: look.radius(16)))
-        .clipShape(RoundedRectangle(cornerRadius: look.radius(16)))
-        .accessibilityHidden(true)
-    }
-
-    private var symbol: some View {
-        Image(systemName: kind.symbol).font(look.font(28, .bold)).foregroundStyle(look.mint)
-    }
-
-    // MARK: - Browse
-
-    @ViewBuilder private func browser(_ content: HorizonContent) -> some View {
-        if sources.count > 1 {
-            HStack(spacing: look.s(8)) {
-                ForEach(sources, id: \.self) { item in
-                    ChunkyChoice(title: item.title, selected: source == item) { chosenSource = item }
+                LazyVGrid(columns: look.columns(360), spacing: look.s(14)) {
+                    ForEach(items) { item in
+                        ContentRow(title: item.name,
+                                   detail: LauncherFormat.bytes(item.bytes) + " · "
+                                       + item.modified.formatted(date: .abbreviated, time: .shortened),
+                                   symbol: "shippingbox.fill",
+                                   extra: inApp ? nil : ("Open in Minecraft", "square.and.arrow.up", { model.sheet = .share(item.url) }),
+                                   remove: { model.delete(item) })
+                    }
                 }
             }
         }
-        ChunkyField(placeholder: "Search " + kind.title.lowercased(), text: $query) {
-            searched = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if let searchError {
-            LauncherGuidanceCard(title: "Couldn’t search", message: searchError, symbol: "wifi.exclamationmark",
-                                 buttonTitle: "Try again") { Task { await search(more: false) } }
-        } else if hits.isEmpty && loading {
-            ProgressView().controlSize(.large).frame(maxWidth: .infinity, minHeight: look.s(120))
-        } else if hits.isEmpty {
-            LauncherPanel(title: "") {
-                LauncherEmpty(title: "Nothing found", message: "Try other words.", symbol: "magnifyingglass")
-            }
-        } else {
-            LazyVGrid(columns: look.columns(360), spacing: look.s(14)) {
-                ForEach(hits) { hit in result(hit, content) }
-            }
-            if hits.count < total && source == .modrinth {
-                Button(loading ? "Loading…" : "Show more") { Task { await search(more: true) } }
-                    .buttonStyle(.chunky(.secondary, fill: true))
-                    .disabled(loading)
-            }
-        }
-    }
-
-    private func result(_ hit: ContentHit, _ content: HorizonContent) -> some View {
-        let installed = records.contains {
-            $0.kind == kind && $0.world == shownWorld && $0.source == hit.source && $0.projectID == hit.projectID
-        } || kind == .mod && items.contains { $0.manifest?.id == hit.projectID }
-        let busy = installer.busy.contains(ContentInstaller.key(hit, content, shownWorld))
-        return LauncherPanel(title: "") {
-            HStack(spacing: look.s(14)) {
-                icon(hit.iconURL)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(hit.title).font(look.font(20, .heavy)).lineLimit(2)
-                    Text(by(hit)).font(look.font(15)).foregroundStyle(look.muted).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            Text(hit.summary).font(look.font(15)).foregroundStyle(look.muted).lineLimit(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button { install(hit, content) } label: {
-                Label(installed ? "Installed" : busy ? "Installing…" : "Install",
-                      systemImage: installed ? "checkmark.circle.fill" : "arrow.down.circle.fill")
-            }
-            .buttonStyle(.chunky(installed ? .secondary : .primary, fill: true))
-            .disabled(installed || busy)
-        }
-    }
-
-    private func by(_ hit: ContentHit) -> String {
-        var parts = [hit.author]
-        if hit.downloads > 0 { parts.append(hit.downloads.formatted(.number.notation(.compactName)) + " downloads") }
-        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    // MARK: - Actions
-
-    private func importer(_ content: HorizonContent) -> @MainActor (URL) async throws -> Void {
-        let world = shownWorld
-        let model = model
-        return { url in
-            // Coordinated, so a file still in iCloud is downloaded first.
-            let added = try await Task.detached(priority: .userInitiated) {
-                try Files.reading(url) { try content.importFile($0, world: world) }
-            }.value
-            model.inbox.post(added.note == nil ? .success : .warning, "Added " + added.item.name,
-                             added.note ?? added.item.kind.singular)
-            ContentInstaller.shared.changed()
-        }
-    }
-
-    private func fail(_ title: String, _ error: Error) {
-        model.alert = LauncherAlert(title: title, message: error.localizedDescription, actions: [.init(title: "OK")])
-    }
-
-    private func set(_ item: ContentItem, _ enabled: Bool, _ content: HorizonContent) {
-        do {
-            if let note = try content.setEnabled(item, enabled) { model.inbox.post(.info, item.name, note) }
-        } catch {
-            fail(enabled ? "Couldn’t turn it on" : "Couldn’t turn it off", error)
-        }
-        installer.changed()
-    }
-
-    private func confirmDelete(_ item: ContentItem, _ content: HorizonContent) {
-        model.alert = LauncherAlert(title: "Delete " + item.name + "?",
-                                    message: "It is removed from this installation.",
-                                    symbol: "trash.fill", actions: [
-            .init(title: "Delete", destructive: true) {
-                do { try content.delete(item) } catch { fail("Couldn’t delete it", error) }
-                ContentInstaller.shared.changed()
-            },
-            .init(title: "Cancel"),
-        ])
-    }
-
-    private func install(_ hit: ContentHit, _ content: HorizonContent) {
-        let kind = kind
-        let world = shownWorld
-        let name = profile?.name ?? ""
-        Task {
-            do {
-                let note = try await installer.install(hit, kind: kind, world: world, into: content)
-                model.inbox.post(note == nil ? .success : .warning, "Installed " + hit.title, note ?? name)
-            } catch {
-                fail("Couldn’t install " + hit.title, error)
-            }
-        }
-    }
-
-    private func update(_ item: ContentItem, _ content: HorizonContent) {
-        Task {
-            do {
-                let note = try await installer.update(item, in: content)
-                model.inbox.post(note == nil ? .success : .warning, "Updated " + item.name, note ?? "")
-            } catch {
-                fail("Couldn’t update " + item.name, error)
-            }
+        .task(id: profile.id.uuidString + String(model.revision)) {
+            items = model.content.items(for: profile, kind: .bedrockContent).sorted { $0.modified > $1.modified }
         }
     }
 }

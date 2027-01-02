@@ -5,6 +5,7 @@ import SwiftUI
 struct LauncherOverlays: View {
     @EnvironmentObject private var model: LauncherModel
     @Environment(\.look) private var look
+    @ObservedObject private var downloads = ContentJobs.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -14,6 +15,14 @@ struct LauncherOverlays: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
             Spacer(minLength: 0).allowsHitTesting(false)
+            ForEach(downloads.jobs.suffix(3)) { job in
+                LauncherProgressCard(progress: job.progress, cancel: { downloads.cancel(job.id) })
+                    .frame(maxWidth: look.s(620))
+                    .shadow(color: .black.opacity(0.4), radius: 18, y: 6)
+                    .padding(.horizontal, look.s(16))
+                    .padding(.bottom, model.working == nil ? look.s(16) + (look.compact ? look.s(72) : 0) : look.s(8))
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if let working = model.working {
                 LauncherProgressCard(progress: working)
                     .frame(maxWidth: look.s(620))
@@ -25,6 +34,7 @@ struct LauncherOverlays: View {
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.inbox.toast)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.working == nil)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: downloads.jobs.count)
     }
 }
 

@@ -42,11 +42,13 @@ final class ContentInstaller: ObservableObject {
     private func release(_ source: ContentSource, _ projectID: String, kind: ContentKind) async throws -> (ContentRelease, String)? {
         switch source {
         case .modrinth:
-            return try await Modrinth.latest(projectID, kind: kind).map { ($0, projectID) }
+            return try await Modrinth.horizonLatest(projectID, kind: kind).map { ($0, projectID) }
         case .horizon:
             let index = try await HorizonRegistry.shared.load()
             guard let project = index.project(projectID, kind: kind), let release = index.release(of: project) else { return nil }
             return (release, project.name)
+        case .curseforge:
+            return nil
         }
     }
 
@@ -93,6 +95,7 @@ final class ContentInstaller: ObservableObject {
                 placed.enabled = false
                 return anyShader ? nil : content.turnOn(placed)
             case .dataPack: return HorizonContent.dataPackWarning(placed.url)
+            case .modpack, .world: return nil
             }
         }.value
         if let note { notes.append(note) }
@@ -118,6 +121,8 @@ final class ContentInstaller: ObservableObject {
             guard !HorizonFormats.paths(in: named).isEmpty else {
                 throw BlockintouchError.message("\(record.title) isn't a readable zip.")
             }
+        case .modpack, .world:
+            break
         }
     }
 
@@ -129,8 +134,10 @@ final class ContentInstaller: ObservableObject {
             guard let record = item.record else { continue }
             var latest: ContentRelease?
             switch record.source {
+            case .curseforge:
+                break
             case .modrinth:
-                latest = try? await Modrinth.latest(record.projectID, kind: item.kind)
+                latest = try? await Modrinth.horizonLatest(record.projectID, kind: item.kind)
             case .horizon:
                 if let index, let reason = index.reason(record.projectID, sha256: record.versionID) {
                     takenDown[item.id] = reason

@@ -158,6 +158,7 @@ final class LauncherModel: ObservableObject {
             ])
         }
         reportLoaderInstall()
+        PackInstaller.removeLeftovers()
         EmbeddedGeode.returned = { [weak self] in self?.javaGaveUp() }
         adviseOnDevice()
         if let error = BedrockRuntime.shared.takeLastError() {
@@ -407,6 +408,14 @@ final class LauncherModel: ObservableObject {
             inbox.post(.info, "One moment", "Wait for the current import to finish.")
             return
         }
+        guard !PackInstaller.busy else {
+            inbox.post(.info, "One moment", "A modpack is installing. Wait for it, or cancel it.")
+            return
+        }
+        guard !ContentJobs.shared.contains(Self.fittingJob(profile)) else {
+            inbox.post(.info, "One moment", "Its mods are being changed. Wait for that, or cancel it.")
+            return
+        }
         select(profile)
         guard let engine = engines[profile.engine] else {
             fail("Can’t start this game", profile.engine.title + " is not part of this build of Blockintouch.")
@@ -448,6 +457,17 @@ final class LauncherModel: ObservableObject {
         launchTask = Task { [weak self] in
             guard let self else { return }
             do {
+                // mods made for another Minecraft or loader would stop the game at its start
+                let mismatch = await modsThatDontFit(profile)
+                guard token == launchToken else { return }
+                try Task.checkCancellation()
+                if let mismatch {
+                    launch = nil
+                    launchTask = nil
+                    setAwake(false)
+                    askAboutMods(mismatch, for: profile, jit: jit)
+                    return
+                }
                 // Java can't run without JIT: stop here, before anything else, and say how to get it
                 if JITService.wants(profile) && !EmbeddedJava.jitEnabled {
                     let on = try await turnOnJIT(jit, for: profile, token: token)
@@ -1167,6 +1187,10 @@ final class LauncherModel: ObservableObject {
             addOpened(url, to: .bedrock)
         case "jar", "hmod", "hshader":
             addOpened(url, to: .java)
+        case "mrpack":
+            edition = .java
+            page = .mods
+            runImport(.custom { [weak self] file in try await self?.importPack(file) }, from: url)
         case "html", "htm":
             edition = .java
             page = .library
@@ -1182,7 +1206,9 @@ final class LauncherModel: ObservableObject {
                                   message: url.lastPathComponent + " needs a " + edition.title + " installation to go into.",
                                   actions: [
                 .init(title: "New installation") { [weak self] in
-                    self?.sheet = .editor(nil, edition == .bedrock ? .bedrockIPA : .horizon)
+                    // a .jar runs as it is in Geode; Horizon would convert it
+                    let java: EngineKind = url.pathExtension.lowercased() == "jar" && EmbeddedGeode.included ? .geode : .horizon
+                    self?.sheet = .editor(nil, edition == .bedrock ? .bedrockIPA : java)
                 },
                 .init(title: "Cancel")
             ])

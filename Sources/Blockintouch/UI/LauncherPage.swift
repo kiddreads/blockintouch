@@ -58,7 +58,7 @@ enum LauncherPage: String, CaseIterable, Identifiable {
 
     /// An edition's tabs, in the header's order.
     static func tabs(for edition: GameEdition) -> [LauncherPage] {
-        edition == .bedrock ? [.play, .library, .installations, .content, .builds]
+        edition == .bedrock ? [.play, .library, .installations, .content, .mods, .builds]
             : [.play, .library, .installations, .content, .mods, .horizon]
     }
 

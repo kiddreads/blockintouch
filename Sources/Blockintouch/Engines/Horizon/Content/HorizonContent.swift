@@ -4,76 +4,10 @@
 //   shaderpacks/                  one at a time, `pickedShaderPack` in horizon-graphics.txt
 //   saves/<world>/datapacks/      on when there; switched off ones wait in datapacks-disabled/
 // What came from Modrinth or Horizon's registry is noted in blockintouch-content.json, for updates.
+// Horizon's own formats: Java installations keep their files in JavaContent.
 
 import Foundation
 import ZIPFoundation
-
-enum ContentKind: String, Codable, CaseIterable, Identifiable, Sendable {
-    case mod, resourcePack, shaderPack, dataPack
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .mod: "Mods"
-        case .resourcePack: "Resource Packs"
-        case .shaderPack: "Shader Packs"
-        case .dataPack: "Data Packs"
-        }
-    }
-
-    var singular: String {
-        switch self {
-        case .mod: "Mod"
-        case .resourcePack: "Resource pack"
-        case .shaderPack: "Shader pack"
-        case .dataPack: "Data pack"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .mod: "hammer.fill"
-        case .resourcePack: "paintpalette.fill"
-        case .shaderPack: "sparkles"
-        case .dataPack: "shippingbox.fill"
-        }
-    }
-}
-
-enum ContentSource: String, Codable, Sendable {
-    case modrinth, horizon
-    var title: String { self == .modrinth ? "Modrinth" : "Horizon" }
-}
-
-/// Something installed from online.
-struct ContentRecord: Codable, Sendable {
-    var kind: ContentKind
-    /// The data pack's world.
-    var world: String?
-    var fileName: String
-    var source: ContentSource
-    var projectID: String
-    var title: String
-    var versionID: String
-    var version: String
-}
-
-struct ContentItem: Identifiable, Sendable {
-    var id: String { url.path }
-    var url: URL
-    var kind: ContentKind
-    var world: String?
-    var name: String
-    var version = ""
-    var bytes: Int64 = 0
-    var enabled = false
-    /// Why Horizon can't load it; it can't be turned on.
-    var blocked: String?
-    /// Worth knowing, but it can be turned on.
-    var warning: String?
-    var record: ContentRecord?
-    var manifest: HorizonFormats.ModManifest?
-}
 
 /// All file work: call it off the main thread for anything bigger than a switch.
 struct HorizonContent: Sendable {
@@ -90,6 +24,8 @@ struct HorizonContent: Sendable {
             instance.appendingPathComponent("saves", isDirectory: true)
                 .appendingPathComponent(world ?? "", isDirectory: true)
                 .appendingPathComponent(disabled ? "datapacks-disabled" : "datapacks", isDirectory: true)
+        // Horizon's page offers neither
+        case .modpack, .world: instance.appendingPathComponent("saves", isDirectory: true)
         }
     }
 
@@ -176,6 +112,7 @@ struct HorizonContent: Sendable {
                 case .dataPack:
                     item.enabled = !disabled
                     item.warning = Self.dataPackWarning(url)
+                case .modpack, .world: break
                 }
                 found.append(item)
             }
@@ -190,6 +127,7 @@ struct HorizonContent: Sendable {
         case .mod: return ext == "hmod" || directory && Files.exists(url.appendingPathComponent("horizon-mod.toml"))
         case .resourcePack, .dataPack: return ext == "zip" || directory && Files.exists(url.appendingPathComponent("pack.mcmeta"))
         case .shaderPack: return ["zip", "hshader"].contains(ext) || directory
+        case .modpack, .world: return false
         }
     }
 
@@ -214,7 +152,7 @@ struct HorizonContent: Sendable {
         case .shaderPack:
             let picked = (try? KeyValueFile(graphicsFile))?["pickedShaderPack"]?.trimmingCharacters(in: .whitespaces) ?? ""
             return picked.isEmpty ? [] : [picked]
-        case .dataPack: return []
+        case .dataPack, .modpack, .world: return []
         }
     }
 
@@ -258,6 +196,7 @@ struct HorizonContent: Sendable {
             let destination = target.appendingPathComponent(item.url.lastPathComponent)
             if Files.exists(destination) { try FileManager.default.removeItem(at: destination) }
             try FileManager.default.moveItem(at: item.url, to: destination)
+        case .modpack, .world: break
         }
         return nil
     }

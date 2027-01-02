@@ -269,7 +269,9 @@ jobs:
           mkdir -p out
           cp JITKit/target/aarch64-apple-ios/release/libblockintouch_jit.dylib out/
           install_name_tool -id @rpath/libblockintouch_jit.dylib out/libblockintouch_jit.dylib
-          nm -gU out/libblockintouch_jit.dylib | grep -q _bit_jit_run
+          nm -gU out/libblockintouch_jit.dylib > jit-symbols.txt
+          grep -q _bit_jit_run jit-symbols.txt
+          grep -q _bit_jit_pair_start jit-symbols.txt
           ls -la out
       - name: Keep the lockfile
         if: steps.cache.outputs.cache-hit != 'true' && always()

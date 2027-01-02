@@ -39,6 +39,17 @@ its script. When a debugger has to stay attached, StikDebug runs Amethyst's `Uni
 mirrored code cache of Amethyst's Java does
 (https://github.com/AngelAuraMC/angelauramc-openjdk-build).
 
+On-device pairing (JITKit/src/pair.rs, idevice's `PairableHost`) offers pinless pairing as
+StikDebug does, and the debugger loop (JITKit/src/serve.rs) implements the protocol of
+StikDebug's `universal.js`.
+
+### PocketJ Launcher — GPL-3.0
+How Blockintouch waits for a pairing while Settings is in front (Sources/Blockintouch/JIT/
+PairingHost.swift: silent audio and a background task, browsing to bring up the Local Network
+question, the code in a notification) follows PocketJPairingHost.m of PocketJ Launcher
+(https://github.com/EricoEC/PocketJLauncher, GPL-3.0), combined here under section 13 of the
+GNU GPL and AGPL.
+
 ### SideStore — AGPL-3.0
 The pairing-file export link (`sidestore://pairing?urlName=…`) follows SideStore's
 ExportPairingFileHandler (https://github.com/SideStore/SideStore).

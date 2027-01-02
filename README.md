@@ -27,7 +27,7 @@ Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chun
   (`tools/amethyst/build.sh`): its launcher core, OpenJDK 8/17/21/25 for iOS, LWJGL3, renderers
   (MobileGlues, gl4es, ANGLE, MoltenVK/Zink) and touch/controller/keyboard input. Mojang versions up to 1.21.11,
   Fabric and Quilt; Forge and Modrinth modpacks through Amethyst's own launcher. Needs JIT: Blockintouch turns
-  it on by itself (Settings → JIT: a pairing file and LocalDevVPN; chips without TXM), else through
+  it on by itself (Settings → JIT: a pairing file, made on the iPad on iPadOS 27 or imported, and LocalDevVPN; chips without TXM), else through
   StikDebug or SideStore. Beta, off by default (Classic Java setup); otherwise it hands off to the Amethyst app.
   Amethyst's GPL-3.0 code is combined with Blockintouch under AGPL-3.0 section 13; its licence and
   third-party notices ship in the app (`Amethyst-LICENSE.txt`, `Amethyst-NOTICE.txt`).
@@ -70,4 +70,4 @@ Geode is Crystall's work: [Crystall](https://github.com/Nichtpio1/crystall-ios) 
 is in [tools/crystall/README.md](tools/crystall/README.md). Only one of Geode and Classic Java can be loaded until
 Blockintouch is opened again.
 
-Third-party notices for the built-in JIT enabler (idevice, StikDebug, SideStore) and for Geode are in NOTICE.md.
+Third-party notices for the built-in JIT enabler (idevice, StikDebug, PocketJ Launcher, SideStore) and for Geode are in NOTICE.md.

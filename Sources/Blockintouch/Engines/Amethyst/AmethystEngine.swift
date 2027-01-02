@@ -59,7 +59,8 @@ final class AmethystEngine: GameEngine {
         var versionID = profile.version
         if let loader = profile.loader, !loader.isEmpty {
             progress(TaskProgress(title: "Installing \(loader.capitalized)", detail: "for Minecraft \(profile.version)"))
-            versionID = try await JavaLoaders.install(loader, minecraft: profile.version, into: EmbeddedJava.gameStore)
+            versionID = try await JavaLoaders.install(loader, version: profile.options["loaderVersion"],
+                                                      minecraft: profile.version, into: EmbeddedJava.gameStore)
         }
         try EmbeddedJava.select(profile, versionID: versionID)
 
@@ -98,31 +99,78 @@ final class AmethystEngine: GameEngine {
 /// Mojang's version list and the Fabric / Quilt profile installers (their meta servers write a
 /// version JSON that inheritsFrom the vanilla version, as their own installers do).
 enum JavaLoaders {
-    /// Installs the newest stable loader for `minecraft` and returns its version id.
-    static func install(_ loader: String, minecraft: String, into store: URL) async throws -> String {
-        let base: String
+    struct Version: Identifiable, Hashable, Sendable {
+        var id: String
+        var stable: Bool
+    }
+
+    private static func base(_ loader: String) throws -> String {
         switch loader.lowercased() {
-        case "fabric": base = "https://meta.fabricmc.net/v2"
-        case "quilt": base = "https://meta.quiltmc.org/v3"
+        case "fabric": return "https://meta.fabricmc.net/v2"
+        case "quilt": return "https://meta.quiltmc.org/v3"
         default: throw BlockintouchError.message("\(GeodeLoaders.title(loader)) isn't supported by Classic Java here. Choose Geode for this installation, or use Amethyst's launcher (Classic Java setup).")
         }
-        guard let mc = minecraft.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+    }
+
+    private static func escaped(_ text: String) throws -> String {
+        guard !text.contains("/"), let value = text.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
             throw BlockintouchError.message("That version name can't be used.")
         }
-        let list = try await json(URL(string: "\(base)/versions/loader/\(mc)")!)
-        guard let entries = list as? [[String: Any]], !entries.isEmpty else {
+        return value
+    }
+
+    /// The loader's versions for `minecraft`, newest first. Sorted here: Quilt's list isn't in
+    /// order, and doesn't say which are stable.
+    static func versions(_ loader: String, minecraft: String) async throws -> [Version] {
+        let list = try await json(URL(string: "\(try base(loader))/versions/loader/\(try escaped(minecraft))")!)
+        let found = (list as? [[String: Any]] ?? []).compactMap { entry -> Version? in
+            guard let item = entry["loader"] as? [String: Any], let id = item["version"] as? String else { return nil }
+            return Version(id: id, stable: item["stable"] as? Bool ?? !id.contains("-"))
+        }
+        guard !found.isEmpty else {
             throw BlockintouchError.message("\(loader.capitalized) isn't available for Minecraft \(minecraft).")
         }
-        let pick = entries.first { (($0["loader"] as? [String: Any])?["stable"] as? Bool) == true } ?? entries[0]
-        guard let loaderVersion = (pick["loader"] as? [String: Any])?["version"] as? String,
-              let encoded = loaderVersion.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
-            throw BlockintouchError.message("\(loader.capitalized)'s version list looks wrong. Try again later.")
+        return found.sorted { isNewer($0.id, than: $1.id) }
+    }
+
+    /// The Minecraft versions the loader exists for.
+    static func games(_ loader: String) async throws -> Set<String> {
+        let list = try await json(URL(string: "\(try base(loader))/versions/game")!) as? [[String: Any]] ?? []
+        let games = Set(list.compactMap { $0["version"] as? String })
+        guard !games.isEmpty else { throw BlockintouchError.message("\(loader.capitalized)'s version list looks wrong.") }
+        return games
+    }
+
+    /// 0.24.0 before 0.24.0-beta.2, before 0.20.1.
+    static func isNewer(_ a: String, than b: String) -> Bool {
+        func split(_ text: String) -> (String, String?) {
+            let parts = text.split(separator: "-", maxSplits: 1).map(String.init)
+            return (parts.first ?? "", parts.count > 1 ? parts[1] : nil)
         }
+        let (x, y) = (split(a), split(b))
+        let order = x.0.compare(y.0, options: .numeric)
+        if order != .orderedSame { return order == .orderedDescending }
+        guard let early = x.1 else { return y.1 != nil }
+        guard let other = y.1 else { return false }
+        return early.compare(other, options: .numeric) == .orderedDescending
+    }
+
+    /// Installs `version` of the loader for `minecraft`, or its newest stable one for nil, and
+    /// returns the id it has in the game store.
+    static func install(_ loader: String, version: String?, minecraft: String, into store: URL) async throws -> String {
+        let loaderVersion: String
+        if let version, !version.isEmpty {
+            loaderVersion = version
+        } else {
+            let all = try await versions(loader, minecraft: minecraft)
+            loaderVersion = (all.first(where: \.stable) ?? all[0]).id
+        }
+        let (base, mc, encoded) = (try base(loader), try escaped(minecraft), try escaped(loaderVersion))
         let profileURL = URL(string: "\(base)/versions/loader/\(mc)/\(encoded)/profile/json")!
         let data = try await ClassicDownloader.data(from: profileURL)
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let id = object["id"] as? String, !id.contains("/"), !id.contains("..") else {
-            throw BlockintouchError.message("\(loader.capitalized) for Minecraft \(minecraft) couldn't be downloaded.")
+            throw BlockintouchError.message("\(loader.capitalized) \(loaderVersion) for Minecraft \(minecraft) couldn't be downloaded.")
         }
         let folder = store.appendingPathComponent("versions/\(id)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

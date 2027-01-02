@@ -1,7 +1,7 @@
 import Foundation
 
 /// JITKit (JITKit/ in this repo): `libblockintouch_jit.dylib`, over jkcoxson/idevice (MIT).
-/// One blocking call does the whole flow; see JITKit/src/lib.rs.
+/// One blocking call does the whole flow; see JITKit/include/bit_jit.h.
 struct JITKit: @unchecked Sendable {
     typealias LogFn = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?) -> Void
     typealias Run = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<UInt8>?, Int, LogFn?, UnsafeMutableRawPointer?)
@@ -30,6 +30,24 @@ struct JITKit: @unchecked Sendable {
 
     let runFunction: Run
     let free: Free
+
+    /// On-device pairing (bit_jit_pair_*), used by PairingHost.
+    struct Pairing: @unchecked Sendable {
+        typealias EventFn = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<UInt8>?, Int) -> Void
+        typealias Start = @convention(c) (UnsafePointer<CChar>?, EventFn?, UnsafeMutableRawPointer?) -> OpaquePointer?
+        typealias Release = @convention(c) (OpaquePointer?) -> Void
+
+        let start: Start
+        /// Stops the pairing and waits for it; nothing calls back afterwards.
+        let free: Release
+
+        static func load() -> Pairing? {
+            guard let handle = dlopen(JITKit.path, RTLD_NOW | RTLD_LOCAL),
+                  let start = dlsym(handle, "bit_jit_pair_start"), let free = dlsym(handle, "bit_jit_pair_free")
+            else { return nil }
+            return Pairing(start: unsafeBitCast(start, to: Start.self), free: unsafeBitCast(free, to: Release.self))
+        }
+    }
 
     static var path: String {
         (Bundle.main.privateFrameworksPath ?? Bundle.main.bundlePath + "/Frameworks") + "/libblockintouch_jit.dylib"

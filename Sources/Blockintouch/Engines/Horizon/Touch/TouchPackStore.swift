@@ -39,7 +39,12 @@ final class TouchPackStore: ObservableObject {
             switch result {
             case .success(let added):
                 let styles = added.reduce(0) { $0 + $1.styles.count }
-                message = "Imported \(added.map(\.name).joined(separator: ", ")): \(styles) button \(styles == 1 ? "style" : "styles"). Pick one above, then press Play."
+                // Chosen right away, unless the player already plays with a style that is still there.
+                if style(TouchStore.shared.settings.packStyle) == nil, let pack = added.first, let first = pack.styles.first {
+                    TouchStore.shared.settings.packStyle = TouchPackChoice(pack: pack.id, style: first.folder)
+                }
+                let using = style(TouchStore.shared.settings.packStyle).map { " Using \($0.pack.title($0.style))." } ?? ""
+                message = "Imported \(styles) control \(styles == 1 ? "style" : "styles") from \(added.map(\.name).joined(separator: ", ")).\(using) Pick any of them above, then press Play."
                 Log.info(.touch, "Touch pack imported: \(added.map(\.name).joined(separator: ", "))")
             case .failure(let error):
                 message = error.localizedDescription

@@ -4,7 +4,10 @@
 //! to its own RemoteXPC (RPPairing file, iOS 17.4+, or a lockdown pairing file through
 //! CoreDeviceProxy), mounts the Developer Disk Image when the debug service is missing, then asks
 //! debugserver to attach to Blockintouch and detach. The attach marks the process CS_DEBUGGED,
-//! which lets it map writable and executable memory on chips without TXM.
+//! which lets it map writable and executable memory on chips without TXM. On chips with TXM a
+//! debugger has to stay attached and answer the target (serve.rs, "stay_attached"), which only
+//! another process can do. pair.rs makes the pairing file on the device (iOS 27 and later).
+//! include/bit_jit.h documents the C API.
 //!
 //! Attaching stops every thread of this process, including the one talking to debugserver, so the
 //! detach is sent in the same write as the attach: debugserver reads both, attaches, then
@@ -12,6 +15,10 @@
 //! connection drops instead.
 //!
 //! No tracing subscriber is installed: idevice's debug logs can print the pairing file.
+
+mod advertise;
+mod pair;
+mod serve;
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::net::{IpAddr, SocketAddr};
@@ -21,6 +28,7 @@ use std::time::Duration;
 use idevice::core_device_proxy::CoreDeviceProxy;
 use idevice::cryptexd::Cryptex1Assets;
 use idevice::debug_proxy::DebugProxyClient;
+use idevice::heartbeat::HeartbeatClient;
 use idevice::lockdown::LockdownClient;
 use idevice::mobile_image_mounter::ImageMounter;
 use idevice::pairing_file::PairingFile;
@@ -33,7 +41,8 @@ use serde::{Deserialize, Serialize};
 
 const DEBUG_PROXY: &str = "com.apple.internal.dt.remote.debugproxy";
 
-/// Log callback: level 0 debug, 1 info, 2 error. Called on the worker thread.
+/// Log callback: level 0 debug, 1 info, 2 error, 3 attached (a "stay_attached" run is serving).
+/// Called on a JITKit thread.
 pub type BitJitLog = extern "C" fn(context: *mut c_void, level: i32, message: *const c_char);
 
 #[derive(Deserialize)]
@@ -56,6 +65,9 @@ struct Config {
     timeout_secs: u64,
     #[serde(default = "default_label")]
     label: String,
+    /// Keep the debugger attached and answer the target's BRK requests (TXM devices).
+    #[serde(default)]
+    stay_attached: bool,
 }
 
 fn default_rp_port() -> u16 {
@@ -65,13 +77,13 @@ fn default_timeout() -> u64 {
     12
 }
 fn default_label() -> String {
-    "Blockintouch".into()
+    "JITKit".into()
 }
 
 #[derive(Serialize, Default)]
 struct Outcome {
     ok: bool,
-    /// pairing, connect, tunnel, ddi, needs_ddi, debug, attach, done
+    /// pairing, connect, pair, tunnel, ddi, needs_ddi, debug, attach, serve, done
     stage: String,
     message: String,
     /// "rppairing" or "lockdown"
@@ -79,6 +91,9 @@ struct Outcome {
     debug_service: bool,
     mounted_ddi: bool,
     attach_reply: Option<String>,
+    /// "detached", "exited" or "lost" after a "stay_attached" run
+    ended: Option<String>,
+    breakpoints: u64,
 }
 
 struct Fail {
@@ -237,7 +252,7 @@ fn packet(body: &str) -> String {
     format!("${body}#{sum:02x}")
 }
 
-async fn attach_and_detach(cfg: &Config, dp: &mut DebugProxyClient<Box<dyn ReadWrite>>, log: &Logger) -> Result<String, Fail> {
+async fn prepare_session(cfg: &Config, dp: &mut DebugProxyClient<Box<dyn ReadWrite>>) -> Result<(), Fail> {
     let t = cfg.timeout_secs;
     // Unsupported replies are fine for both.
     let _ = within(t, "debug", "QSetDetachOnError", dp.send_command("QSetDetachOnError:1".into())).await;
@@ -245,6 +260,12 @@ async fn attach_and_detach(cfg: &Config, dp: &mut DebugProxyClient<Box<dyn ReadW
     if noack.as_deref() == Some("OK") {
         dp.set_ack_mode(false);
     }
+    Ok(())
+}
+
+async fn attach_and_detach(cfg: &Config, dp: &mut DebugProxyClient<Box<dyn ReadWrite>>, log: &Logger) -> Result<String, Fail> {
+    let t = cfg.timeout_secs;
+    prepare_session(cfg, dp).await?;
     log.info(&format!("Attaching to process {}, then detaching", cfg.pid));
     let both = packet(&format!("vAttach;{:x}", cfg.pid)) + &packet("D");
     within(t, "attach", "Send", dp.send_raw(both.as_bytes())).await?;
@@ -265,6 +286,49 @@ async fn attach_and_detach(cfg: &Config, dp: &mut DebugProxyClient<Box<dyn ReadW
     let detach = within(t, "attach", "Detach reply", dp.read_response()).await?.unwrap_or_default();
     log.info(&format!("Attach reply {}, detach reply {}", attach.chars().take(3).collect::<String>(), detach));
     Ok(attach.chars().take(3).collect())
+}
+
+/// iOS closes a device's connections when nothing answers its heartbeat; a long debug session
+/// keeps one going, as StikDebug does. Failing to start it is not fatal.
+async fn heartbeat(cfg: &Config, adapter: &mut AdapterHandle, hs: &mut RsdHandshake, log: &Logger) -> Option<tokio::task::JoinHandle<()>> {
+    let connect = within(cfg.timeout_secs, "debug", "Heartbeat", HeartbeatClient::connect_rsd(adapter, hs)).await;
+    let mut client = match connect {
+        Ok(client) => client,
+        Err(f) => {
+            log.log(0, &f.message);
+            return None;
+        }
+    };
+    Some(tokio::spawn(async move {
+        let mut interval = 15;
+        while let Ok(next) = client.get_marco(interval).await {
+            interval = next + 5;
+            if client.send_polo().await.is_err() {
+                break;
+            }
+        }
+    }))
+}
+
+/// Attaches and stays, answering the target until it detaches or exits.
+async fn attach_and_serve(
+    cfg: &Config,
+    dp: &mut DebugProxyClient<Box<dyn ReadWrite>>,
+    log: &Logger,
+) -> Result<(String, serve::Served), Fail> {
+    let t = cfg.timeout_secs;
+    prepare_session(cfg, dp).await?;
+    log.info(&format!("Attaching to process {} and staying attached", cfg.pid));
+    let attach = within(t + 20, "attach", "Attach", dp.send_command(format!("vAttach;{:x}", cfg.pid).into()))
+        .await?
+        .unwrap_or_default();
+    if !(attach.starts_with('T') || attach.starts_with('S')) {
+        return Err(fail("attach", format!("debugserver refused the attach ({})", if attach.is_empty() { "no reply" } else { &attach })));
+    }
+    let mut attached = || log.log(3, "attached");
+    let served = serve::serve(dp, t, log, &mut attached).await?;
+    log.info(&format!("The target {} after {} requests", served.ended, served.breakpoints));
+    Ok((attach.chars().take(3).collect(), served))
 }
 
 async fn run(cfg: Config, pairing_bytes: &[u8], log: &Logger) -> Result<Outcome, (Outcome, Fail)> {
@@ -328,6 +392,9 @@ async fn run(cfg: Config, pairing_bytes: &[u8], log: &Logger) -> Result<Outcome,
         }
     }
 
+    if cfg.stay_attached && cfg.pid == std::process::id() {
+        return Err((outcome, fail("serve", "A process can't stay attached to itself.")));
+    }
     if cfg.pid == 0 {
         outcome.ok = true;
         outcome.stage = "done".into();
@@ -335,11 +402,35 @@ async fn run(cfg: Config, pairing_bytes: &[u8], log: &Logger) -> Result<Outcome,
         return Ok(outcome);
     }
 
+    let beat = if cfg.stay_attached { heartbeat(&cfg, &mut adapter, &mut hs, log).await } else { None };
     let mut dp: DebugProxyClient<Box<dyn ReadWrite>> =
         match within(cfg.timeout_secs, "debug", "Debug service", DebugProxyClient::connect_rsd(&mut adapter, &mut hs)).await {
             Ok(d) => d,
             Err(f) => return Err((outcome, f)),
         };
+    if cfg.stay_attached {
+        let served = attach_and_serve(&cfg, &mut dp, log).await;
+        if let Some(beat) = beat {
+            beat.abort();
+        }
+        return match served {
+            Ok((reply, served)) => {
+                outcome.ok = true;
+                outcome.stage = "done".into();
+                outcome.message = format!("The target {}.", served.ended);
+                outcome.attach_reply = Some(reply);
+                outcome.ended = Some(served.ended.into());
+                outcome.breakpoints = served.breakpoints;
+                Ok(outcome)
+            }
+            Err(f) => {
+                if f.stage == "serve" {
+                    outcome.ended = Some("lost".into());
+                }
+                Err((outcome, f))
+            }
+        };
+    }
     match attach_and_detach(&cfg, &mut dp, log).await {
         Ok(reply) => {
             outcome.ok = true;
@@ -360,7 +451,7 @@ fn to_c(outcome: &Outcome) -> *mut c_char {
 /// The C API's version.
 #[no_mangle]
 pub extern "C" fn bit_jit_version() -> u32 {
-    1
+    2
 }
 
 /// Runs the whole flow on the calling thread (it blocks; never call it on the main thread).

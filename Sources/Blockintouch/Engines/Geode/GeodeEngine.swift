@@ -48,7 +48,7 @@ final class GeodeEngine: GameEngine {
                 }
                 versionID = installed
             } else {
-                versionID = try await JavaLoaders.install(loader, minecraft: profile.version, into: store)
+                versionID = try await JavaLoaders.install(loader, version: profile.options["loaderVersion"], minecraft: profile.version, into: store)
             }
         }
         try EmbeddedGeode.select(profile, versionID: versionID)

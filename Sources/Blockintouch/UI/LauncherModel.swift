@@ -119,6 +119,16 @@ final class LauncherModel: ObservableObject {
         watchAppState()
     }
 
+    /// Once, on a device below what we recommend. Nothing is turned off.
+    private func adviseOnDevice() {
+        let key = "deviceAdviceShown"
+        guard alert == nil, !UserDefaults.standard.bool(forKey: key), let warning = DeviceAdvice.current else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        log.append("Device below the recommended: " + JITService.hardware)
+        alert = LauncherAlert(title: "This device may struggle", message: warning,
+                              symbol: "exclamationmark.triangle.fill", actions: [.init(title: "Got it")])
+    }
+
     private func forward<Object: ObservableObject>(_ object: Object) where Object.ObjectWillChangePublisher == ObservableObjectPublisher {
         object.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -147,6 +157,7 @@ final class LauncherModel: ObservableObject {
                 },
             ])
         }
+        adviseOnDevice()
         if let error = BedrockRuntime.shared.takeLastError() {
             inbox.post(.warning, "Minecraft stopped", error)
             log.append("Minecraft: " + error)

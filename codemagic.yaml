@@ -184,6 +184,8 @@ workflows:
           rm -rf "$APP/AngelAuraAmethyst" "$APP/java_runtimes" "$APP/libs" "$APP/libs_caciocavallo" "$APP/libs_caciocavallo17"
           if [ -f out/amethyst/AngelAuraAmethyst ]; then cp -R out/amethyst/. "$APP/"; else echo "Amethyst payload missing"; fi
           du -sh "$APP"
+          # Codemagic counts its builds separately from the releases: only the commit is stamped.
+          tools/stamp-build.sh "$APP" "$(git rev-parse HEAD)"
           # Ad-hoc sign with the entitlements (extra memory, extended addressing) so the store that
           # installs Blockintouch asks for them; Minecraft for iOS runs in this process and needs them.
           find "$APP" -name "*.dylib" -exec codesign --force --sign - --timestamp=none {} \;

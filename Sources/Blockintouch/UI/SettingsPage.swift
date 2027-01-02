@@ -61,7 +61,7 @@ struct SettingsPage: View {
                 LauncherAssetImage(file: LauncherArt.grassBlock).frame(width: look.s(56), height: look.s(56))
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Blockintouch").font(look.font(24, .heavy))
-                    Text("Version " + version).font(look.font(15)).foregroundStyle(look.muted)
+                    Text("Version " + AppBuild.full).font(look.font(15)).foregroundStyle(look.muted)
                 }
             }
             LauncherNote("Free software under AGPL-3.0, with no warranty. Its look and ideas come from Blockintosh.")
@@ -76,10 +76,6 @@ struct SettingsPage: View {
             credit("GNU AGPL-3.0", "Read the licence", "https://www.gnu.org/licenses/agpl-3.0.html")
             LauncherNote("Blockintouch is not an official Minecraft product and is not approved by or associated with Mojang, Microsoft or Apple. It ships no game files: you bring your own copy.")
         }
-    }
-
-    private var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"
     }
 
     private func credit(_ name: String, _ detail: String, _ address: String) -> some View {

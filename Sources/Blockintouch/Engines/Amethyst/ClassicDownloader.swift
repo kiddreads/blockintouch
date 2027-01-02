@@ -234,6 +234,23 @@ struct ClassicDownloader: Sendable {
         return try object(at: path)
     }
 
+    /// Refuses a version our Java engine can't start, before the game is downloaded. The engine brings
+    /// LWJGL 3.3.3; Minecraft 26.1 and later needs 3.4, and 26.3 and later its SDL part too, without
+    /// which it crashes at the start (NoClassDefFoundError: org/lwjgl/sdl/SDL).
+    static func checkEngine(_ version: [String: Any], name: String) throws {
+        for library in version["libraries"] as? [[String: Any]] ?? [] {
+            let parts = (library["name"] as? String ?? "").split(separator: ":")
+            guard parts.count >= 3, parts[0] == "org.lwjgl" else { continue }
+            let numbers = parts[2].split(whereSeparator: { $0 == "." || $0 == "-" }).prefix(2).map { Int($0) ?? 0 }
+            guard parts[1] == "lwjgl-sdl" || (parts[1] == "lwjgl" && numbers.count == 2 && (numbers[0], numbers[1]) >= (3, 4)) else { continue }
+            Log.error(.engines, "Classic Java: \(name) needs \(library["name"] as? String ?? ""), which this engine doesn't have")
+            throw BlockintouchError.message(
+                "Classic Java can’t run Minecraft \(name) yet: it works up to 1.21.11. "
+                + (name == HorizonResources.minecraftVersion
+                    ? "To play \(name), use a Horizon installation." : "Pick 1.21.11 or older, or use Horizon for \(HorizonResources.minecraftVersion)."))
+        }
+    }
+
     /// Downloads what's missing or damaged for `versionID`. Returns Mojang's version list for
     /// Amethyst's pass.
     func prepare(versionID: String, report: @escaping Report) async throws -> Data? {
@@ -251,6 +268,8 @@ struct ClassicDownloader: Sendable {
         if let parent = own["inheritsFrom"] as? String {
             base = try await version(parent, in: versions, listError: list.error)
         }
+
+        try Self.checkEngine(base, name: own["inheritsFrom"] as? String ?? id)
 
         var items: [String: Item] = [:]
         func add(_ item: Item) { items[item.path.path] = item }

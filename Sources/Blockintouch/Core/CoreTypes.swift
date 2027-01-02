@@ -21,6 +21,9 @@ enum EngineKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case geode
     /// The classic JVM path in the spirit of Amethyst (PojavLauncher lineage), up to 1.21.11; needs JIT.
     case amethyst
+    /// FlameLauncher BT, a separate app (a modified FlameLauncher for iOS) with its own sign-in and
+    /// files. JIT, or an interpreter without it up to 1.21.11.
+    case flame
     /// Minecraft Java as a browser build (Eaglercraft) the player imports, run by WebKit. No JIT.
     case web
 
@@ -32,6 +35,7 @@ enum EngineKind: String, Codable, CaseIterable, Identifiable, Sendable {
         case .horizon: "Horizon (native)"
         case .geode: "Geode"
         case .amethyst: "Classic Java (JVM)"
+        case .flame: "Flame"
         case .web: "Java (Web)"
         }
     }

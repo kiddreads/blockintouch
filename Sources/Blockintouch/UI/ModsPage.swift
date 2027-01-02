@@ -38,7 +38,8 @@ struct ModsPage: View {
         case .geode: return JavaShelf(profile: profile)
         // the Amethyst app keeps its own folders
         case .amethyst: return EmbeddedJava.active ? JavaShelf(profile: profile) : nil
-        case .web, .bedrockIPA: return nil
+        // Flame is a separate app with its own folders
+        case .flame, .web, .bedrockIPA: return nil
         }
     }
 
@@ -64,6 +65,7 @@ struct ModsPage: View {
                 switch profile.engine {
                 case .bedrockIPA: BedrockContentSection(profile: profile)
                 case .web: webSection(profile)
+                case .flame: flameSection(profile)
                 case .amethyst where shelf == nil: amethystSection(profile)
                 default:
                     if let shelf { installationSection(shelf) }
@@ -340,6 +342,15 @@ struct ModsPage: View {
             LauncherNote("This game keeps its worlds and packs itself, and takes no mods. Add resource packs from the game’s own menu; export and import worlds in its settings.")
             Button { model.sheet = .webSettings(profile) } label: { Label("Worlds and saves", systemImage: "globe.americas.fill") }
                 .buttonStyle(.chunky(.primary, fill: true))
+        }
+    }
+
+    @ViewBuilder private func flameSection(_ profile: GameProfile) -> some View {
+        badges(profile)
+        LauncherGuidanceCard(title: "Flame has its own folders",
+                             message: "Add mods and packs in Flame. Files added here would never reach it.",
+                             symbol: "folder.badge.questionmark", buttonTitle: FlameApp.available ? "Open Flame" : "Get Flame") {
+            if FlameApp.available { model.openFlame() } else { model.sheet = .flameHelp }
         }
     }
 

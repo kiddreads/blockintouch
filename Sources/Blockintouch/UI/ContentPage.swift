@@ -20,7 +20,7 @@ struct ContentPage: View {
         LauncherPageShell(title: "Worlds & Content",
                           subtitle: profile.map { $0.name + " · " + $0.launcherSubtitle }
                               ?? "Choose an installation first") {
-            if let profile, profile.engine != .web {
+            if let profile, profile.engine != .web && profile.engine != .flame {
                 Button { model.requestImport(.content(profile)) } label: {
                     Label("ADD FILE", systemImage: "plus.circle.fill")
                 }
@@ -34,6 +34,14 @@ struct ContentPage: View {
                     LauncherNote("This game keeps its worlds and packs itself. Add resource packs from the game’s own menu. Export and import worlds in its settings.")
                     Button { model.sheet = .webSettings(profile) } label: { Label("Worlds and saves", systemImage: "globe.americas.fill") }
                         .buttonStyle(.chunky(.primary, fill: true))
+                }
+            } else if let profile, profile.engine == .flame {
+                profilePicker
+                LauncherGuidanceCard(title: "Flame has its own folders",
+                                     message: "Worlds, packs and mods for this installation are kept in Flame. Add and export them there.",
+                                     symbol: "folder.badge.questionmark",
+                                     buttonTitle: FlameApp.available ? "Open Flame" : "Get Flame") {
+                    if FlameApp.available { model.openFlame() } else { model.sheet = .flameHelp }
                 }
             } else if let profile {
                 profilePicker

@@ -29,6 +29,7 @@ struct HorizonPage: View {
                 HorizonClientPanel()
                 if EmbeddedGeode.included { geode }
                 classic
+                flame
             }
         }
     }
@@ -123,6 +124,14 @@ struct HorizonPage: View {
                 ? "For versions up to 1.21.11, mod loaders included, Classic Java runs right here with the built-in Java. It needs JIT."
                 : "For versions up to 1.21.11 and mod loaders, play in the Amethyst app. It needs JIT.")
             Button("Set up Classic Java") { model.sheet = .classicHelp }.buttonStyle(.chunky(.secondary, fill: true))
+        }
+    }
+
+    private var flame: some View {
+        LauncherPanel(title: "FLAME · ITS OWN APP") {
+            EngineBadges(engine: .flame)
+            LauncherNote("FlameLauncher BT plays 1.7 and newer with mod loaders, with JIT or, slowly, without it. Blockintouch starts it for you.")
+            Button("Set up Flame") { model.sheet = .flameHelp }.buttonStyle(.chunky(.secondary, fill: true))
         }
     }
 

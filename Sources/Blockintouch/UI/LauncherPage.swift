@@ -76,6 +76,8 @@ enum LauncherSheet: Identifiable {
     case editor(GameProfile?, EngineKind)
     case profiles
     case classicHelp
+    /// Getting and setting up the separate Flame app.
+    case flameHelp
     /// Geode's settings, its own pages and what it is.
     case geode
     case webSettings(GameProfile)
@@ -95,6 +97,7 @@ enum LauncherSheet: Identifiable {
         case .editor(let profile, _): "editor:" + (profile?.id.uuidString ?? "new")
         case .profiles: "profiles"
         case .classicHelp: "classic"
+        case .flameHelp: "flame"
         case .geode: "geode"
         case .webSettings(let profile): "web:" + profile.id.uuidString
         case .optifine(let profile): "optifine:" + profile.id.uuidString

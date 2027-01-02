@@ -93,6 +93,7 @@ struct PlayPage: View {
         case .geode: "Geode: the original Java game, drawn with Metal. It needs JIT."
         case .amethyst: EmbeddedJava.active ? "Classic Java, played right here. It needs JIT."
                                             : "Classic Java runs in Amethyst. It needs JIT."
+        case .flame: "Flame: the original Java game, in its own app."
         case .web: "Your own Java browser build, inside Blockintouch. No JIT."
         }
     }
@@ -202,7 +203,8 @@ struct PlayPage: View {
                 LauncherPortrait(name: account?.name ?? "?", skinURL: account?.skinURL, size: look.s(52))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account?.name ?? "Sign in").font(look.font(18, .bold)).lineLimit(1)
-                    Text(own.map { "This installation uses " + $0.name } ?? account.map { $0.isOffline ? "Offline account" : $0.ownsJava ? "Java Edition owner" : $0.gamertag ?? "Microsoft account" }
+                    Text(model.selectedProfile?.engine == .flame ? "Flame signs in on its own"
+                         : own.map { "This installation uses " + $0.name } ?? account.map { $0.isOffline ? "Offline account" : $0.ownsJava ? "Java Edition owner" : $0.gamertag ?? "Microsoft account" }
                          ?? (model.edition == .java ? "Needed for Java Edition" : "Optional for Bedrock"))
                         .font(look.font(15)).foregroundStyle(look.muted).lineLimit(1)
                 }
@@ -276,6 +278,7 @@ struct PlayPage: View {
             !model.needsJavaAccount(profile) ? "Choose a version"
                 : model.accounts.account(for: profile) == nil ? "Sign in with Microsoft" : "Choose an account"
         case .amethyst: "How to set up Classic Java"
+        case .flame: FlameApp.problem(profile) == nil && !FlameApp.available ? "Get Flame" : "Change installation"
         case .web: model.webBuilds.builds.isEmpty ? "Import a web client" : "Choose a web client"
         }
     }
@@ -347,6 +350,10 @@ struct PlayPage: View {
                 }
                 .buttonStyle(.chunky(.secondary, fill: true))
             }
+            if profile.engine == .flame {
+                Button { model.sheet = .flameHelp } label: { Label("Flame setup", systemImage: "flame.fill") }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+            }
             if profile.engine == .geode {
                 Button { model.sheet = .geode } label: { Label("Geode settings", systemImage: "slider.horizontal.3") }
                     .buttonStyle(.chunky(.secondary, fill: true))
@@ -366,6 +373,9 @@ extension EngineKind {
         case .amethyst: EmbeddedJava.active
             ? "The original Java game on a JVM, with Fabric, Quilt, NeoForge, Forge or OptiFine, run right here by Blockintouch's built-in Java. Needs JIT."
             : "The original Java game on a JVM. Play opens the Amethyst app, which needs JIT; you choose the version there."
+        case .flame: "The original Java game in FlameLauncher BT, a separate app with its own sign-in, worlds and mods. "
+            + "With JIT, or without it up to 1.21.11. Based on FlameLauncher for iOS by Donghyun Yang and contributors, "
+            + "AGPL-3.0; modified, not endorsed by them."
         case .web: "Minecraft Java as a browser game: bring your own Eaglercraft file. No JIT needed."
         }
     }
@@ -401,6 +411,10 @@ struct EngineBadges: View {
                 } else {
                     LauncherBadge(text: "Opens Amethyst", symbol: "arrow.up.forward.app.fill")
                 }
+            case .flame:
+                LauncherBadge(text: "Based on FlameLauncher", symbol: "flame.fill")
+                LauncherBadge(text: "Opens Flame", symbol: "arrow.up.forward.app.fill")
+                LauncherBadge(text: "JIT or interpreter", symbol: "tortoise.fill", tint: LauncherLook.sand)
             case .web:
                 LauncherBadge(text: "Your own file", symbol: "doc.fill")
                 LauncherBadge(text: "No JIT", symbol: "globe")

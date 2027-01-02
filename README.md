@@ -32,6 +32,13 @@ Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chun
   StikDebug or SideStore. Beta, off by default (Classic Java setup); otherwise it hands off to the Amethyst app.
   Amethyst's GPL-3.0 code is combined with Blockintouch under AGPL-3.0 section 13; its licence and
   third-party notices ship in the app (`Amethyst-LICENSE.txt`, `Amethyst-NOTICE.txt`).
+- **Java — Flame**: the separate [FlameLauncher BT](https://github.com/kiddreads/FlameLauncher/releases/tag/bt-1) app.
+  **Based on FlameLauncher for iOS by Donghyun Yang and contributors, AGPL-3.0**; it is a modified version, not the
+  original, and not endorsed by them. Play opens it with the installation's Minecraft version, mod loader and JIT or
+  interpreter choice (no JIT, much slower, up to 1.21.11), through the `flamelauncherbt://` links in its
+  `docs/LAUNCH-CONTRACT.md`. It signs in by itself (Blockintouch passes it no account or token) and keeps its own
+  worlds, mods, controls and settings; the version has to be installed in it first. Also works when Flame is inside
+  LiveContainer (type its folder names in Flame setup).
 - **Mod loaders** (Geode and Classic Java): Fabric, Quilt, Forge from 1.6.4, NeoForge from 1.20.2 and OptiFine, with
   a choice of the exact version. Forge up to 1.12.2 is put in place directly; newer Forge and NeoForge run their own
   installer in the engine's Java window, after which the app has to be opened again. OptiFine may not be

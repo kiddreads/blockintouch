@@ -9,6 +9,7 @@ enum EngineFactory {
             .horizon: HorizonEngine(accounts: accounts, resources: horizon, settings: settings),
             .geode: GeodeEngine(accounts: accounts),
             .amethyst: AmethystEngine(),
+            .flame: FlameEngine(),
             .web: WebEngine(accounts: accounts, settings: settings),
         ]
     }

@@ -59,7 +59,7 @@ struct ProfilesPage: View {
             HStack(spacing: look.s(10)) {
                 action("Edit", "slider.horizontal.3") { model.sheet = .editor(profile, profile.engine) }
                 action("Copy", "plus.square.on.square") { model.duplicate(profile) }
-                if !profile.hasTools {
+                if !profile.hasTools && profile.engine != .flame {
                     action("Worlds", "globe.americas.fill") {
                         model.select(profile)
                         model.page = .content

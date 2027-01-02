@@ -94,7 +94,8 @@ final class JITService: ObservableObject {
         switch profile.engine {
         case .geode: !(GeodeSettings.shared.withoutJIT && GeodeSettings.canPlayWithoutJIT(profile.version))
         case .amethyst: EmbeddedJava.active
-        case .bedrockIPA, .horizon, .web: false
+        // Flame is its own app and turns its own JIT on
+        case .bedrockIPA, .horizon, .flame, .web: false
         }
     }
 

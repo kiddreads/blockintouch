@@ -597,7 +597,7 @@ extension GameProfile {
         switch engine {
         case .bedrockIPA: return version.isEmpty ? "No build chosen" : "Build " + version
         case .web: return WebBuild.versionText(id: version)
-        case .horizon, .geode, .amethyst: return (version.isEmpty ? "No version chosen" : "Minecraft " + version) + loaderName
+        case .horizon, .geode, .amethyst, .flame: return (version.isEmpty ? "No version chosen" : "Minecraft " + version) + loaderName
         }
     }
 

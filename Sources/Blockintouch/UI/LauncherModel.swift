@@ -300,6 +300,7 @@ final class LauncherModel: ObservableObject {
     func confirmDelete(_ profile: GameProfile) {
         if profile.engine == .web { return confirmDeleteWeb(profile) }
         let files = profile.edition == .java
+        let flame = profile.engine == .flame
         var actions = [LauncherAlert.Action(title: files ? "Delete, keep worlds" : "Delete installation", destructive: true) { [weak self] in
             self?.delete(profile, deleteFiles: false)
         }]
@@ -310,7 +311,9 @@ final class LauncherModel: ObservableObject {
         }
         actions.append(.init(title: "Cancel"))
         alert = LauncherAlert(title: "Delete " + profile.name + "?",
-                              message: files
+                              message: flame
+                                  ? "Flame keeps its own worlds and mods: those are not touched. Any files Blockintouch has for this installation can stay in Files, or be deleted with it."
+                                  : files
                                   ? "Its worlds, packs and mods can stay in Files, or be deleted with it. Deleted files cannot be brought back."
                                   : "The imported build and Minecraft’s own worlds are not touched.",
                               symbol: "trash.fill", actions: actions)
@@ -341,7 +344,8 @@ final class LauncherModel: ObservableObject {
         case .amethyst: EmbeddedJava.active && !accounts.canPlayJava(account)
         // Crystall takes only the Microsoft account that owns the game itself
         case .geode: account.isOffline || !accounts.canPlayJava(account)
-        case .bedrockIPA, .web: false
+        // Flame signs in by itself: Blockintouch's accounts never go to it
+        case .bedrockIPA, .flame, .web: false
         }
     }
 
@@ -366,6 +370,8 @@ final class LauncherModel: ObservableObject {
             if needsJavaAccount(profile) { chooseAccount(for: profile) } else { sheet = .editor(profile, profile.engine) }
         case .amethyst:
             sheet = .classicHelp
+        case .flame:
+            sheet = FlameApp.problem(profile) == nil && !FlameApp.available ? .flameHelp : .editor(profile, profile.engine)
         case .web:
             if webBuilds.builds.isEmpty {
                 page = .library
@@ -536,6 +542,10 @@ final class LauncherModel: ObservableObject {
                 case .geode: inbox.post(.success, "Minecraft is starting", profile.name)
                 case .amethyst where EmbeddedJava.active: inbox.post(.success, "Minecraft is starting", profile.name)
                 case .amethyst: inbox.post(.success, "Opened Amethyst", "Choose \(profile.version) there and press Play.")
+                case .flame:
+                    inbox.post(.success, "Opened Flame", FlameApp.inLiveContainer
+                               ? "If Flame was already open and nothing changed, close it there and press Play again."
+                               : profile.name)
                 case .horizon:
                     // launch returns just before Horizon takes over: leave the screen awake for the game
                     launch = nil
@@ -827,6 +837,9 @@ final class LauncherModel: ObservableObject {
     }
 
     // MARK: - Playtime
+
+    /// The app a game was handed to said it didn't start: nothing was played.
+    func handOffFailed() { playSession = nil }
 
     private func beginPlaySession(_ profile: GameProfile) {
         let inApp = profile.engine == .horizon || profile.engine == .web || profile.engine == .geode
@@ -1169,6 +1182,10 @@ final class LauncherModel: ObservableObject {
             inbox.post(answer.ok ? .success : .warning, answer.title, answer.detail)
             edition = .bedrock
             page = .builds
+            return
+        }
+        if let answer = FlameLink.answer(url) {
+            handle(answer)
             return
         }
         guard url.isFileURL else {

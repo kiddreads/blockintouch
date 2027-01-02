@@ -7,13 +7,13 @@ enum ContentRules {
     static let classicLoaders = ["fabric", "quilt", "forge", "neoforge"]
     static let modLoaderNames = ["fabric", "quilt", "forge", "neoforge"]
 
-    /// What an installation's page offers. Java (Web) and Bedrock keep their content their own way.
+    /// What an installation's page offers. Flame, Java (Web) and Bedrock keep their content their own way.
     static func kinds(engine: EngineKind, loader: String?) -> [ContentKind] {
         switch engine {
         case .horizon: [.mod, .resourcePack, .shaderPack, .dataPack]
         case .geode, .amethyst:
             (modLoaders(loader).isEmpty ? [] : [.mod]) + [.modpack, .resourcePack, .shaderPack, .dataPack, .world]
-        case .web, .bedrockIPA: []
+        case .flame, .web, .bedrockIPA: []
         }
     }
 
@@ -21,7 +21,7 @@ enum ContentRules {
         switch engine {
         case .horizon: kind == .resourcePack || kind == .dataPack ? [.modrinth, .horizon] : [.horizon]
         case .geode, .amethyst: kind == .world ? [.curseforge] : [.modrinth, .curseforge]
-        case .web, .bedrockIPA: []
+        case .flame, .web, .bedrockIPA: []
         }
     }
 

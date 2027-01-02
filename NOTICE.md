@@ -58,6 +58,14 @@ ExportPairingFileHandler (https://github.com/SideStore/SideStore).
 Downloaded on demand from https://github.com/doronz88/DeveloperDiskImage. It is Apple's and is
 not shipped with Blockintouch.
 
+## Flame (Sources/Blockintouch/Engines/Flame/)
+
+The Flame engine starts FlameLauncher BT, a separate app that Blockintouch doesn't include or ship.
+It is based on FlameLauncher for iOS (https://github.com/FlameLaunchers/FlameLauncher-iOS) by Donghyun Yang
+and contributors, AGPL-3.0. FlameLauncher BT (https://github.com/kiddreads/FlameLauncher) is a modified
+version: not the original, and not endorsed by its authors. Blockintouch only sends it the links in its
+docs/LAUNCH-CONTRACT.md.
+
 ## Geode (tools/crystall/, Sources/Blockintouch/Engines/Geode/)
 
 Geode is a modified version of Crystall (https://github.com/Nichtpio1/crystall-ios), GPL-3.0 with the

@@ -28,10 +28,12 @@ extension LauncherModel {
 
     /// A Java version was chosen: it gets an installation, and the offer to play it.
     func chooseJava(_ version: String, with engine: EngineKind) {
-        let profile = useVersion(engine, version, name: (engine == .geode ? "Minecraft " : "Classic Java ") + version,
-                                 icon: LauncherArt.grassBlock)
+        let prefix = engine == .geode ? "Minecraft " : engine == .flame ? "Flame " : "Classic Java "
+        let profile = useVersion(engine, version, name: prefix + version, icon: LauncherArt.grassBlock)
         alert = LauncherAlert(title: "Minecraft " + version,
-                              message: engine == .geode || EmbeddedJava.active
+                              message: engine == .flame
+                                  ? "Play opens Flame and starts \(version). Install it in Flame first; Flame downloads it."
+                                  : engine == .geode || EmbeddedJava.active
                                   ? "Play downloads \(version) from Mojang and runs it right here. It needs JIT."
                                   : "Play opens Amethyst. Choose \(version) there; Amethyst downloads it. It needs JIT.",
                               symbol: "play.circle.fill", actions: [

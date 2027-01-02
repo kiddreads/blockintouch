@@ -4,6 +4,13 @@
 import SwiftUI
 
 extension JavaCatalog {
+    /// What Flame plays: 1.7 and newer, and without JIT nothing past its interpreter.
+    func flameVersions(interpreter: Bool, snapshots: Bool = false, matching search: String = "") -> [Version] {
+        let oldest = versions.first { $0.id == "1.7.2" }?.released ?? .distantPast
+        return versions(classic: false, snapshots: snapshots, old: false, matching: search)
+            .filter { $0.released >= oldest && (!interpreter || FlameLink.interpreterRuns($0.id)) }
+    }
+
     /// Releases always; snapshots and old beta/alpha when asked for.
     func versions(classic: Bool, snapshots: Bool, old: Bool, matching search: String) -> [Version] {
         (classic ? classicVersions : versions).filter { item in
@@ -136,16 +143,22 @@ private struct ClassicVersionsPanel: View {
     @State private var engine: EngineKind = EmbeddedGeode.included ? .geode : .amethyst
 
     var body: some View {
-        let shown = model.catalog.versions(classic: engine == .amethyst, snapshots: snapshots, old: old, matching: search)
+        let shown = engine == .flame
+            ? model.catalog.flameVersions(interpreter: false, snapshots: snapshots, matching: search)
+            : model.catalog.versions(classic: engine == .amethyst, snapshots: snapshots, old: old, matching: search)
         let made = Set(model.profiles(for: .java).filter { $0.engine == engine }.map(\.version))
-        LauncherPanel(title: engine == .geode ? "EVERY JAVA VERSION · GEODE" : "CLASSIC JAVA · AMETHYST") {
-            if EmbeddedGeode.included {
-                HStack(spacing: look.s(8)) {
+        LauncherPanel(title: engine == .geode ? "EVERY JAVA VERSION · GEODE"
+                      : engine == .flame ? "JAVA IN ITS OWN APP · FLAME" : "CLASSIC JAVA · AMETHYST") {
+            HStack(spacing: look.s(8)) {
+                if EmbeddedGeode.included {
                     ChunkyChoice(title: "Geode", symbol: "diamond.fill", selected: engine == .geode) { engine = .geode }
-                    ChunkyChoice(title: "Classic Java", symbol: "cup.and.saucer.fill", selected: engine == .amethyst) { engine = .amethyst }
                 }
+                ChunkyChoice(title: "Classic Java", symbol: "cup.and.saucer.fill", selected: engine == .amethyst) { engine = .amethyst }
+                ChunkyChoice(title: "Flame", symbol: "flame.fill", selected: engine == .flame) { engine = .flame }
             }
-            LauncherNote(engine == .geode
+            LauncherNote(engine == .flame
+                ? "Minecraft 1.7 and newer. Choose one to make an installation; Play opens Flame and starts it. Install it in Flame first."
+                : engine == .geode
                 ? "Choose one to make an installation and press Play: it runs right here. 26.x works too. Needs JIT."
                 : EmbeddedJava.active
                 ? "Every Java version up to \(JavaCatalog.newestClassic). Choose one to make an installation and press Play: it runs right here. Needs JIT."
@@ -153,7 +166,9 @@ private struct ClassicVersionsPanel: View {
             ChunkyField(placeholder: "Search versions", text: $search)
             HStack(spacing: look.s(8)) {
                 ChunkyChoice(title: "Snapshots", symbol: snapshots ? "checkmark" : nil, selected: snapshots) { snapshots.toggle() }
-                ChunkyChoice(title: "Old beta & alpha", symbol: old ? "checkmark" : nil, selected: old) { old.toggle() }
+                if engine != .flame {
+                    ChunkyChoice(title: "Old beta & alpha", symbol: old ? "checkmark" : nil, selected: old) { old.toggle() }
+                }
                 Button { Task { await refresh() } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.chunkySecondary)
                     .disabled(loading)

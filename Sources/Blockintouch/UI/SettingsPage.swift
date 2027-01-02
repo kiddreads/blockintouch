@@ -77,6 +77,7 @@ struct SettingsPage: View {
             credit("litehook", "MIT · hooks for in-app Bedrock", "https://github.com/LiveContainer/litehook")
             credit("Crystall", "GPL-3.0 · Geode is a modified version of it, not the original and not endorsed by its author", "https://github.com/Nichtpio1/crystall-ios")
             credit("Amethyst", "GPL-3.0 · the classic Java path, and what Crystall is built on", "https://github.com/AngelAuraMC/Amethyst-iOS")
+            credit("FlameLauncher", "AGPL-3.0 · Flame is based on FlameLauncher for iOS by Donghyun Yang and contributors; modified, not endorsed by them", "https://github.com/FlameLaunchers/FlameLauncher-iOS")
             credit("PojavLauncher", "GPL-3.0 · where Java on iPhone and iPad started", "https://github.com/PojavLauncherTeam/PojavLauncher_iOS")
             credit("ZIPFoundation", "MIT · zip files", "https://github.com/weichsel/ZIPFoundation")
             credit("idevice", "MIT · the built-in JIT enabler", "https://github.com/jkcoxson/idevice")

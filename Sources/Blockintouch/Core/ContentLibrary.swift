@@ -86,6 +86,9 @@ final class ContentLibrary: ObservableObject {
 
     func importContent(_ url: URL, into profile: GameProfile) async throws -> Item.Kind {
         let engine = profile.engine
+        if engine == .flame {
+            throw BlockintouchError.message("Flame keeps its own worlds, packs and mods. Add this file in Flame.")
+        }
         if engine == .bedrockIPA, BedrockRuntime.shared.runsInApp,
            BedrockAddons.extensions.contains(url.pathExtension.lowercased()) {
             // straight into Minecraft's folders for this version

@@ -24,6 +24,9 @@ struct ProfileEditorSheet: View {
     @State private var geodeShader: Bool
     @State private var geodeShaderLevel: String
     @State private var choosingVersion = false
+    @State private var flameMode: FlameLink.Mode
+    /// One installation in Flame's list; empty for the newest played of this version and loader.
+    @State private var flameInstance: String
 
     init(original: GameProfile?, engine: EngineKind) {
         self.original = original
@@ -42,6 +45,8 @@ struct ProfileEditorSheet: View {
         let account = original?.options[AccountService.profileOption]
         _ownAccount = State(initialValue: account != nil)
         _accountID = State(initialValue: account ?? "")
+        _flameMode = State(initialValue: original.map(FlameApp.mode) ?? .jit)
+        _flameInstance = State(initialValue: original?.options[FlameLink.instanceOption] ?? "")
     }
 
     var body: some View {
@@ -57,6 +62,7 @@ struct ProfileEditorSheet: View {
             versionPanel
             if engine == .amethyst { loaderPanel }
             if engine == .geode { geodePanels }
+            if engine == .flame { flamePanels }
             if engine == .web {
                 accountPanel
                 LauncherPanel(title: "SERVERS, VIDEO AND CONTROLS") {
@@ -105,7 +111,7 @@ struct ProfileEditorSheet: View {
                 Button(original == nil ? "CREATE" : "SAVE") { save(then: nil) }
                     .buttonStyle(.chunky(.primary, fill: true, height: 64))
                     // a Bedrock installation may be made before its IPA is imported
-                    .disabled(engine != .bedrockIPA && version.isEmpty)
+                    .disabled(engine != .bedrockIPA && version.isEmpty || tooNewForInterpreter)
             }
         }
         .onAppear {
@@ -114,7 +120,7 @@ struct ProfileEditorSheet: View {
             if !model.accounts.accounts.contains(where: { $0.id == accountID }) { ownAccount = false }
         }
         .task(id: engine) {
-            guard engine == .amethyst || engine == .geode else { return }
+            guard engine == .amethyst || engine == .geode || engine == .flame else { return }
             if model.catalog.versions.isEmpty { await model.catalog.refresh() }
             pickDefaultVersion()
             await withTaskGroup(of: (String, Set<String>?).self) { group in
@@ -125,7 +131,8 @@ struct ProfileEditorSheet: View {
             }
         }
         .onChange(of: version) { old, _ in
-            if !loader.isEmpty, !offers(loader) { chooseLoader("") }
+            // one picked from Flame’s own list is there, whatever the loaders’ lists say
+            if !loader.isEmpty, pinned.isEmpty, !offers(loader) { chooseLoader("") }
             if !old.isEmpty { loaderVersion = "" } // a loader version belongs to one Minecraft version
         }
         .sheet(isPresented: $choosingLoader) {
@@ -136,7 +143,7 @@ struct ProfileEditorSheet: View {
                 .preferredColorScheme(look.classic ? nil : .dark)
         }
         .sheet(isPresented: $choosingVersion) {
-            JavaVersionPickerSheet(engine: engine, selection: $version)
+            JavaVersionPickerSheet(engine: engine, selection: $version, interpreter: engine == .flame && flameMode == .interpreter)
                 .environmentObject(model)
                 .environment(\.look, look)
                 .foregroundStyle(look.text)
@@ -157,16 +164,20 @@ struct ProfileEditorSheet: View {
         LauncherPanel(title: "MOD LOADER") {
             LauncherFlow(spacing: look.s(8)) {
                 ChunkyChoice(title: "Vanilla", selected: loader.isEmpty) { chooseLoader("") }.fixedSize()
-                ForEach(JavaLoaders.choices, id: \.self) { item in
+                ForEach(engine == .flame ? FlameLink.loaders : JavaLoaders.choices, id: \.self) { item in
                     ChunkyChoice(title: JavaLoaders.title(item), selected: loader == item) { chooseLoader(item) }.fixedSize()
                         .disabled(!offers(item)).opacity(offers(item) ? 1 : 0.4)
                 }
             }
-            loaderVersionButton
-            if JavaLoaders.mayNeedInstaller(loader, minecraft: version) {
+            if engine == .flame {
+                LauncherNote("Flame uses the loader version its own installation has.")
+            } else {
+                loaderVersionButton
+            }
+            if engine != .flame && JavaLoaders.mayNeedInstaller(loader, minecraft: version) {
                 LauncherNote("The first Play runs \(JavaLoaders.title(loader))’s own installer, then Blockintouch closes. Open it again and press Play.")
             }
-            if loader == "optifine" {
+            if engine != .flame && loader == "optifine" {
                 LauncherNote("OptiFine comes from optifine.net. The first Play asks you to download it there.")
             }
             if !version.isEmpty && !JavaLoaders.canExist("forge", minecraft: version) {
@@ -246,9 +257,69 @@ struct ProfileEditorSheet: View {
         }
     }
 
+    private var tooNewForInterpreter: Bool {
+        engine == .flame && flameMode == .interpreter && !version.isEmpty && !FlameLink.interpreterRuns(version)
+    }
+
+    /// The picked Flame installation, while version and loader still are its own.
+    private var pinned: String {
+        guard !flameInstance.isEmpty, engine == .flame else { return "" }
+        if let listed = FlameApp.instances.first(where: { $0.id == flameInstance }) {
+            return listed.version == version && listed.loader == (loader.isEmpty ? "vanilla" : loader) ? flameInstance : ""
+        }
+        // not in the last list: kept as it was saved, while nothing about it changes
+        return flameInstance == original?.options[FlameLink.instanceOption] && version == original?.version
+            && loader == (original?.loader ?? "") ? flameInstance : ""
+    }
+
+    @ViewBuilder private var flamePanels: some View {
+        loaderPanel
+        let listed = FlameApp.instances
+        let chosen = pinned
+        LauncherPanel(title: "HOW JAVA RUNS") {
+            choiceRow(selected: flameMode == .jit, title: "JIT (automatic)",
+                      detail: "Full speed. Flame turns JIT on, and shows how if it can’t.") { flameMode = .jit }
+            choiceRow(selected: flameMode == .interpreter, title: "Interpreter (no JIT)",
+                      detail: "Much slower. Up to Minecraft \(FlameLink.newestInterpreted). Best for old versions without mods.") {
+                flameMode = .interpreter
+            }
+            if tooNewForInterpreter {
+                LauncherNote("The interpreter can’t play \(version). Choose an older version, or JIT.")
+            }
+        }
+        LauncherPanel(title: "WHICH ONE IN FLAME") {
+            choiceRow(selected: chosen.isEmpty, title: "Last played of this version",
+                      detail: "Flame picks the newest played with this version and mod loader.") { flameInstance = "" }
+            ForEach(listed) { item in
+                choiceRow(selected: chosen == item.id, title: item.name,
+                          detail: "Minecraft " + item.version
+                              + (item.loader == "vanilla" ? "" : " · " + JavaLoaders.title(item.loader))
+                              + (item.mode == FlameLink.Mode.interpreter.rawValue ? " · interpreter" : "")) {
+                    flameInstance = item.id
+                    version = item.version
+                    loader = item.loader == "vanilla" ? "" : item.loader
+                    flameMode = FlameLink.Mode(rawValue: item.mode) ?? .jit
+                }
+            }
+            if FlameApp.available {
+                Button { model.askFlameForInstances() } label: {
+                    Label(listed.isEmpty ? "Get the list from Flame" : "Get the list again", systemImage: "list.bullet")
+                }
+                .buttonStyle(.chunky(.secondary, fill: true))
+                LauncherNote("Flame opens and comes straight back with its installations.")
+            }
+        }
+        LauncherPanel(title: "ITS OWN APP") {
+            LauncherNote("Flame signs in on its own and keeps its own worlds, mods and controls. Install this version in Flame first.")
+            Button { save(then: .flameHelp) } label: { Label("Save and open Flame setup", systemImage: "flame.fill") }
+                .buttonStyle(.chunky(.secondary, fill: true))
+                .disabled(version.isEmpty || tooNewForInterpreter)
+        }
+    }
+
     /// An existing installation keeps its edition, and with it its files.
     private var engineChoices: [EngineKind] {
-        guard let original else { return [.bedrockIPA, .horizon, .geode, .amethyst] + (model.webBuilds.builds.isEmpty ? [] : [.web]) }
+        guard let original else { return [.bedrockIPA, .horizon, .geode, .amethyst, .flame] + (model.webBuilds.builds.isEmpty ? [] : [.web]) }
         return EngineKind.allCases.filter {
             $0.edition == original.edition && ($0 != .web || original.engine == .web || !model.webBuilds.builds.isEmpty)
         }
@@ -260,6 +331,7 @@ struct ProfileEditorSheet: View {
         case .horizon: "Horizon"
         case .geode: "Minecraft" + (version.isEmpty ? "" : " " + version)
         case .amethyst: "Classic Java" + (version.isEmpty ? "" : " " + version)
+        case .flame: "Flame" + (version.isEmpty ? "" : " " + version)
         case .web: "Java (Web)"
         }
     }
@@ -271,6 +343,7 @@ struct ProfileEditorSheet: View {
             let editionChanged = engine.edition != kind.edition
             engine = kind
             version = kind == original?.engine ? original?.version ?? "" : ""
+            if kind == .flame && !FlameLink.loaders.contains(loader) { chooseLoader("") }
             if editionChanged { icon = kind == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock }
             pickDefaultVersion()
         } label: {
@@ -321,7 +394,7 @@ struct ProfileEditorSheet: View {
                                    ? "Downloaded"
                                    : "Not downloaded · Play downloads about " + LauncherFormat.bytes(HorizonResources.estimatedDownloadBytes))
                 }
-            case .geode, .amethyst:
+            case .geode, .amethyst, .flame:
                 Button { choosingVersion = true } label: {
                     HStack {
                         Text(version.isEmpty ? "Choose a version" : "Minecraft " + version)
@@ -330,7 +403,9 @@ struct ProfileEditorSheet: View {
                     }
                 }
                 .buttonStyle(.chunky(.secondary, fill: true, height: 64))
-                LauncherNote(engine == .geode || EmbeddedJava.active
+                LauncherNote(engine == .flame
+                    ? "Play opens Flame with this version. Install it there first; Flame downloads it."
+                    : engine == .geode || EmbeddedJava.active
                     ? "Play downloads this version from Mojang and runs it inside Blockintouch."
                     : "Blockintouch opens Amethyst. Choose the same version there; Amethyst downloads the game.")
             case .web:
@@ -392,6 +467,8 @@ struct ProfileEditorSheet: View {
             version = model.catalog.versions.first { $0.type == "release" }?.id ?? ""
         case .amethyst:
             version = model.catalog.classicVersions.first { $0.type == "release" }?.id ?? ""
+        case .flame:
+            version = model.catalog.flameVersions(interpreter: flameMode == .interpreter).first { $0.type == "release" }?.id ?? ""
         case .web:
             version = model.webBuilds.builds.last?.id ?? ""
         }
@@ -406,7 +483,12 @@ struct ProfileEditorSheet: View {
         profile.name = trimmed.isEmpty ? fallback : trimmed
         profile.engine = engine
         profile.version = version
-        profile.loader = (engine == .geode || engine == .amethyst) && JavaLoaders.choices.contains(loader) ? loader : nil
+        profile.loader = (engine == .geode || engine == .amethyst) && JavaLoaders.choices.contains(loader)
+            || engine == .flame && FlameLink.loaders.contains(loader) ? loader : nil
+        if engine == .flame {
+            profile.options[FlameLink.modeOption] = flameMode == .interpreter ? flameMode.rawValue : nil
+            profile.options[FlameLink.instanceOption] = pinned.isEmpty ? nil : pinned
+        }
         if engine == .geode {
             profile.options[GeodeRenderer.option] = renderer.isEmpty ? nil : renderer
             profile.options[EmbeddedGeode.modOption] = geodeMod ? "on" : nil
@@ -425,6 +507,7 @@ struct ProfileEditorSheet: View {
         switch next {
         case .webSettings: model.sheet = .webSettings(profile)
         case .geode: model.sheet = .geode
+        case .flameHelp: model.sheet = .flameHelp
         default: model.sheet = nil
         }
     }
@@ -512,10 +595,12 @@ struct LoaderVersionPickerSheet: View {
     }
 }
 
-/// Java versions for Geode and Classic Java, from JavaCatalog.
+/// Java versions for Geode, Classic Java and Flame, from JavaCatalog.
 struct JavaVersionPickerSheet: View {
     let engine: EngineKind
     @Binding var selection: String
+    /// Flame without JIT: only what its interpreter can run.
+    var interpreter = false
     @EnvironmentObject private var model: LauncherModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.look) private var look
@@ -525,7 +610,10 @@ struct JavaVersionPickerSheet: View {
     @State private var loading = false
 
     private var shown: [JavaCatalog.Version] {
-        model.catalog.versions(classic: engine == .amethyst, snapshots: snapshots, old: old, matching: search)
+        if engine == .flame {
+            return model.catalog.flameVersions(interpreter: interpreter, snapshots: snapshots, matching: search)
+        }
+        return model.catalog.versions(classic: engine == .amethyst, snapshots: snapshots, old: old, matching: search)
     }
 
     var body: some View {
@@ -533,13 +621,19 @@ struct JavaVersionPickerSheet: View {
             ChunkyField(placeholder: "Search versions", text: $search)
             HStack(spacing: look.s(8)) {
                 ChunkyChoice(title: "Snapshots", symbol: snapshots ? "checkmark" : nil, selected: snapshots) { snapshots.toggle() }
-                ChunkyChoice(title: "Old", symbol: old ? "checkmark" : nil, selected: old) { old.toggle() }
+                if engine != .flame {
+                    ChunkyChoice(title: "Old", symbol: old ? "checkmark" : nil, selected: old) { old.toggle() }
+                }
                 Button { Task { await refresh() } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.chunkySecondary)
                     .accessibilityLabel("Refresh versions")
             }
             if engine == .amethyst {
                 LauncherNote("Classic Java runs Minecraft up to \(JavaCatalog.newestClassic). For newer versions, choose Geode" + (EmbeddedGeode.included ? "." : " or Horizon."))
+            }
+            if engine == .flame {
+                LauncherNote(interpreter ? "Flame’s interpreter runs Minecraft 1.7 to \(FlameLink.newestInterpreted)."
+                                         : "Flame runs Minecraft 1.7 and newer.")
             }
             if loading {
                 HStack(spacing: look.s(12)) { ProgressView(); LauncherNote("Loading versions…") }

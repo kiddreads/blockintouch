@@ -121,6 +121,8 @@ targets:
           - stikdebug
           - stikjit
           - amethyst
+          # Flame: the separate FlameLauncher BT app
+          - flamelauncherbt
           - minecraft
         CFBundleURLTypes:
           # First, as in LiveContainer: LiveContainerMain takes the app's scheme from here.

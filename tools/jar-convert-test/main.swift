@@ -334,9 +334,10 @@ expect(lamps.text("horizon-mod.toml")?.contains("ruby_gems = { version = \"*\", 
 expect(mods.first { $0.manifest?.id == "lamps" }?.manifest?.requires == [], "not required")
 
 // What goes to Classic Java with a jar: itself, Fabric API and what it needs.
-let classic = report(gems).classicJars(in: batch.reports).map(\.lastPathComponent)
+let classic = report(gems).classicJars(in: batch.reports, for: .amethyst).map(\.lastPathComponent)
 expect(classic == [gems.lastPathComponent, api.lastPathComponent], "classic jars \(classic)")
 expect(report(gems).classicLoader == .fabric && report(neo).classicLoader == nil, "classic loader")
+expect(report(neo).loader(for: .geode) == .neoforge && report(gems).loader(for: .geode) == .fabric, "Geode loader")
 expect(report(gems).needsFabricAPI, "needs Fabric API")
 
 // Converting again replaces, and keeps one copy.

@@ -46,6 +46,10 @@ struct SettingsPage: View {
                         .buttonStyle(.chunky(.secondary, fill: true))
                     Button { model.page = .horizon; model.edition = .java } label: { Label("Horizon Setup", systemImage: "bolt.fill") }
                         .buttonStyle(.chunky(.secondary, fill: true))
+                    if EmbeddedGeode.included {
+                        Button { model.sheet = .geode } label: { Label("Geode settings", systemImage: "diamond.fill") }
+                            .buttonStyle(.chunky(.secondary, fill: true))
+                    }
                     LauncherNote("Your files are in the Files app under On My \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone") → Blockintouch.")
                 }
             } aside: {
@@ -70,7 +74,9 @@ struct SettingsPage: View {
             credit("Horizon", "LGPL-3.0 · the native Java engine", "https://github.com/horizon-rust/horizon")
             credit("LiveContainer", "AGPL-3.0 · code borrowed to run Bedrock in-app", "https://github.com/LiveContainer/LiveContainer")
             credit("litehook", "MIT · hooks for in-app Bedrock", "https://github.com/LiveContainer/litehook")
-            credit("Amethyst", "GPL-3.0 · the classic Java path", "https://github.com/AngelAuraMC/Amethyst-iOS")
+            credit("Crystall", "GPL-3.0 · Geode is a modified version of it, not the original and not endorsed by its author", "https://github.com/Nichtpio1/crystall-ios")
+            credit("Amethyst", "GPL-3.0 · the classic Java path, and what Crystall is built on", "https://github.com/AngelAuraMC/Amethyst-iOS")
+            credit("PojavLauncher", "GPL-3.0 · where Java on iPhone and iPad started", "https://github.com/PojavLauncherTeam/PojavLauncher_iOS")
             credit("ZIPFoundation", "MIT · zip files", "https://github.com/weichsel/ZIPFoundation")
             credit("idevice", "MIT · the built-in JIT enabler", "https://github.com/jkcoxson/idevice")
             credit("StikDebug", "AGPL-3.0 · how JIT is enabled on the iPad", "https://github.com/StephenDev0/StikDebug")

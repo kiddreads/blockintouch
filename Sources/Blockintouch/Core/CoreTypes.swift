@@ -16,7 +16,10 @@ enum EngineKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case bedrockIPA
     /// Horizon: Minecraft Java 26.4.1 rewritten natively in Rust (wgpu on Metal). Engine #1 for Java.
     case horizon
-    /// The classic JVM path in the spirit of Amethyst (PojavLauncher lineage). Engine #2 for Java; needs JIT.
+    /// Geode: the original Java game on a JVM, through a modified Crystall built into the app. Every
+    /// version including 26.x, all mod loaders, Metal. Needs JIT (1.17 to 1.21.11 can do without).
+    case geode
+    /// The classic JVM path in the spirit of Amethyst (PojavLauncher lineage), up to 1.21.11; needs JIT.
     case amethyst
     /// Minecraft Java as a browser build (Eaglercraft) the player imports, run by WebKit. No JIT.
     case web
@@ -27,6 +30,7 @@ enum EngineKind: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .bedrockIPA: "Minecraft for iOS"
         case .horizon: "Horizon (native)"
+        case .geode: "Geode"
         case .amethyst: "Classic Java (JVM)"
         case .web: "Java (Web)"
         }
@@ -40,7 +44,7 @@ struct GameProfile: Codable, Identifiable, Hashable, Sendable {
     var engine: EngineKind
     /// Bedrock: the imported build's id (BedrockBuild.id). Java: a version id such as "26.4.1".
     var version: String
-    /// Optional mod loader for the classic Java engine ("fabric", "quilt"), nil for vanilla.
+    /// Optional mod loader for the JVM engines ("fabric", "quilt"; Geode also "forge", "neoforge"), nil for vanilla.
     var loader: String? = nil
     /// SF Symbol or bundled image name for the card.
     var icon: String = "cube.fill"

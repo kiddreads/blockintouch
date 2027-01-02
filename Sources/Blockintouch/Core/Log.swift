@@ -246,7 +246,7 @@ struct LaunchBreadcrumb: Codable {
         crumb.write()
     }
 
-    /// A session this process can't see the end of (Classic Java) turned out to have failed.
+    /// A session this process can't see the end of (Classic Java, Geode) turned out to have failed.
     static func endedUnexpectedly(_ engine: EngineKind) {
         guard var crumb = read(), crumb.engine == engine.rawValue else { return }
         crumb.status = .endedUnexpectedly

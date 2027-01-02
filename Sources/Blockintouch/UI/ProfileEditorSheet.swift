@@ -19,6 +19,9 @@ struct ProfileEditorSheet: View {
     @State private var server: String
     @State private var ownAccount: Bool
     @State private var accountID: String
+    @State private var renderer: String
+    @State private var geodeMod: Bool
+    @State private var geodeShader: Bool
     @State private var choosingVersion = false
 
     init(original: GameProfile?, engine: EngineKind) {
@@ -31,6 +34,9 @@ struct ProfileEditorSheet: View {
         _loaderVersion = State(initialValue: original?.options["loaderVersion"] ?? "")
         _icon = State(initialValue: original?.icon ?? (engine == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock))
         _server = State(initialValue: original?.options["server"] ?? "")
+        _renderer = State(initialValue: original?.options[GeodeRenderer.option] ?? "")
+        _geodeMod = State(initialValue: original?.options[EmbeddedGeode.modOption] == "on")
+        _geodeShader = State(initialValue: original?.options[EmbeddedGeode.shaderOption] == "on")
         let account = original?.options[AccountService.profileOption]
         _ownAccount = State(initialValue: account != nil)
         _accountID = State(initialValue: account ?? "")
@@ -56,19 +62,10 @@ struct ProfileEditorSheet: View {
                         ChunkyChoice(title: "Quilt", selected: loader == "quilt") { chooseLoader("quilt") }
                             .disabled(!offers("quilt")).opacity(offers("quilt") ? 1 : 0.4)
                     }
-                    if !loader.isEmpty {
-                        Button { choosingLoader = true } label: {
-                            HStack {
-                                Text(loader.capitalized + " " + (loaderVersion.isEmpty ? "· Newest (automatic)" : loaderVersion))
-                                Spacer()
-                                Image(systemName: "chevron.up.chevron.down")
-                            }
-                        }
-                        .buttonStyle(.chunky(.secondary, fill: true, height: 64))
-                        .disabled(version.isEmpty)
-                    }
+                    loaderVersionButton
                 }
             }
+            if engine == .geode { geodePanels }
             if engine == .web {
                 accountPanel
                 LauncherPanel(title: "SERVERS, VIDEO AND CONTROLS") {
@@ -126,7 +123,7 @@ struct ProfileEditorSheet: View {
             if !model.accounts.accounts.contains(where: { $0.id == accountID }) { ownAccount = false }
         }
         .task(id: engine) {
-            guard engine == .amethyst else { return }
+            guard engine == .amethyst || engine == .geode else { return }
             if model.catalog.versions.isEmpty { await model.catalog.refresh() }
             pickDefaultVersion()
             for name in ["fabric", "quilt"] where loaderGames[name] == nil {
@@ -144,7 +141,7 @@ struct ProfileEditorSheet: View {
                 .preferredColorScheme(look.classic ? nil : .dark)
         }
         .sheet(isPresented: $choosingVersion) {
-            JavaVersionPickerSheet(selection: $version)
+            JavaVersionPickerSheet(engine: engine, selection: $version)
                 .environmentObject(model)
                 .environment(\.look, look)
                 .foregroundStyle(look.text)
@@ -154,7 +151,28 @@ struct ProfileEditorSheet: View {
     }
 
     /// Whether the loader exists for the chosen Minecraft; yes while its list isn't here.
-    private func offers(_ name: String) -> Bool { loaderGames[name]?.contains(version) ?? true }
+    private func offers(_ name: String) -> Bool {
+        switch name {
+        case "forge": version.isEmpty || version.compare("1.12.2", options: .numeric) != .orderedAscending
+        case "neoforge": version.isEmpty || version.compare("1.20.2", options: .numeric) != .orderedAscending
+        default: loaderGames[name]?.contains(version) ?? true
+        }
+    }
+
+    /// Fabric and Quilt let the player choose; Forge's and NeoForge's installers bring the newest.
+    @ViewBuilder private var loaderVersionButton: some View {
+        if loader == "fabric" || loader == "quilt" {
+            Button { choosingLoader = true } label: {
+                HStack {
+                    Text(loader.capitalized + " " + (loaderVersion.isEmpty ? "· Newest (automatic)" : loaderVersion))
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down")
+                }
+            }
+            .buttonStyle(.chunky(.secondary, fill: true, height: 64))
+            .disabled(version.isEmpty)
+        }
+    }
 
     private func chooseLoader(_ name: String) {
         guard loader != name else { return }
@@ -191,16 +209,54 @@ struct ProfileEditorSheet: View {
         }
     }
 
+    @ViewBuilder private var geodePanels: some View {
+        LauncherPanel(title: "MOD LOADER") {
+            LauncherFlow(spacing: look.s(8)) {
+                ChunkyChoice(title: "Vanilla", selected: loader.isEmpty) { chooseLoader("") }.fixedSize()
+                ForEach(GeodeLoaders.choices, id: \.self) { item in
+                    ChunkyChoice(title: GeodeLoaders.title(item), selected: loader == item) { chooseLoader(item) }.fixedSize()
+                        .disabled(!offers(item)).opacity(offers(item) ? 1 : 0.4)
+                }
+            }
+            loaderVersionButton
+            if loader == "forge" || loader == "neoforge" {
+                LauncherNote("The first Play runs \(GeodeLoaders.title(loader))’s own installer, then Blockintouch closes. Open it again and press Play.")
+            }
+        }
+        LauncherPanel(title: "RENDERER") {
+            ForEach(GeodeRenderer.allCases) { item in
+                choiceRow(selected: renderer == item.rawValue, title: item.title, detail: item.detail) { renderer = item.rawValue }
+            }
+            if let note = GeodeRenderer.note(version) { LauncherNote(note) }
+            if version == "1.21.11" && (loader == "fabric" || loader == "quilt") {
+                ChunkyToggle(title: "Crystall’s mod", detail: "Its menus and touch extras in the game.", isOn: $geodeMod)
+            }
+            if version.hasPrefix("1."), version.compare("1.17", options: .numeric) == .orderedAscending {
+                ChunkyToggle(title: "Built-in shader", detail: "Nicer light and water in old versions, with Crystall Metal.", isOn: $geodeShader)
+            }
+        }
+        accountPanel
+        LauncherPanel(title: "MEMORY, SCREEN AND CONTROLS") {
+            LauncherNote("These are the same for every Geode installation.")
+            Button { save(then: .geode) } label: { Label("Save and open Geode settings", systemImage: "slider.horizontal.3") }
+                .buttonStyle(.chunky(.secondary, fill: true))
+                .disabled(version.isEmpty)
+        }
+    }
+
     /// An existing installation keeps its edition, and with it its files.
     private var engineChoices: [EngineKind] {
-        guard let original else { return [.bedrockIPA, .horizon, .web, .amethyst] }
-        return EngineKind.allCases.filter { $0.edition == original.edition }
+        guard let original else { return [.bedrockIPA, .horizon, .geode, .amethyst] + (model.webBuilds.builds.isEmpty ? [] : [.web]) }
+        return EngineKind.allCases.filter {
+            $0.edition == original.edition && ($0 != .web || original.engine == .web || !model.webBuilds.builds.isEmpty)
+        }
     }
 
     private var defaultName: String {
         switch engine {
         case .bedrockIPA: "Minecraft"
         case .horizon: "Horizon"
+        case .geode: "Minecraft" + (version.isEmpty ? "" : " " + version)
         case .amethyst: "Classic Java" + (version.isEmpty ? "" : " " + version)
         case .web: "Java (Web)"
         }
@@ -212,6 +268,7 @@ struct ProfileEditorSheet: View {
             guard engine != kind else { return }
             let editionChanged = engine.edition != kind.edition
             engine = kind
+            if kind == .amethyst, loader == "forge" || loader == "neoforge" { chooseLoader("") } // only Geode installs these
             version = kind == original?.engine ? original?.version ?? "" : ""
             if editionChanged { icon = kind == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock }
             pickDefaultVersion()
@@ -263,7 +320,7 @@ struct ProfileEditorSheet: View {
                                    ? "Downloaded"
                                    : "Not downloaded · Play downloads about " + LauncherFormat.bytes(HorizonResources.estimatedDownloadBytes))
                 }
-            case .amethyst:
+            case .geode, .amethyst:
                 Button { choosingVersion = true } label: {
                     HStack {
                         Text(version.isEmpty ? "Choose a version" : "Minecraft " + version)
@@ -272,7 +329,7 @@ struct ProfileEditorSheet: View {
                     }
                 }
                 .buttonStyle(.chunky(.secondary, fill: true, height: 64))
-                LauncherNote(EmbeddedJava.active
+                LauncherNote(engine == .geode || EmbeddedJava.active
                     ? "Play downloads this version from Mojang and runs it inside Blockintouch."
                     : "Blockintouch opens Amethyst. Choose the same version there; Amethyst downloads the game.")
             case .web:
@@ -330,6 +387,8 @@ struct ProfileEditorSheet: View {
             version = model.bedrock.builds.first { !$0.isEncrypted }?.id ?? model.bedrock.builds.first?.id ?? ""
         case .horizon:
             version = model.horizon.installedVersions.last ?? HorizonResources.minecraftVersion
+        case .geode:
+            version = model.catalog.versions.first { $0.type == "release" }?.id ?? ""
         case .amethyst:
             version = model.catalog.classicVersions.first { $0.type == "release" }?.id ?? ""
         case .web:
@@ -346,18 +405,25 @@ struct ProfileEditorSheet: View {
         profile.name = trimmed.isEmpty ? fallback : trimmed
         profile.engine = engine
         profile.version = version
-        profile.loader = engine == .amethyst && !loader.isEmpty ? loader : nil
+        // Classic Java installs only the first two itself
+        let loaders = engine == .geode ? GeodeLoaders.choices : engine == .amethyst ? ["fabric", "quilt"] : []
+        profile.loader = loaders.contains(loader) ? loader : nil
+        if engine == .geode {
+            profile.options[GeodeRenderer.option] = renderer.isEmpty ? nil : renderer
+            profile.options[EmbeddedGeode.modOption] = geodeMod ? "on" : nil
+            profile.options[EmbeddedGeode.shaderOption] = geodeShader ? "on" : nil
+        }
         profile.options["loaderVersion"] = profile.loader != nil && !loaderVersion.isEmpty ? loaderVersion : nil
         profile.icon = icon
         let address = server.trimmingCharacters(in: .whitespacesAndNewlines)
         profile.options["server"] = engine == .horizon && !address.isEmpty ? address : nil
-        profile.options[AccountService.profileOption] = (engine == .horizon || engine == .web) && ownAccount
+        profile.options[AccountService.profileOption] = (engine == .horizon || engine == .geode || engine == .web) && ownAccount
             && model.accounts.accounts.contains { $0.id == accountID } ? accountID : nil
         model.save(profile, isNew: original == nil)
-        if case .webSettings = next {
-            model.sheet = .webSettings(profile)
-        } else {
-            model.sheet = nil
+        switch next {
+        case .webSettings: model.sheet = .webSettings(profile)
+        case .geode: model.sheet = .geode
+        default: model.sheet = nil
         }
     }
 }
@@ -432,8 +498,9 @@ struct LoaderVersionPickerSheet: View {
     }
 }
 
-/// Java versions for the classic engine, from JavaCatalog.
+/// Java versions for Geode and Classic Java, from JavaCatalog.
 struct JavaVersionPickerSheet: View {
+    let engine: EngineKind
     @Binding var selection: String
     @EnvironmentObject private var model: LauncherModel
     @Environment(\.dismiss) private var dismiss
@@ -444,7 +511,7 @@ struct JavaVersionPickerSheet: View {
     @State private var loading = false
 
     private var shown: [JavaCatalog.Version] {
-        model.catalog.versions(snapshots: snapshots, old: old, matching: search)
+        model.catalog.versions(classic: engine == .amethyst, snapshots: snapshots, old: old, matching: search)
     }
 
     var body: some View {
@@ -457,7 +524,9 @@ struct JavaVersionPickerSheet: View {
                     .buttonStyle(.chunkySecondary)
                     .accessibilityLabel("Refresh versions")
             }
-            LauncherNote("Classic Java runs Minecraft up to \(JavaCatalog.newestClassic). For \(HorizonPreparer.minecraft), choose Horizon.")
+            if engine == .amethyst {
+                LauncherNote("Classic Java runs Minecraft up to \(JavaCatalog.newestClassic). For newer versions, choose Geode" + (EmbeddedGeode.included ? "." : " or Horizon."))
+            }
             if loading {
                 HStack(spacing: look.s(12)) { ProgressView(); LauncherNote("Loading versions…") }
             }

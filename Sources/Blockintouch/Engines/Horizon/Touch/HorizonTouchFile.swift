@@ -12,7 +12,7 @@ enum HorizonTouchFile {
     /// the layout in Horizon's own editor and our choice is the same, their edits stay.
     private static let stampKey = "horizonTouchStamp"
     /// Raised whenever `json` changes what it writes for the same choice.
-    private static let formatVersion = "5"
+    private static let formatVersion = "6"
 
     /// Horizon's `Control` order (an index into each layout row and `button_visibility`).
     private enum Slot: Int, CaseIterable {
@@ -182,6 +182,7 @@ enum HorizonTouchFile {
             "custom_buttons": [] as [Any],
             "blockintouch": [
                 "sprint_lock": settings.sprintLock,
+                "sprint_far": settings.sprintLock && settings.sprintFar, // horizon-patch/zzz-sprint-far.patch
                 // The rest is read by horizon-patch/touch-xhair.patch.
                 "crosshair_only": settings.aims(chosen),
                 "tap_aim": layout.tapAim,

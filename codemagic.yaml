@@ -5,10 +5,10 @@ workflows:
   ipa:
     name: Blockintouch.ipa
     instance_type: mac_mini_m2
-    max_build_duration: 90
+    max_build_duration: 120
     environment:
       xcode: latest
-      # Amethyst's Java classes build with JDK 8 (tools/amethyst/build.sh).
+      # Amethyst's and Crystall's Java classes build with JDK 8 (tools/amethyst, tools/crystall).
       java: 1.8
       vars:
         # Keep these in step with .github/workflows/build.yml.
@@ -19,6 +19,10 @@ workflows:
         AMETHYST_REPO: AngelAuraMC/Amethyst-iOS
         AMETHYST_COMMIT: f98c4133c72d39e06ceac42b57cc4477c52105fc
         AMETHYST_JRES: "8 17 21 25"
+        CRYSTALL_REPO: Nichtpio1/crystall-ios
+        CRYSTALL_COMMIT: 395c926060ae1152b4bb96fb206c9c64e4930ee6
+        CRYSTALL_VERSION: 1.0b147
+        CRYSTALL_ZERO_SHA256: 9db08d3016f761309fc1ad2ecacfaf61fd6f615fa59576842803db442e4a5187
         XCODEGEN_VERSION: "2.49.1"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     triggering:
@@ -151,6 +155,27 @@ workflows:
           cp -R "$CACHE/$KEY/amethyst" "$CACHE/$KEY/amethyst-assets" out/
           # Amethyst's image sets go into the asset catalog before the app is built.
           cp -R out/amethyst-assets/. Sources/Blockintouch/App/Assets.xcassets/
+      - name: Geode payload (only when Crystall's commit or tools/crystall changed)
+        script: |
+          KEY="geode-ios-${CRYSTALL_COMMIT}-${CRYSTALL_VERSION}-$(find tools/crystall -type f ! -name README.md ! -name package.sh ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-12)"
+          CACHE="$HOME/blockintouch-cache/geode"
+          mkdir -p "$CACHE" out
+          find "$CACHE" -mindepth 1 -maxdepth 1 ! -name "$KEY" -exec rm -rf {} +
+          if [ -f "$CACHE/$KEY/crystall/Geode/Crystall.dylib" ]; then
+            echo "Cached Geode payload matches: skipping its build."
+          else
+            if [ -x /usr/libexec/java_home ] && /usr/libexec/java_home -v 1.8 >/dev/null 2>&1; then
+              export JAVA_HOME="$(/usr/libexec/java_home -v 1.8)"
+            fi
+            if /usr/libexec/java_home -v 17 >/dev/null 2>&1; then export JAVA_HOME_17_arm64="$(/usr/libexec/java_home -v 17)"; fi
+            command -v gmake >/dev/null || brew install make
+            bash tools/crystall/build.sh
+            rm -rf "$CACHE/$KEY" && mkdir -p "$CACHE/$KEY"
+            cp -R out/crystall "$CACHE/$KEY/"
+            rm -rf crystall-src
+          fi
+          rm -rf out/crystall
+          cp -R "$CACHE/$KEY/crystall" out/
       - name: Jar converter tests
         script: tools/jar-convert-test/run.sh
       - name: XcodeGen
@@ -183,12 +208,14 @@ workflows:
           if [ -f out/libblockintouch_prepare.dylib ]; then cp out/libblockintouch_prepare.dylib "$APP/Frameworks/"; else echo "Preparer missing"; fi
           rm -rf "$APP/AngelAuraAmethyst" "$APP/java_runtimes" "$APP/libs" "$APP/libs_caciocavallo" "$APP/libs_caciocavallo17"
           if [ -f out/amethyst/AngelAuraAmethyst ]; then cp -R out/amethyst/. "$APP/"; else echo "Amethyst payload missing"; fi
+          bash tools/crystall/package.sh "$APP" # after Amethyst: it shares those Java runtimes
           du -sh "$APP"
           # Codemagic counts its builds separately from the releases: only the commit is stamped.
           tools/stamp-build.sh "$APP" "$(git rev-parse HEAD)"
           # Ad-hoc sign with the entitlements (extra memory, extended addressing) so the store that
           # installs Blockintouch asks for them; Minecraft for iOS runs in this process and needs them.
           find "$APP" -name "*.dylib" -exec codesign --force --sign - --timestamp=none {} \;
+          for fw in "$APP"/Frameworks/*.framework "$APP"/Geode/Frameworks/*.framework; do [ -d "$fw" ] || continue; codesign --force --sign - --timestamp=none "$fw"; done
           codesign --force --sign - --timestamp=none --entitlements Sources/Blockintouch/App/Blockintouch.entitlements "$APP"
           codesign -d --entitlements - "$APP" 2>/dev/null | grep -E "increased-memory|extended-virtual" || { echo "entitlements missing"; exit 1; }
           rm -rf dist && mkdir -p dist/Payload

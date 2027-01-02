@@ -4,6 +4,7 @@ dist/
 DerivedData/
 .DS_Store
 engine/
+crystall-src/
 out/
 PrepareKit/vendor/
 PrepareKit/target/

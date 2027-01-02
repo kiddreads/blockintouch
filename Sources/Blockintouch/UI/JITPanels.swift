@@ -54,7 +54,7 @@ struct JITSettingsPanel: View {
                 LauncherNote(last.title + ". " + last.detail)
             }
             ChunkyToggle(title: "Enable automatically before Play",
-                         detail: "For Classic Java. If it fails, Play shows the other ways to turn JIT on.",
+                         detail: "For Geode and Classic Java. If it fails, Play shows the other ways to turn JIT on.",
                          isOn: model.setting(\.jitAutoEnable))
             LauncherDivider()
             pairHere

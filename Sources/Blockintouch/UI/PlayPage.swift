@@ -87,6 +87,7 @@ struct PlayPage: View {
         case .bedrockIPA: BedrockRuntime.shared.runsInApp ? "Your Minecraft for iOS, played right here."
                                                         : "Your Minecraft for iOS, run through LiveContainer."
         case .horizon: "Horizon: rebuilt natively in Rust, on Metal."
+        case .geode: "Geode: the original Java game, drawn with Metal. It needs JIT."
         case .amethyst: EmbeddedJava.active ? "Classic Java, played right here. It needs JIT."
                                             : "Classic Java runs in Amethyst. It needs JIT."
         case .web: "Your own Java browser build, inside Blockintouch. No JIT."
@@ -191,7 +192,7 @@ struct PlayPage: View {
 
     private var accountChip: some View {
         let account = model.accounts.selected
-        let own = model.selectedProfile.flatMap { $0.engine == .horizon || $0.engine == .web ? model.accounts.account(for: $0) : nil }
+        let own = model.selectedProfile.flatMap { $0.engine == .horizon || $0.engine == .geode || $0.engine == .web ? model.accounts.account(for: $0) : nil }
             .flatMap { $0.id == account?.id ? nil : $0 }
         return Button { model.page = .accounts } label: {
             HStack(spacing: look.s(12)) {
@@ -254,7 +255,7 @@ struct PlayPage: View {
             LauncherGuidanceCard(title: "Set up \(model.edition.title)",
                                  message: model.edition == .bedrock
                                      ? "Import your own Minecraft for iOS IPA, and an installation is made for you."
-                                     : "Download Minecraft in Versions, or pick a Classic Java version there.",
+                                     : "Download Minecraft in Versions, or pick any other Java version there.",
                                  symbol: "sparkles",
                                  buttonTitle: model.edition == .bedrock ? "Open Bedrock Builds" : "Open Versions") {
                 model.page = model.edition == .bedrock ? .builds : .library
@@ -267,6 +268,9 @@ struct PlayPage: View {
         case .bedrockIPA: "Fix in Bedrock Builds"
         case .horizon:
             !model.needsJavaAccount(profile) ? "Open Versions"
+                : model.accounts.account(for: profile) == nil ? "Sign in with Microsoft" : "Choose an account"
+        case .geode:
+            !model.needsJavaAccount(profile) ? "Choose a version"
                 : model.accounts.account(for: profile) == nil ? "Sign in with Microsoft" : "Choose an account"
         case .amethyst: "How to set up Classic Java"
         case .web: model.webBuilds.builds.isEmpty ? "Import a web client" : "Choose a web client"
@@ -340,6 +344,10 @@ struct PlayPage: View {
                 }
                 .buttonStyle(.chunky(.secondary, fill: true))
             }
+            if profile.engine == .geode {
+                Button { model.sheet = .geode } label: { Label("Geode settings", systemImage: "slider.horizontal.3") }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+            }
         }
     }
 }
@@ -351,6 +359,7 @@ extension EngineKind {
             ? "Bring your own Minecraft for iOS IPA. Blockintouch runs it right here."
             : "Bring your own Minecraft for iOS IPA. Blockintouch hands it to LiveContainer and launches it from there."
         case .horizon: "Minecraft Java 26.4.1 rewritten in Rust, drawing with Metal. Fast, and no JIT needed."
+        case .geode: "The original Java game in every version, 26.x too, with Fabric, Quilt, NeoForge and Forge, drawn with Metal. Based on Crystall. Needs JIT."
         case .amethyst: EmbeddedJava.active
             ? "The original Java game on a JVM, run right here by Blockintouch's built-in Java. Needs JIT."
             : "The original Java game on a JVM. Play opens the Amethyst app, which needs JIT; you choose the version there."
@@ -374,6 +383,14 @@ struct EngineBadges: View {
             case .horizon:
                 LauncherBadge(text: "Recommended · #1", symbol: "star.fill")
                 LauncherBadge(text: "Native", symbol: "bolt.fill")
+            case .geode:
+                LauncherBadge(text: "Based on Crystall", symbol: "diamond.fill")
+                LauncherBadge(text: "Every version", symbol: "square.stack.3d.up.fill")
+                if GeodeSettings.shared.withoutJIT {
+                    LauncherBadge(text: "JIT off where possible", symbol: "tortoise.fill", tint: LauncherLook.sand)
+                } else {
+                    LauncherBadge(text: "Needs JIT", symbol: "exclamationmark.triangle.fill", tint: LauncherLook.sand)
+                }
             case .amethyst:
                 LauncherBadge(text: "Needs JIT", symbol: "exclamationmark.triangle.fill", tint: LauncherLook.sand)
                 if EmbeddedJava.active {

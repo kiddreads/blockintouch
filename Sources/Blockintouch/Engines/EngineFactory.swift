@@ -7,6 +7,7 @@ enum EngineFactory {
         [
             .bedrockIPA: BedrockEngine(library: bedrock),
             .horizon: HorizonEngine(accounts: accounts, resources: horizon, settings: settings),
+            .geode: GeodeEngine(accounts: accounts),
             .amethyst: AmethystEngine(),
             .web: WebEngine(accounts: accounts, settings: settings),
         ]

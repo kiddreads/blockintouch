@@ -1,0 +1,66 @@
+diff --git a/Natives/CrystallCrashHelp.m b/Natives/CrystallCrashHelp.m
+index 6e3f4c8..4d0dc00 100644
+--- a/Natives/CrystallCrashHelp.m
++++ b/Natives/CrystallCrashHelp.m
+@@ -117,7 +117,6 @@ + (void)showFrom:(UIViewController *)screen close:(void (^)(void))close {
+                     [self tell:Say(@"done") text:Say(@"again") from:screen close:close];
+                 });
+             }
+-            [alert addAction:[UIAlertAction actionWithTitle:localize(@"crystall.report", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [CrystallReport openForMinecraft]; }]];
+             [alert addAction:[UIAlertAction actionWithTitle:Say(@"log") style:UIAlertActionStyleCancel handler:nil]];
+             [screen presentViewController:alert animated:YES completion:nil];
+         });
+diff --git a/Natives/CrystallReport.m b/Natives/CrystallReport.m
+index 69dc30f..a9722d2 100644
+--- a/Natives/CrystallReport.m
++++ b/Natives/CrystallReport.m
+@@ -152,6 +152,9 @@ + (void)forget:(id)number {
+ #pragma mark - The report on its own
+ 
+ + (void)open:(NSDictionary *)more log:(NSString *)path {
++    // Blockintouch: problems with this build are not for Crystall's developers, and nothing is uploaded
++    showDialog(@"Reports are turned off", @"This is a modified version of Crystall inside Blockintouch. Share the log from Blockintouch instead.");
++    return;
+     [self info:more log:path then:^(NSString *json) {
+         CrystallReportPage *page = [CrystallReportPage new];
+         page.json = json;
+diff --git a/Natives/PLLogOutputView.m b/Natives/PLLogOutputView.m
+index c947bb4..4206152 100644
+--- a/Natives/PLLogOutputView.m
++++ b/Natives/PLLogOutputView.m
+@@ -189,7 +189,7 @@ + (BOOL)handleExitCode:(int)code {
+             target:current action:@selector(actionShareLatestlog)];
+         UIBarButtonItem *report = [[UIBarButtonItem alloc] initWithTitle:localize(@"crystall.report", nil)
+             style:UIBarButtonItemStyleDone target:CrystallReport.class action:@selector(openForMinecraft)];
+-        navigationBar.items[0].leftBarButtonItems = code != 0 ? @[share, report] : @[share];
++        navigationBar.items[0].leftBarButtonItems = @[share]; (void)report;
+         // Why it ended, in plain words
+         static dispatch_once_t once;
+         if (code != 0) dispatch_once(&once, ^{
+diff --git a/Natives/PLPreferences.m b/Natives/PLPreferences.m
+index b13a344..fd46cb9 100644
+--- a/Natives/PLPreferences.m
++++ b/Natives/PLPreferences.m
+@@ -14,8 +14,8 @@ + (id)defaultPrefForGlobal:(BOOL)global {
+     NSMutableDictionary<NSString *, NSMutableDictionary *> *defaults = @{
+         @"general": @{
+             @"check_sha": @YES,
+-            @"cosmetica": @YES,
+-            @"pc_link": @YES,
++            @"cosmetica": @NO,
++            @"pc_link": @NO,
+             @"debug_logging": @(!CONFIG_RELEASE),
+         }.mutableCopy,
+         @"video": @{ // Video & Audio
+diff --git a/Natives/resources/report.js b/Natives/resources/report.js
+index 6626846..25754d8 100644
+--- a/Natives/resources/report.js
++++ b/Natives/resources/report.js
+@@ -120,6 +120,7 @@
+   // ---------------- the server ----------------
+   var address = null;
+   function server() {
++    return Promise.reject(new Error("Reports are turned off in Blockintouch")); // nothing is uploaded
+     if (!address) address = fetch(window.CRYSTALL_SERVER || PLACE, { cache: "no-cache", referrerPolicy: "no-referrer" }).then(function (r) { return r.json(); }).then(function (s) {
+       if (!/^(https:\/\/[\w.-]+\.workers\.dev|http:\/\/localhost:\d+)$/.test(s.api)) throw new Error("not online yet");
+       return s.api;

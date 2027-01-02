@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// Fetches everything a Classic Java version needs from Mojang (and a loader's maven) into
+/// Fetches everything a Java version needs for Classic Java or Geode from Mojang (and a loader's maven) into
 /// Amethyst's game store, before Amethyst's own pass, which then only has to check it.
 /// Every file is checked against its size and SHA-1, written in one step (temporary file, then
 /// rename), fetched again when damaged, and retried when the network drops.
@@ -13,6 +13,17 @@ struct ClassicDownloader: Sendable {
         var reason: String
         var errorDescription: String? {
             "Couldn’t download \(file): \(reason)" + (url.map { "\n\($0.absoluteString)" } ?? "")
+        }
+    }
+
+    /// Classic Java can't start this version; Geode can.
+    struct NeedsGeode: LocalizedError {
+        var version: String
+        var errorDescription: String? {
+            "Classic Java can’t run Minecraft \(version) yet: it works up to 1.21.11. "
+                + (EmbeddedGeode.dylibIncluded ? "Geode can: same worlds, mods and files. " : "Pick 1.21.11 or older. ")
+                + (version == HorizonResources.minecraftVersion
+                    ? "Or play \(version) with Horizon, without JIT." : "Horizon plays \(HorizonResources.minecraftVersion), without JIT.")
         }
     }
 
@@ -234,7 +245,7 @@ struct ClassicDownloader: Sendable {
         return try object(at: path)
     }
 
-    /// Refuses a version our Java engine can't start, before the game is downloaded. The engine brings
+    /// Refuses a version Classic Java can't start, before the game is downloaded. The engine brings
     /// LWJGL 3.3.3; Minecraft 26.1 and later needs 3.4, and 26.3 and later its SDL part too, without
     /// which it crashes at the start (NoClassDefFoundError: org/lwjgl/sdl/SDL).
     static func checkEngine(_ version: [String: Any], name: String) throws {
@@ -244,16 +255,13 @@ struct ClassicDownloader: Sendable {
             let numbers = parts[2].split(whereSeparator: { $0 == "." || $0 == "-" }).prefix(2).map { Int($0) ?? 0 }
             guard parts[1] == "lwjgl-sdl" || (parts[1] == "lwjgl" && numbers.count == 2 && (numbers[0], numbers[1]) >= (3, 4)) else { continue }
             Log.error(.engines, "Classic Java: \(name) needs \(library["name"] as? String ?? ""), which this engine doesn't have")
-            throw BlockintouchError.message(
-                "Classic Java can’t run Minecraft \(name) yet: it works up to 1.21.11. "
-                + (name == HorizonPreparer.minecraft
-                    ? "To play \(name), use a Horizon installation." : "Pick 1.21.11 or older, or use Horizon for \(HorizonPreparer.minecraft)."))
+            throw NeedsGeode(version: name)
         }
     }
 
     /// Downloads what's missing or damaged for `versionID`. Returns Mojang's version list for
-    /// Amethyst's pass.
-    func prepare(versionID: String, report: @escaping Report) async throws -> Data? {
+    /// the engine's own pass.
+    func prepare(versionID: String, for engine: EngineKind = .amethyst, report: @escaping Report) async throws -> Data? {
         report(nil, "Mojang’s file lists")
         let list = try await manifest()
         let top = list.data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
@@ -269,7 +277,7 @@ struct ClassicDownloader: Sendable {
             base = try await version(parent, in: versions, listError: list.error)
         }
 
-        try Self.checkEngine(base, name: own["inheritsFrom"] as? String ?? id)
+        if engine == .amethyst { try Self.checkEngine(base, name: own["inheritsFrom"] as? String ?? id) }
 
         var items: [String: Item] = [:]
         func add(_ item: Item) { items[item.path.path] = item }
@@ -369,7 +377,7 @@ struct ClassicDownloader: Sendable {
         guard !items.isEmpty else { return }
         let total = items.reduce(0) { $0 + $1.size }
         try Files.requireSpace(total + 100_000_000)
-        Log.info(.downloads, "Classic Java: downloading \(items.count) files (\(total) bytes)")
+        Log.info(.downloads, "Java: downloading \(items.count) files (\(total) bytes)")
         var done: Int64 = 0
         var finished = 0
         var shown = Date.distantPast
@@ -398,7 +406,7 @@ struct ClassicDownloader: Sendable {
                 addNext()
             }
         }
-        Log.info(.downloads, "Classic Java: downloads done")
+        Log.info(.downloads, "Java: downloads done")
     }
 }
 

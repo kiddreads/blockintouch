@@ -26,8 +26,14 @@ enum WebScripts {
         let store = TouchStore.shared
         let touch = store.settings
         let chosen = store.layout(store.layoutID(for: profile))
-        let layout = touch.prepared(chosen)
-        let style = touch.pixelStyle(for: layout)
+        let screen = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.bounds.size
+        let aspect = screen.map { Double(max($0.width, $0.height) / max(min($0.width, $0.height), 1)) } ?? 4.0 / 3
+        let pack = options.gameControls ? nil : touch.packStyle.flatMap {
+            TouchPackLibrary.skin($0, dpad: chosen.effectiveScheme.usesDpad, in: TouchPackStore.root)
+        }
+        let layout = touch.prepared(chosen, pack: pack, aspect: aspect)
+        // Where a pack has no texture, the dark plates stand in, as in Horizon.
+        let style = pack == nil ? touch.pixelStyle(for: layout) : .dark
         var servers: [[String: String]] = []
         var join = joinOverride ?? ""
         for server in options.servers {
@@ -68,12 +74,19 @@ enum WebScripts {
                 // Bedrock's tap to interact is tap to use, hold to mine (at the crosshair here).
                 "tapUses": touch.tapUses || layout.tapAim,
                 "sprintLock": touch.sprintLock,
+                "sprintFar": touch.sprintFar,
                 "sneakToggles": touch.sneakToggles(in: chosen),
             ] as [String: Any],
         ]
         if let layoutData = try? JSONEncoder().encode(layout),
            let object = try? JSONSerialization.jsonObject(with: layoutData) {
             config["layout"] = object
+        }
+        if let pack {
+            config["pack"] = pack.pictures
+            config["packKeys"] = Dictionary(uniqueKeysWithValues: TouchAction.allCases.compactMap { action in
+                (action == .pause ? "pause" : action.mapping).map { (action.rawValue, $0) }
+            })
         }
         if let bindings { config["options"] = bindings }
         return config

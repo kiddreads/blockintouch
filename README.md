@@ -15,9 +15,17 @@ Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chun
   **Power saver** (Horizon Setup → Horizon Settings): Auto (only with Low Power Mode or a hot iPad),
   Off, Balanced or Max; the player's own options come back when it is off. For Bedrock there is
   `BatterySaver.dylib` ([tweaks](tweaks/bedrock/README.md)).
-- **Java #2 — Classic (JVM)**: Amethyst-iOS (AngelAuraMC/Amethyst-iOS, GPL-3.0) built into the app
+- **Java #2 — Geode**: a **modified version of [Crystall](https://github.com/Nichtpio1/crystall-ios)**
+  (GPL-3.0 with additional terms) built into the app (`tools/crystall`). Geode is **not the original Crystall and is
+  not endorsed by its author**. The original Java game in every version, 26.x included, with Fabric, Quilt, NeoForge and
+  Forge, drawn with Metal or an OpenGL renderer. It uses Blockintouch's Microsoft account (one that owns Java Edition;
+  no offline accounts), the same worlds and mods folder as Classic Java, and the same downloaded game files. Needs JIT;
+  1.17 to 1.21.11 can also run without it, slowly. From 26.4 on only Crystall Metal can draw the world on iOS: Sodium,
+  Iris and mods that need them are set aside (never deleted) after asking, and shader packs don't work there yet.
+  Crystall's crash reports, update check and PC link are off.
+- **Java #3 — Classic (JVM)**: Amethyst-iOS (AngelAuraMC/Amethyst-iOS, GPL-3.0) built into the app
   (`tools/amethyst/build.sh`): its launcher core, OpenJDK 8/17/21/25 for iOS, LWJGL3, renderers
-  (MobileGlues, gl4es, ANGLE, MoltenVK/Zink) and touch/controller/keyboard input. Any Mojang version,
+  (MobileGlues, gl4es, ANGLE, MoltenVK/Zink) and touch/controller/keyboard input. Mojang versions up to 1.21.11,
   Fabric and Quilt; Forge and Modrinth modpacks through Amethyst's own launcher. Needs JIT: Blockintouch turns
   it on by itself (Settings → JIT: a pairing file, made on the iPad on iPadOS 27 or imported, and LocalDevVPN; chips without TXM), else through
   StikDebug or SideStore. Beta, off by default (Classic Java setup); otherwise it hands off to the Amethyst app.
@@ -53,4 +61,13 @@ features need more: making a pairing file on the device needs iOS 27, and built-
 
 Code: `Sources/Blockintouch/Engines/Web/` and `Resources/web-*.js`.
 
-Third-party notices for the built-in JIT enabler (idevice, StikDebug, PocketJ Launcher, SideStore) are in NOTICE.md.
+## Credits for Geode
+
+Geode is Crystall's work: [Crystall](https://github.com/Nichtpio1/crystall-ios) and
+[Crystall Metal](https://github.com/Nichtpio1/crystall-metal) by Nichtpio1, which grew out of
+[Amethyst-iOS](https://github.com/AngelAuraMC/Amethyst-iOS), PojavLauncher and zhuowei's
+[Boardwalk](https://github.com/zhuowei/Boardwalk). What Blockintouch changes, and how to take a new Crystall version,
+is in [tools/crystall/README.md](tools/crystall/README.md). Only one of Geode and Classic Java can be loaded until
+Blockintouch is opened again.
+
+Third-party notices for the built-in JIT enabler (idevice, StikDebug, PocketJ Launcher, SideStore) and for Geode are in NOTICE.md.

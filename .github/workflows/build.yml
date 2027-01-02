@@ -29,6 +29,12 @@ env:
   AMETHYST_COMMIT: f98c4133c72d39e06ceac42b57cc4477c52105fc
   # Java runtimes in the IPA (Minecraft <=1.16: 8, 1.17-1.20.4: 17, 1.20.5-1.21: 21, 26.x: 25).
   AMETHYST_JRES: "8 17 21 25"
+  # Crystall (Nichtpio1/crystall-ios), the engine Blockintouch calls Geode (tools/crystall/README.md
+  # says how to take a new version). The SHA-256 is of its Java 21 interpreter, a downloaded release file.
+  CRYSTALL_REPO: Nichtpio1/crystall-ios
+  CRYSTALL_COMMIT: 395c926060ae1152b4bb96fb206c9c64e4930ee6
+  CRYSTALL_VERSION: 1.0b147
+  CRYSTALL_ZERO_SHA256: 9db08d3016f761309fc1ad2ecacfaf61fd6f615fa59576842803db442e4a5187
   XCODEGEN_VERSION: "2.49.1"
   IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 
@@ -185,6 +191,46 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
 
+  geode:
+    name: Geode payload (modified Crystall, aarch64-apple-ios)
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache the built payload
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: out/crystall
+          key: geode-ios-${{ env.CRYSTALL_COMMIT }}-${{ env.CRYSTALL_VERSION }}-${{ hashFiles('tools/crystall/**', '!tools/crystall/README.md', '!tools/crystall/package.sh') }}
+      - name: JDK 8 (Crystall's Java classes)
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "8"
+      - name: GNU make
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: command -v gmake || brew install make
+      - name: Build Geode
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          bash tools/crystall/build.sh 2>&1 | tee geode-build.log
+      - name: Payload size
+        shell: bash
+        run: du -sh out/crystall out/crystall/Geode/* | sort -h
+      - name: Upload Geode log on failure
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: geode-log
+          path: geode-build.log
+          retention-days: 3
+          if-no-files-found: ignore
+
   jit:
     # JITKit (libblockintouch_jit.dylib): the built-in JIT enabler over jkcoxson/idevice.
     # Rebuilt only when JITKit changes.
@@ -242,12 +288,13 @@ jobs:
   app:
     name: Blockintouch.ipa
     runs-on: macos-26
-    needs: [horizon, prepare, amethyst, jit]
+    needs: [horizon, prepare, amethyst, geode, jit]
     # Only with every part: a failed or cancelled job (often no macOS runner) skips this one, so an
     # incomplete IPA is never published. "Re-run failed jobs" then runs it.
     if: >-
       ${{ !cancelled() && needs.horizon.result == 'success' && needs.prepare.result == 'success'
-      && needs.amethyst.result == 'success' && needs.jit.result == 'success' }}
+      && needs.amethyst.result == 'success' && needs.geode.result == 'success'
+      && needs.jit.result == 'success' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -288,6 +335,11 @@ jobs:
             out/amethyst
             out/amethyst-assets
           key: ${{ steps.ame.outputs.key }}
+      - name: Geode payload from the geode job
+        uses: actions/cache/restore@v4
+        with:
+          path: out/crystall
+          key: geode-ios-${{ env.CRYSTALL_COMMIT }}-${{ env.CRYSTALL_VERSION }}-${{ hashFiles('tools/crystall/**', '!tools/crystall/README.md', '!tools/crystall/package.sh') }}
       - name: Amethyst's images into the asset catalog
         shell: bash
         run: |
@@ -372,9 +424,16 @@ jobs:
           else
             echo "AMETHYST=missing" >> "$GITHUB_ENV"
           fi
+          rm -rf "$APP/Geode"
+          if [ -f out/crystall/Geode/Crystall.dylib ]; then
+            bash tools/crystall/package.sh "$APP" # after Amethyst: it shares those Java runtimes
+            echo "GEODE=included" >> "$GITHUB_ENV"
+          else
+            echo "GEODE=missing" >> "$GITHUB_ENV"
+          fi
           du -sh "$APP"
           # A cache that didn't restore must not ship either.
-          for part in "horizon:libhorizon_ios.dylib" "prepare:libblockintouch_prepare.dylib" "jit:libblockintouch_jit.dylib" "amethyst:AngelAuraAmethyst"; do
+          for part in "horizon:libhorizon_ios.dylib" "prepare:libblockintouch_prepare.dylib" "jit:libblockintouch_jit.dylib" "amethyst:AngelAuraAmethyst" "geode:Geode/Crystall.dylib" "geode:Geode/Geode-NOTICE.txt"; do
             test -e "$APP/Frameworks/${part#*:}" || test -e "$APP/${part#*:}" || { echo "${part%%:*} is missing from the app"; exit 1; }
           done
           # Java's launcher finds main() with dlsym and calls it again (Sources/Blockintouch/App/main.m),
@@ -389,7 +448,7 @@ jobs:
           # installs Blockintouch asks for them; Minecraft runs in this process and needs them.
           find "$APP" -name "*.dylib" -exec codesign --force --sign - --timestamp=none {} \;
           # LiveContainer's frameworks (CydiaSubstrate, OpenSSL for ZSign)
-          for fw in "$APP"/Frameworks/*.framework; do codesign --force --sign - --timestamp=none "$fw"; done
+          for fw in "$APP"/Frameworks/*.framework "$APP"/Geode/Frameworks/*.framework; do [ -d "$fw" ] || continue; codesign --force --sign - --timestamp=none "$fw"; done
           codesign --force --sign - --timestamp=none --entitlements Sources/Blockintouch/App/Blockintouch.entitlements "$APP"
           codesign -d --entitlements - "$APP" 2>/dev/null | grep -E "increased-memory|extended-virtual" || { echo "entitlements missing"; exit 1; }
           codesign -d --entitlements - "$APP" 2>/dev/null | grep -q "com.blockintouch.minecraft.15" || { echo "Minecraft keychain groups missing"; exit 1; }
@@ -400,6 +459,7 @@ jobs:
           mkdir -p dist/Payload
           cp -R "$APP" dist/Payload/
           (cd dist && zip -qry Blockintouch.ipa Payload)
+          ls -l dist/Blockintouch.ipa
           ls -la dist
       - name: Show build log on failure
         if: failure()
@@ -435,5 +495,5 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then TAG="$TAG-${GITHUB_RUN_ATTEMPT}"; fi
           gh release create "$TAG" dist/Blockintouch.ipa \
             --title "Blockintouch build ${GITHUB_RUN_NUMBER}" \
-            --notes "Commit ${GITHUB_SHA::7}. Horizon engine: ${HORIZON} (horizon-rust/horizon@${HORIZON_COMMIT::7}). On-device preparer: ${PREPARE}. JIT enabler: ${JIT}. Classic Java: ${AMETHYST} (${AMETHYST_REPO}@${AMETHYST_COMMIT::7}). Install with SideStore." \
+            --notes "Commit ${GITHUB_SHA::7}. Horizon engine: ${HORIZON} (horizon-rust/horizon@${HORIZON_COMMIT::7}). On-device preparer: ${PREPARE}. JIT enabler: ${JIT}. Classic Java: ${AMETHYST} (${AMETHYST_REPO}@${AMETHYST_COMMIT::7}). Geode: ${GEODE}, a modified version of Crystall (${CRYSTALL_REPO}@${CRYSTALL_COMMIT::7}), not the original and not endorsed by its author. Install with SideStore." \
             --target "$GITHUB_SHA" $([ "$GITHUB_REF_NAME" = main ] || echo --prerelease)

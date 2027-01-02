@@ -88,9 +88,14 @@ final class JITService: ObservableObject {
         Log.notice(.jit, "Starting Java with: " + state)
     }
 
-    /// Engines that run faster with JIT: Classic Java while it runs inside Blockintouch.
+    /// Engines that need JIT: Java while it runs inside Blockintouch, except Geode set to play
+    /// without it and a version that can.
     static func wants(_ profile: GameProfile) -> Bool {
-        profile.engine == .amethyst && EmbeddedJava.active
+        switch profile.engine {
+        case .geode: !(GeodeSettings.shared.withoutJIT && GeodeSettings.canPlayWithoutJIT(profile.version))
+        case .amethyst: EmbeddedJava.active
+        case .bedrockIPA, .horizon, .web: false
+        }
     }
 
     static var hardware: String {
@@ -262,7 +267,7 @@ final class JITService: ObservableObject {
 
     // MARK: Other apps
 
-    /// Amethyst's Universal JIT script, bundled with the embedded Classic Java engine. StikDebug
+    /// Amethyst's Universal JIT script, bundled with the embedded Java engines. StikDebug
     /// runs it on TXM devices (iPadOS 26+), where the debugger has to stay attached.
     static var universalScript: Data? {
         try? Data(contentsOf: EmbeddedJava.jitScriptURL)

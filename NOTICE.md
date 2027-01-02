@@ -58,6 +58,23 @@ ExportPairingFileHandler (https://github.com/SideStore/SideStore).
 Downloaded on demand from https://github.com/doronz88/DeveloperDiskImage. It is Apple's and is
 not shipped with Blockintouch.
 
+## Geode (tools/crystall/, Sources/Blockintouch/Engines/Geode/)
+
+Geode is a modified version of Crystall (https://github.com/Nichtpio1/crystall-ios), GPL-3.0 with the
+additional terms of its FORKS.md. It is not the original Crystall and is not endorsed by its author.
+Crystall's name is used only to say where Geode comes from; its icon and logos aren't shipped. The commit is
+pinned in .github/workflows/build.yml, and every change is in tools/crystall/patches and
+tools/crystall/BlockintouchGeodeBridge.m. It is combined with Blockintouch (AGPL-3.0) under section 13 of
+both licences.
+
+Crystall is built on Amethyst-iOS (GPL-3.0, https://github.com/AngelAuraMC/Amethyst-iOS), which comes from
+PojavLauncher, and zhuowei's Boardwalk. Its third-party components (LWJGL, MobileGlues, gl4es, ANGLE,
+MoltenVK, Mesa, OpenAL Soft, shaderc, SPIRV-Cross, Caciocavallo, AFNetworking, UnzipKit, imgui-java and
+others) and their licences are listed in its README. The app carries that list with Crystall's licence and
+fork terms: Geode/Geode-NOTICE.txt, Geode/Crystall-LICENSE.txt and Geode/Crystall-FORKS.txt. The Java
+runtimes are the ones Classic Java ships (OpenJDK, GPL-2.0 with the Classpath Exception); Java 21's
+interpreter for playing without JIT is Crystall's build of the same OpenJDK.
+
 ## Minecraft in Blockintouch (Sources/Blockintouch/Engines/Bedrock/InApp/Vendor)
 
 Minecraft runs inside Blockintouch with LiveContainer's own code, copied from LiveContainer 3.8.0

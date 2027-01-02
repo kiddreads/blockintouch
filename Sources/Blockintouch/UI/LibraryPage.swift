@@ -5,8 +5,8 @@ import SwiftUI
 
 extension JavaCatalog {
     /// Releases always; snapshots and old beta/alpha when asked for.
-    func versions(snapshots: Bool, old: Bool, matching search: String) -> [Version] {
-        classicVersions.filter { item in
+    func versions(classic: Bool, snapshots: Bool, old: Bool, matching search: String) -> [Version] {
+        (classic ? classicVersions : versions).filter { item in
             let kind = item.type == "release" || (snapshots && item.type == "snapshot") || (old && item.type.hasPrefix("old_"))
             return kind && (search.isEmpty || item.id.localizedCaseInsensitiveContains(search))
         }
@@ -32,8 +32,9 @@ struct LibraryPage: View {
             if java {
                 LauncherColumns {
                     HorizonVersionPanel()
-                    WebBuildsPanel()
                     ClassicVersionsPanel()
+                    // only for who has a client: Blockintouch can't give one
+                    if !model.webBuilds.builds.isEmpty { WebBuildsPanel() }
                 } aside: {
                     advanced
                 }
@@ -49,6 +50,11 @@ struct LibraryPage: View {
             Button { model.requestImport(.horizon) } label: { Label("Import resources", systemImage: "folder.fill") }
                 .buttonStyle(.chunky(.secondary, fill: true))
                 .disabled(model.working != nil || model.downloading)
+            if model.webBuilds.builds.isEmpty {
+                Button { model.requestImport(.webBuild) } label: { Label("Import your own web client file", systemImage: "globe") }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+                    .disabled(model.working != nil)
+            }
             Button { model.page = .horizon } label: { Label("Horizon Setup", systemImage: "bolt.fill") }
                 .buttonStyle(.chunky(.secondary, fill: true))
         }
@@ -127,12 +133,21 @@ private struct ClassicVersionsPanel: View {
     @State private var snapshots = false
     @State private var old = false
     @State private var loading = false
+    @State private var engine: EngineKind = EmbeddedGeode.included ? .geode : .amethyst
 
     var body: some View {
-        let shown = model.catalog.versions(snapshots: snapshots, old: old, matching: search)
-        let made = Set(model.profiles(for: .java).filter { $0.engine == .amethyst }.map(\.version))
-        LauncherPanel(title: "CLASSIC JAVA · AMETHYST") {
-            LauncherNote(EmbeddedJava.active
+        let shown = model.catalog.versions(classic: engine == .amethyst, snapshots: snapshots, old: old, matching: search)
+        let made = Set(model.profiles(for: .java).filter { $0.engine == engine }.map(\.version))
+        LauncherPanel(title: engine == .geode ? "EVERY JAVA VERSION · GEODE" : "CLASSIC JAVA · AMETHYST") {
+            if EmbeddedGeode.included {
+                HStack(spacing: look.s(8)) {
+                    ChunkyChoice(title: "Geode", symbol: "diamond.fill", selected: engine == .geode) { engine = .geode }
+                    ChunkyChoice(title: "Classic Java", symbol: "cup.and.saucer.fill", selected: engine == .amethyst) { engine = .amethyst }
+                }
+            }
+            LauncherNote(engine == .geode
+                ? "Choose one to make an installation and press Play: it runs right here. 26.x works too. Needs JIT."
+                : EmbeddedJava.active
                 ? "Every Java version up to \(JavaCatalog.newestClassic). Choose one to make an installation and press Play: it runs right here. Needs JIT."
                 : "Every Java version up to \(JavaCatalog.newestClassic). Choose one to make an installation; Play opens Amethyst, where you pick the same version. Needs JIT.")
             ChunkyField(placeholder: "Search versions", text: $search)
@@ -157,7 +172,7 @@ private struct ClassicVersionsPanel: View {
     }
 
     private func row(_ item: JavaCatalog.Version, made: Bool) -> some View {
-        Button { model.chooseClassic(item.id) } label: {
+        Button { model.chooseJava(item.id, with: engine) } label: {
             HStack(spacing: look.s(12)) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.id).font(look.font(20, .bold))

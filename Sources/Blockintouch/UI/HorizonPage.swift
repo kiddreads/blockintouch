@@ -27,6 +27,7 @@ struct HorizonPage: View {
                 settings
                 HorizonTouchPanel()
                 HorizonClientPanel()
+                if EmbeddedGeode.included { geode }
                 classic
             }
         }
@@ -116,20 +117,29 @@ struct HorizonPage: View {
     }
 
     private var classic: some View {
-        LauncherPanel(title: "ENGINE #2 · CLASSIC JAVA") {
+        LauncherPanel(title: "ENGINE #3 · CLASSIC JAVA") {
             EngineBadges(engine: .amethyst)
             LauncherNote(EmbeddedJava.active
-                ? "For other versions and mod loaders, Classic Java runs right here with the built-in Java. It needs JIT."
-                : "For other versions and mod loaders, play in the Amethyst app. It needs JIT.")
+                ? "For versions up to 1.21.11 with Fabric or Quilt, Classic Java runs right here with the built-in Java. It needs JIT."
+                : "For versions up to 1.21.11 and mod loaders, play in the Amethyst app. It needs JIT.")
             Button("Set up Classic Java") { model.sheet = .classicHelp }.buttonStyle(.chunky(.secondary, fill: true))
+        }
+    }
+
+    private var geode: some View {
+        LauncherPanel(title: "ENGINE #2 · GEODE") {
+            EngineBadges(engine: .geode)
+            LauncherNote("For every other version, mod loaders and .jar mods. Needs JIT.")
+            Button("New Geode installation") { model.sheet = .editor(nil, .geode) }.buttonStyle(.chunky(.secondary, fill: true))
+            Button("Geode settings") { model.sheet = .geode }.buttonStyle(.chunky(.secondary, fill: true))
         }
     }
 }
 
 /// How the pixel buttons look and where the player aims: shared by both Java engines' settings.
 struct TouchAimingOptions: View {
-    /// Offer imported packs' styles too (Horizon draws them; Java (Web) keeps the built-in art).
-    var packs = false
+    /// The Java (Web) installation being set up: its panel has the style picker in here.
+    var web: GameProfile? = nil
     @ObservedObject private var store = TouchStore.shared
     @ObservedObject private var library = TouchPackStore.shared
     @Environment(\.look) private var look
@@ -138,52 +148,58 @@ struct TouchAimingOptions: View {
         ChunkyToggle(title: "Crosshair aiming",
                      detail: "Drag anywhere free to look. Tapping the world does nothing: only Attack and Use act, on what the crosshair points at. The Crosshair and Split layouts always aim this way.",
                      isOn: $store.settings.crosshairAim)
-        if !packs { TouchStylePicker() }
+        if let web { TouchStylePicker(web: web) }
         ChunkyToggle(title: "Top buttons",
                      detail: "Camera and quick actions in the top bar of the Crosshair and Bedrock layouts. Off: behind More.",
                      isOn: $store.settings.topButtons)
         ChunkyToggle(title: "F1 button",
-                     detail: packs && library.style(store.settings.packStyle) != nil
+                     detail: library.style(store.settings.packStyle) != nil
                          ? "Hide HUD, in the top bar. Drawn with the pack’s own F1 button."
                          : "Hide HUD, in the top bar of the Crosshair and Bedrock layouts.",
                      isOn: $store.settings.f1Button)
     }
 }
 
-/// The buttons' look: the built-in styles and, for Horizon, those of imported Bedrock touch packs.
+/// The buttons' look: the built-in styles and those of imported Bedrock touch packs.
 struct TouchStylePicker: View {
-    var packs = false
+    /// Set for a Java (Web) installation, which has its own layout; nil for Horizon.
+    var web: GameProfile? = nil
     @ObservedObject private var store = TouchStore.shared
     @ObservedObject private var library = TouchPackStore.shared
     @Environment(\.look) private var look
 
     var body: some View {
-        Text(packs ? "Control style" : "Button style").font(look.font(packs ? 19 : 17, .bold))
+        Text("Control style").font(look.font(19, .bold))
         LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(140)), spacing: look.s(8))], spacing: look.s(8)) {
             ForEach(TouchPixelStyle.allCases) { style in
                 ChunkyChoice(title: style.title,
-                             selected: store.settings.buttonStyle == style && !(packs && chosenPack)) {
+                             selected: store.settings.buttonStyle == style && !chosenPack) {
                     store.settings.buttonStyle = style
-                    if packs { store.settings.packStyle = nil }
+                    store.settings.packStyle = nil
                 }
             }
-            if packs {
-                ForEach(library.packs) { pack in
-                    ForEach(pack.styles, id: \.folder) { style in
-                        let choice = TouchPackChoice(pack: pack.id, style: style.folder)
-                        ChunkyChoice(title: pack.title(style), selected: store.settings.packStyle == choice) {
-                            store.settings.packStyle = choice
-                        }
+            ForEach(library.packs) { pack in
+                ForEach(pack.styles, id: \.folder) { style in
+                    let choice = TouchPackChoice(pack: pack.id, style: style.folder)
+                    ChunkyChoice(title: pack.title(style), selected: store.settings.packStyle == choice) {
+                        store.settings.packStyle = choice
                     }
                 }
             }
         }
-        if packs {
-            if library.packs.isEmpty {
-                LauncherNote("PandaMine’s and other Bedrock touch styles appear here once you import the pack’s .mcaddon or .mcpack file. Blockintouch can’t include them: they belong to their makers.")
+        if let pack = library.packs.first, let style = pack.styles.first(where: { $0.folder == "ans" }) ?? pack.styles.first {
+            let choice = TouchPackChoice(pack: pack.id, style: style.folder)
+            let on = store.settings.packStyle?.pack == pack.id && (web.map { store.layoutID(for: $0) } ?? store.layout(store.settings.defaultLayout).id) == "crosshair"
+            ChunkyChoice(title: "\(pack.shortName) crosshair", symbol: "plus", selected: on) {
+                if let web { store.settings.profileLayouts[web.id.uuidString] = "crosshair" } else { store.choose("crosshair") }
+                if store.settings.packStyle?.pack != pack.id { store.settings.packStyle = choice }
             }
-            TouchPackOptions()
+            LauncherNote("One tap: the Crosshair layout with this pack’s buttons. Any style above changes how they look.")
         }
+        if library.packs.isEmpty {
+            LauncherNote("PandaMine’s and other Bedrock touch styles appear here once you import the pack’s .mcaddon or .mcpack file. Blockintouch can’t include them: they belong to their makers.")
+        }
+        TouchPackOptions()
     }
 
     private var chosenPack: Bool { library.style(store.settings.packStyle) != nil }
@@ -262,7 +278,7 @@ struct HorizonTouchPanel: View {
     var body: some View {
         let chosen = store.layout(store.settings.defaultLayout)
         LauncherPanel(title: "TOUCH CONTROLS") {
-            TouchStylePicker(packs: true)
+            TouchStylePicker()
             LauncherDivider()
             Text("Layout").font(look.font(19, .bold))
             LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(140)), spacing: look.s(8))], spacing: look.s(8)) {
@@ -282,12 +298,27 @@ struct HorizonTouchPanel: View {
                          + " Hold a hotbar slot to drop its item (keep holding to drop the stack); slide along the hotbar to change slot. Controls a layout has no room for are behind its More button.")
             LauncherNote("Switching: the layout picked here is used the next time you press Play. To switch while playing, close Blockintouch from the app switcher, open it again, pick a layout here and press Play.")
             LauncherDivider()
-            TouchAimingOptions(packs: true)
+            TouchAimingOptions()
             LauncherDivider()
             ChunkyToggle(title: "Left-handed", detail: "Mirror every control.", isOn: $store.settings.leftHanded)
-            ChunkyToggle(title: "Sprint lock",
-                         detail: "Push the joystick past its ring, or double-tap it forward, to keep sprinting until you let go. The joystick turns green.",
-                         isOn: $store.settings.sprintLock)
+            Text("Joystick sprint").font(look.font(17, .bold))
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: look.s(140)), spacing: look.s(8))], spacing: look.s(8)) {
+                ChunkyChoice(title: "Dragged far", selected: store.settings.sprintLock && store.settings.sprintFar) {
+                    store.settings.sprintLock = true
+                    store.settings.sprintFar = true
+                }
+                ChunkyChoice(title: "Past the ring", selected: store.settings.sprintLock && !store.settings.sprintFar) {
+                    store.settings.sprintLock = true
+                    store.settings.sprintFar = false
+                }
+                ChunkyChoice(title: "Off", selected: !store.settings.sprintLock) { store.settings.sprintLock = false }
+            }
+            LauncherNote(!store.settings.sprintLock
+                         ? "The joystick only walks. Sprint with the Sprint button."
+                         : (store.settings.sprintFar
+                            ? "Drag the joystick most of the way forward and you always sprint; a smaller push walks."
+                            : "Drag the joystick forward past its ring to sprint; inside the ring you walk.")
+                         + " A double tap forward sprints too. It lasts until you let go, and the joystick turns green.")
             Text("Sneak").font(look.font(17, .bold))
             HStack(spacing: look.s(8)) {
                 ChunkyChoice(title: "Hold", selected: !store.settings.sneakToggles) { store.settings.sneakToggles = false }

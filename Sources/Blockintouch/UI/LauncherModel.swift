@@ -157,6 +157,8 @@ final class LauncherModel: ObservableObject {
                 },
             ])
         }
+        reportLoaderInstall()
+        EmbeddedGeode.returned = { [weak self] in self?.javaGaveUp() }
         adviseOnDevice()
         if let error = BedrockRuntime.shared.takeLastError() {
             inbox.post(.warning, "Minecraft stopped", error)
@@ -327,8 +329,16 @@ final class LauncherModel: ObservableObject {
 
     /// Whether Play must send the player to sign in first.
     func needsJavaAccount(_ profile: GameProfile) -> Bool {
-        (profile.engine == .horizon || (profile.engine == .amethyst && EmbeddedJava.active))
-            && !(accounts.account(for: profile).map { accounts.canPlayJava($0) } ?? false)
+        guard let account = accounts.account(for: profile) else {
+            return profile.engine == .horizon || profile.engine == .geode || (profile.engine == .amethyst && EmbeddedJava.active)
+        }
+        return switch profile.engine {
+        case .horizon: !accounts.canPlayJava(account)
+        case .amethyst: EmbeddedJava.active && !accounts.canPlayJava(account)
+        // Crystall takes only the Microsoft account that owns the game itself
+        case .geode: account.isOffline || !accounts.canPlayJava(account)
+        case .bedrockIPA, .web: false
+        }
     }
 
     /// Takes the player to whatever makes a profile playable.
@@ -348,6 +358,8 @@ final class LauncherModel: ObservableObject {
             } else {
                 page = .library
             }
+        case .geode:
+            if needsJavaAccount(profile) { chooseAccount(for: profile) } else { sheet = .editor(profile, profile.engine) }
         case .amethyst:
             sheet = .classicHelp
         case .web:
@@ -386,7 +398,7 @@ final class LauncherModel: ObservableObject {
                        + "If this keeps happening, sign in again in Accounts.")
     }
 
-    /// How Classic Java should get JIT: the settings' choice, or what the player picked when asked.
+    /// How Java should get JIT: the settings' choice, or what the player picked when asked.
     enum JITRoute { case automatic, builtIn, stikDebug, stikDebugAttached, sideStore }
 
     func play(_ profile: GameProfile, jit: JITRoute = .automatic) {
@@ -411,7 +423,9 @@ final class LauncherModel: ObservableObject {
         case .ready:
             if needsJavaAccount(profile) {
                 alert = LauncherAlert(title: "Sign in to play Java Edition",
-                                      message: "Horizon needs a Microsoft account that owns Minecraft: Java Edition.",
+                                      message: profile.engine == .geode && accounts.account(for: profile)?.isOffline == true
+                                          ? "Geode doesn’t play with offline accounts. Choose the Microsoft account that owns Minecraft: Java Edition."
+                                          : "\(profile.engine.title) needs a Microsoft account that owns Minecraft: Java Edition.",
                                       symbol: "person.crop.circle.badge.exclamationmark", actions: [
                     .init(title: "Sign in with Microsoft") { [weak self] in self?.signIn() },
                     .init(title: "Choose an account") { [weak self] in self?.chooseAccount(for: profile) },
@@ -436,7 +450,7 @@ final class LauncherModel: ObservableObject {
             do {
                 // Java can't run without JIT: stop here, before anything else, and say how to get it
                 if JITService.wants(profile) && !EmbeddedJava.jitEnabled {
-                    let on = try await turnOnJIT(jit, token: token)
+                    let on = try await turnOnJIT(jit, for: profile, token: token)
                     guard token == launchToken else { return }
                     if !on {
                         launch = nil
@@ -447,7 +461,7 @@ final class LauncherModel: ObservableObject {
                     }
                 } else if JITService.wants(profile) && jit == .stikDebugAttached {
                     // JIT is on already, but the player wants StikDebug to stay attached
-                    _ = try await turnOnJIT(jit, token: token)
+                    _ = try await turnOnJIT(jit, for: profile, token: token)
                     guard token == launchToken else { return }
                 }
                 // the debugger flag alone isn't enough: Java dies without code memory
@@ -463,8 +477,8 @@ final class LauncherModel: ObservableObject {
                     try await fetchHorizon()
                 }
                 var session: GameSession?
-                // Horizon and the built-in Java take the session; the Amethyst app signs in by itself
-                if profile.engine == .horizon || (profile.engine == .amethyst && EmbeddedJava.active),
+                // Horizon and the built-in Javas take the session; the Amethyst app signs in by itself
+                if profile.engine == .horizon || profile.engine == .geode || (profile.engine == .amethyst && EmbeddedJava.active),
                    let account = accounts.account(for: profile) {
                     report(TaskProgress(title: "Signing in", detail: account.name), token: token)
                     session = try await accounts.session(for: account)
@@ -492,6 +506,11 @@ final class LauncherModel: ObservableObject {
                 case .bedrockIPA:
                     inbox.post(.success, BedrockRuntime.shared.runsInApp ? "Minecraft is starting" : "Opened in LiveContainer",
                                profile.name)
+                case .geode where GeodeEngine.installing:
+                    playSession = nil
+                    inbox.post(.info, "Installing " + GeodeLoaders.title(profile.loader ?? ""),
+                               "Blockintouch closes when it’s done. Open it again and press Play.")
+                case .geode: inbox.post(.success, "Minecraft is starting", profile.name)
                 case .amethyst where EmbeddedJava.active: inbox.post(.success, "Minecraft is starting", profile.name)
                 case .amethyst: inbox.post(.success, "Opened Amethyst", "Choose \(profile.version) there and press Play.")
                 case .horizon:
@@ -512,7 +531,13 @@ final class LauncherModel: ObservableObject {
                 guard token == launchToken else { return }
                 playSession = nil
                 LaunchBreadcrumb.finish(.failed)
-                if !Task.isCancelled { fail("Minecraft didn’t start", error.localizedDescription) }
+                if let needs = error as? ClassicDownloader.NeedsGeode, EmbeddedGeode.included {
+                    offerGeode(profile, needs)
+                } else if let aside = error as? GeodeEngine.SetsModsAside {
+                    askToSetAside(aside.files, for: profile)
+                } else if !Task.isCancelled {
+                    fail("Minecraft didn’t start", error.localizedDescription)
+                }
             }
             guard token == launchToken else { return }
             launch = nil
@@ -524,7 +549,7 @@ final class LauncherModel: ObservableObject {
     // MARK: - JIT
 
     /// Turns JIT on for this launch. False when it is still off.
-    private func turnOnJIT(_ route: JITRoute, token: Int) async throws -> Bool {
+    private func turnOnJIT(_ route: JITRoute, for profile: GameProfile, token: Int) async throws -> Bool {
         let service = JITService.shared
         let title = "Turning on JIT"
         switch route {
@@ -554,7 +579,9 @@ final class LauncherModel: ObservableObject {
             let opened: Bool
             if stik {
                 EmbeddedJava.exportJITScript()
-                let script = EmbeddedJava.needsJITScript ? try? Data(contentsOf: EmbeddedJava.jitScriptURL) : nil
+                // asking Classic Java's engine loads it, and then Geode couldn't be
+                let needsScript = profile.engine == .geode ? JITService.hasTXM : EmbeddedJava.needsJITScript
+                let script = needsScript ? try? Data(contentsOf: EmbeddedJava.jitScriptURL) : nil
                 opened = await JITService.openStikDebug(script: script)
             } else {
                 opened = await JITService.openSideStore()
@@ -607,8 +634,15 @@ final class LauncherModel: ObservableObject {
         if JITService.sideStoreInstalled {
             actions.append(.init(title: "Turn on with SideStore") { [weak self] in self?.play(profile, jit: .sideStore) })
         }
+        if profile.engine == .geode && !GeodeSettings.shared.withoutJIT && GeodeSettings.canPlayWithoutJIT(profile.version) {
+            message += " Geode can also play \(profile.version) without JIT, slowly."
+            actions.append(.init(title: "Play without JIT") { [weak self] in
+                GeodeSettings.shared.withoutJIT = true
+                self?.play(profile)
+            })
+        }
         actions.append(.init(title: "Cancel"))
-        Log.notice(.jit, "Classic Java not started: JIT is off")
+        Log.notice(.jit, "\(profile.engine.title) not started: JIT is off")
         alert = LauncherAlert(title: "Turn on JIT first", message: message, symbol: "bolt.slash.fill", actions: actions)
     }
 
@@ -628,7 +662,7 @@ final class LauncherModel: ObservableObject {
         }
         actions.append(.init(title: "Try again") { [weak self] in self?.play(profile) })
         actions.append(.init(title: "Cancel"))
-        Log.error(.jit, "Classic Java not started: " + JITService.shared.state)
+        Log.error(.jit, "\(profile.engine.title) not started: " + JITService.shared.state)
         alert = LauncherAlert(title: "JIT doesn’t work yet", message: message, symbol: "bolt.slash.fill", actions: actions)
     }
 
@@ -757,10 +791,20 @@ final class LauncherModel: ObservableObject {
         revision += 1
     }
 
+    /// Geode's game or installer gave the screen back before Java ran; it has said why itself.
+    private func javaGaveUp() {
+        guard GeodeEngine.installing || playSession != nil else { return }
+        ClassicSession.cancel()
+        GeodeLoaders.remember(nil)
+        playSession = nil
+        LaunchBreadcrumb.finish(.failed)
+        log.append("Geode went back to Blockintouch before the game started.")
+    }
+
     // MARK: - Playtime
 
     private func beginPlaySession(_ profile: GameProfile) {
-        let inApp = profile.engine == .horizon || profile.engine == .web
+        let inApp = profile.engine == .horizon || profile.engine == .web || profile.engine == .geode
         playSession = PlaySession(profileID: profile.id, inApp: inApp, since: inApp ? Date() : nil)
         profileStore.markPlayed(profile.id, seconds: 0)
     }

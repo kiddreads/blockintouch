@@ -1,0 +1,40 @@
+diff --git a/Natives/CrystallLoadingView.m b/Natives/CrystallLoadingView.m
+index 0ba549f..9be36db 100644
+--- a/Natives/CrystallLoadingView.m
++++ b/Natives/CrystallLoadingView.m
+@@ -823,6 +823,13 @@ void CrystallLoadingGameEnded(void) {
+ #pragma mark - The crystal as an icon (sidebar, default profile picture)
+ 
+ UIImage *CrystallCrystalIcon(CGFloat size) {
++    // Blockintouch: its own picture, Crystall's icon stays Crystall's
++    UIImage *own = [UIImage imageNamed:@"GeodeIcon"];
++    if (own) {
++        return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size)] imageWithActions:^(UIGraphicsImageRendererContext *context) {
++            [own drawInRect:CGRectMake(0, 0, size, size)];
++        }];
++    }
+     CLStyle style = CLStyleNamed(getPrefObject(@"general.loading_style"));
+     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+     format.opaque = NO;
+diff --git a/Natives/CrystallShortcuts.m b/Natives/CrystallShortcuts.m
+index 23f874a..ec2e874 100644
+--- a/Natives/CrystallShortcuts.m
++++ b/Natives/CrystallShortcuts.m
+@@ -230,6 +230,9 @@ + (void)present:(UIAlertController *)sheet from:(UIViewController *)vc sourceVie
+ }
+ 
+ + (void)addToHomeScreen:(NSString *)profileName from:(UIViewController *)vc sourceView:(UIView *)sourceView {
++    // Blockintouch: the crystall:// link belongs to the Crystall app
++    showDialog(@"Not in Blockintouch", @"Home Screen icons for single instances need the Crystall app.");
++    return;
+     NSDictionary *profile = PLProfiles.current.profiles[profileName];
+     if (!profile) return;
+     NSArray *worlds = [self worldsForProfile:profile];
+@@ -323,6 +326,7 @@ + (NSString *)playLinkFor:(NSString *)profileName world:(NSString *)world server
+ }
+ 
+ + (BOOL)inLiveContainer {
++    return NO; // Blockintouch carries LiveContainer's classes itself
+     return NSClassFromString(@"LCSharedUtils") != nil || [NSUserDefaults respondsToSelector:NSSelectorFromString(@"lcLaunchURL")];
+ }
+ 

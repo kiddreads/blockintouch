@@ -51,6 +51,10 @@ struct ContentPage: View {
                                          message: "Files added here stay in Blockintouch. To use them in Classic Java, add them in Amethyst too.",
                                          symbol: "folder.badge.questionmark")
                 }
+                if profile.engine == .geode, case let waiting = EmbeddedGeode.waitingMods(profile), !waiting.isEmpty {
+                    LauncherNote("Set aside while Crystall Metal draws: " + waiting.joined(separator: ", ")
+                                 + ". They’re safe, and come back when you play with another renderer.")
+                }
                 LauncherNote(hint(profile))
                 list
             } else {

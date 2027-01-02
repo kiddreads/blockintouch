@@ -76,11 +76,13 @@ enum EmbeddedJava {
         guard included else {
             throw BlockintouchError.message("This build of Blockintouch doesn't include Java. Update Blockintouch.")
         }
+        try JavaPayload.check(.amethyst)
         guard let handle = dlopen(dylibPath, RTLD_NOW | RTLD_GLOBAL) else {
             let reason = dlerror().map { String(cString: $0) } ?? "unknown"
             Log.error(.engines, "Amethyst core didn't load: \(reason)")
             throw BlockintouchError.message("Java couldn't be loaded (\(reason)).")
         }
+        JavaPayload.claim(.amethyst)
         func symbol<T>(_ name: String, _: T.Type) throws -> T {
             guard let pointer = dlsym(handle, name) else {
                 throw BlockintouchError.message("This build's Java is incomplete (\(name)). Update Blockintouch.")

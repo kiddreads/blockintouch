@@ -170,7 +170,7 @@ struct OnboardingView: View {
         Label(BedrockRuntime.shared.runsInApp ? "Bedrock: your Minecraft for iOS, played right in Blockintouch"
                                               : "Bedrock: your Minecraft for iOS, played through LiveContainer",
               systemImage: "shippingbox.fill").font(look.font(17, .semibold))
-        Label("Java: native with Horizon, or classic on the JVM", systemImage: "bolt.fill").font(look.font(17, .semibold))
+        Label("Java: native with Horizon, or every version with Geode", systemImage: "bolt.fill").font(look.font(17, .semibold))
     }
 
     @ViewBuilder private var signIn: some View {
@@ -228,7 +228,8 @@ struct OnboardingView: View {
             LauncherStep(number: 1, title: "Download in Versions",
                          detail: "Minecraft \(HorizonResources.minecraftVersion), downloaded right on this device.")
             LauncherStep(number: 2, title: "Pick an installation", detail: "One is made when you press Play in Versions.")
-            LauncherStep(number: 3, title: "Press Play", detail: EmbeddedJava.active ? "No JIT needed. Classic Java (built in, needs JIT) is there too."
+            LauncherStep(number: 3, title: "Press Play", detail: EmbeddedGeode.included ? "No JIT needed. Geode plays every other version and mod loaders, with JIT."
+                                                                    : EmbeddedJava.active ? "No JIT needed. Classic Java (built in, needs JIT) is there too."
                                                                     : "No JIT needed. Classic Java, through Amethyst, is there too.")
         }
     }

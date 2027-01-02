@@ -26,11 +26,12 @@ extension LauncherModel {
         play(profile)
     }
 
-    /// A Classic Java version was chosen: it gets an installation, and the offer to play it.
-    func chooseClassic(_ version: String) {
-        let profile = useVersion(.amethyst, version, name: "Classic Java " + version, icon: LauncherArt.grassBlock)
+    /// A Java version was chosen: it gets an installation, and the offer to play it.
+    func chooseJava(_ version: String, with engine: EngineKind) {
+        let profile = useVersion(engine, version, name: (engine == .geode ? "Minecraft " : "Classic Java ") + version,
+                                 icon: LauncherArt.grassBlock)
         alert = LauncherAlert(title: "Minecraft " + version,
-                              message: EmbeddedJava.active
+                              message: engine == .geode || EmbeddedJava.active
                                   ? "Play downloads \(version) from Mojang and runs it right here. It needs JIT."
                                   : "Play opens Amethyst. Choose \(version) there; Amethyst downloads it. It needs JIT.",
                               symbol: "play.circle.fill", actions: [

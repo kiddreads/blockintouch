@@ -1,5 +1,5 @@
-// What Classic Java did while it had the screen. Amethyst sends the JVM's and the game's output to
-// Documents/Java/latestlog.txt; while Java runs it is copied into blockintouch.log (rate limited,
+// What Classic Java or Geode did while it had the screen. Both send the JVM's and the game's output to
+// latestlog.txt in their folder (Documents/Java, Documents/Geode); while Java runs it is copied into blockintouch.log (rate limited,
 // secrets masked), and a marker says whether the session ended cleanly, so the next start can
 // report what happened.
 
@@ -20,6 +20,14 @@ enum ClassicSession {
         var inBackground = false
         /// How JIT stood when Java started.
         var jit: String?
+        /// EngineKind; none in markers from before Geode: Classic Java.
+        var engine: String?
+
+        var kind: EngineKind { engine.flatMap(EngineKind.init(rawValue:)) ?? .amethyst }
+        /// The engine's folder in Documents.
+        var folder: String { kind == .geode ? "Geode" : "Java" }
+        var home: URL { AppPaths.documents.appendingPathComponent(folder, isDirectory: true) }
+        var log: URL { home.appendingPathComponent("latestlog.txt") }
     }
 
     struct Report {
@@ -28,8 +36,6 @@ enum ClassicSession {
     }
 
     private static var markerFile: URL { Log.directory.appendingPathComponent("classic-session.json") }
-    private static var javaHome: URL { AppPaths.documents.appendingPathComponent("Java", isDirectory: true) }
-    private static var javaLog: URL { javaHome.appendingPathComponent("latestlog.txt") }
 
     // Everything below `queue` is only touched on it.
     private static let queue = DispatchQueue(label: "com.blockintouch.classic-log", qos: .utility)
@@ -47,11 +53,12 @@ enum ClassicSession {
 
     // MARK: While Java runs
 
-    /// Right before Amethyst takes the screen.
+    /// Right before the engine takes the screen.
     static func begin(profile: GameProfile, version: String, jit: String) {
         queue.sync {
             let folder = AppPaths.instance(profile).pathComponents.suffix(2).joined(separator: "/")
-            marker = Marker(started: Date(), profile: profile.name, version: version, gameDirectory: folder, jit: jit)
+            marker = Marker(started: Date(), profile: profile.name, version: version, gameDirectory: folder, jit: jit,
+                            engine: profile.engine.rawValue)
             save()
             offset = 0
             partial = Data()
@@ -68,7 +75,7 @@ enum ClassicSession {
         observe()
     }
 
-    /// Amethyst refused to start the game.
+    /// The engine didn't start the game.
     static func cancel() {
         queue.sync {
             timer?.cancel()
@@ -117,13 +124,13 @@ enum ClassicSession {
 
     /// Copies what Java has written since the last look.
     private static func drain() {
-        guard marker != nil, let handle = try? FileHandle(forReadingFrom: javaLog) else { return }
+        guard let marker, let handle = try? FileHandle(forReadingFrom: marker.log) else { return }
         defer { try? handle.close() }
         let end = (try? handle.seekToEnd()) ?? 0
         if end < offset { offset = 0 }
         // far behind (a flood): keep the newest part
         if end - offset > 1 << 19 {
-            Log.notice(.java, "… \((end - offset - (1 << 19)) / 1024) KB of Java output not copied (see Java/latestlog.txt)")
+            Log.notice(.java, "… \((end - offset - (1 << 19)) / 1024) KB of Java output not copied (see \(marker.folder)/latestlog.txt)")
             offset = end - (1 << 19)
             partial = Data()
         }
@@ -156,7 +163,7 @@ enum ClassicSession {
         }
         allowance -= 1
         if skipped > 0 {
-            Log.notice(.java, "… \(skipped) lines not copied (see Java/latestlog.txt)")
+            Log.notice(.java, "… \(skipped) lines not copied (see \(marker?.folder ?? "Java")/latestlog.txt)")
             skipped = 0
         }
         if failed { Log.error(.java, line) } else { Log.info(.java, line) }
@@ -172,7 +179,7 @@ enum ClassicSession {
 
     // MARK: Next start
 
-    /// Once per process, before Classic Java can start again (that rotates latestlog.txt).
+    /// Once per process, before Java can start again (that rotates latestlog.txt).
     /// Returns what to tell the player when the last session didn't end cleanly.
     static func recover() -> Report? {
         let decoder = JSONDecoder()
@@ -184,14 +191,15 @@ enum ClassicSession {
 
         let when = last.started.formatted(date: .abbreviated, time: .shortened)
         let session = "\"\(last.profile)\" \(last.version), started \(when)"
-        let lines = tail(javaLog, last: 60)
+        let engine = last.kind == .geode ? "Geode" : "Classic Java"
+        let lines = tail(last.log, last: 60)
         let closedByPlayer = last.status == .closed && last.failure == nil
         // Amethyst's last line before the JVM itself writes anything
         let whileStarting = lines.last.map { $0.contains("Calling JLI_Launch") } ?? false
         if closedByPlayer {
-            Log.notice(.java, "Previous Classic Java session was closed from the app switcher (\(session))")
+            Log.notice(.java, "Previous \(engine) session was closed from the app switcher (\(session))")
         } else {
-            Log.error(.java, "Previous Classic Java session ended unexpectedly (\(session))")
+            Log.error(.java, "Previous \(engine) session ended unexpectedly (\(session))")
         }
         let reason = last.failure.map { "Java reported: \($0)" }
             ?? (closedByPlayer ? "It was closed while running."
@@ -200,10 +208,11 @@ enum ClassicSession {
                 : "Java printed no error: iOS may have ended it (out of memory), or it froze and was closed.")
         Log.notice(.java, reason)
         if let jit = last.jit { Log.notice(.java, "JIT when Java started: " + jit) }
-        write("Last lines of Java's output (Java/latestlog.txt)", lines)
-        writeReports(since: last.started, gameDirectory: AppPaths.documents.appendingPathComponent(last.gameDirectory))
+        write("Last lines of Java's output (\(last.folder)/latestlog.txt)", lines)
+        writeReports(since: last.started, gameDirectory: AppPaths.documents.appendingPathComponent(last.gameDirectory),
+                     home: last.home)
         if closedByPlayer { return nil }
-        LaunchBreadcrumb.endedUnexpectedly(.amethyst)
+        LaunchBreadcrumb.endedUnexpectedly(last.kind)
         let final = lines.last.map { "\n\nLast line: " + String(Log.redact($0).prefix(200)) } ?? ""
         return Report(title: "Java closed unexpectedly",
                       message: "Minecraft \(last.version) didn’t close normally. \(String(reason.prefix(300)))\(final)\n\n"
@@ -211,7 +220,7 @@ enum ClassicSession {
     }
 
     /// The JVM's own crash file, Minecraft's crash report and the end of its log.
-    private static func writeReports(since start: Date, gameDirectory: URL) {
+    private static func writeReports(since start: Date, gameDirectory: URL, home: URL) {
         let manager = FileManager.default
         func newest(in folder: URL, where matches: (String) -> Bool) -> URL? {
             let files = (try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
@@ -222,7 +231,7 @@ enum ClassicSession {
                 }
                 .max { $0.1 < $1.1 }?.0
         }
-        let places = [gameDirectory, javaHome, javaHome.appendingPathComponent("instances/default"),
+        let places = [gameDirectory, home, home.appendingPathComponent("instances/default"),
                       URL(fileURLWithPath: NSTemporaryDirectory())]
         for folder in places {
             guard let file = newest(in: folder, where: { $0.hasPrefix("hs_err_pid") }) else { continue }

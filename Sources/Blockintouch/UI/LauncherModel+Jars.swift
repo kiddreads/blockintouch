@@ -1,4 +1,4 @@
-// Java .jar mods: converted into a Horizon installation, or put unchanged into a Classic Java one.
+// Java .jar mods: converted into a Horizon installation, or put unchanged into a Geode or Classic Java one.
 
 import Foundation
 
@@ -44,21 +44,21 @@ extension LauncherModel {
         return batch
     }
 
-    /// Into the Classic Java installation of the same Minecraft and loader, made if there is none.
-    func playInClassicJava(_ report: JarReport, among batch: [JarReport]) {
-        guard let loader = report.classicLoader, let version = report.minecraft else { return }
-        let existing = profiles(for: .java).first { $0.engine == .amethyst && $0.version == version && $0.loader == loader.rawValue }
-        let profile = existing ?? GameProfile(name: loader.title + " " + version, engine: .amethyst, version: version,
+    /// Into the engine's installation of the same Minecraft and loader, made if there is none.
+    func playUnchanged(_ report: JarReport, among batch: [JarReport], with engine: EngineKind) {
+        guard let loader = report.loader(for: engine), let version = report.minecraft else { return }
+        let existing = profiles(for: .java).first { $0.engine == engine && $0.version == version && $0.loader == loader.rawValue }
+        let profile = existing ?? GameProfile(name: loader.title + " " + version, engine: engine, version: version,
                                               loader: loader.rawValue, icon: LauncherArt.grassBlock)
         do {
             let mods = AppPaths.ensure(AppPaths.instance(profile).appendingPathComponent("mods", isDirectory: true))
-            for jar in report.classicJars(in: batch) {
+            for jar in report.classicJars(in: batch, for: engine) {
                 let target = mods.appendingPathComponent(jar.lastPathComponent)
                 if Files.exists(target) { try FileManager.default.removeItem(at: target) }
                 try FileManager.default.copyItem(at: jar, to: target)
             }
         } catch {
-            fail("Couldn’t add it to Classic Java", error.localizedDescription)
+            fail("Couldn’t add it to " + engine.title, error.localizedDescription)
             return
         }
         if existing == nil {

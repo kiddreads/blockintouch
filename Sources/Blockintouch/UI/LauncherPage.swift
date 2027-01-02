@@ -76,6 +76,8 @@ enum LauncherSheet: Identifiable {
     case editor(GameProfile?, EngineKind)
     case profiles
     case classicHelp
+    /// Geode's settings, its own pages and what it is.
+    case geode
     case webSettings(GameProfile)
     /// What converting .jar mods into a Horizon installation gave.
     case jarReport(JarBatch, GameProfile)
@@ -89,6 +91,7 @@ enum LauncherSheet: Identifiable {
         case .editor(let profile, _): "editor:" + (profile?.id.uuidString ?? "new")
         case .profiles: "profiles"
         case .classicHelp: "classic"
+        case .geode: "geode"
         case .webSettings(let profile): "web:" + profile.id.uuidString
         case .jarReport(let batch, _): "jars:" + batch.id.uuidString
         }

@@ -118,6 +118,7 @@ private struct LauncherPresentations: ViewModifier {
         case .editor(let profile, let engine): ProfileEditorSheet(original: profile, engine: engine)
         case .profiles: ProfilePickerSheet()
         case .classicHelp: ClassicJavaHelpSheet()
+        case .geode: GeodeSheet()
         case .webSettings(let profile): WebSettingsSheet(profile: profile)
         case .jarReport(let batch, let profile): JarReportSheet(batch: batch, profile: profile)
         }

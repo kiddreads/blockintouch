@@ -1,0 +1,92 @@
+diff --git a/Natives/CrystallBuiltInJIT.m b/Natives/CrystallBuiltInJIT.m
+index 8f823ca..67f61f4 100644
+--- a/Natives/CrystallBuiltInJIT.m
++++ b/Natives/CrystallBuiltInJIT.m
+@@ -145,7 +145,7 @@ + (BOOL)hasPairingFile {
+ 
+ + (NSString *)noJITJavaHome {
+     if (![getPrefObject(@"debug.jit_method") isEqual:@"nojit"]) return nil;
+-    NSString *home = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"java_runtimes/java-21-openjdk"];
++    NSString *home = [BITAppPath() stringByAppendingPathComponent:@"java_runtimes/java-21-openjdk"];
+     return [NSFileManager.defaultManager fileExistsAtPath:[home stringByAppendingPathComponent:@"lib/zero/libjvm.dylib"]] ? home : nil;
+ }
+ 
+diff --git a/Natives/CrystallJavaDownloader.m b/Natives/CrystallJavaDownloader.m
+index 0700e9b..64994e3 100644
+--- a/Natives/CrystallJavaDownloader.m
++++ b/Natives/CrystallJavaDownloader.m
+@@ -45,7 +45,7 @@ @implementation CrystallJavaDownloader
+ 
+ + (BOOL)isInstalled:(int)version {
+     NSFileManager *fm = NSFileManager.defaultManager;
+-    NSString *bundled = [NSString stringWithFormat:@"%@/java_runtimes/%@", NSBundle.mainBundle.bundlePath, JDFolderName(version)];
++    NSString *bundled = [NSString stringWithFormat:@"%@/java_runtimes/%@", BITAppPath(), JDFolderName(version)];
+     if ([fm fileExistsAtPath:bundled]) return YES;
+     NSString *downloaded = JDDownloadedPath(version);
+     // An unpack that did not finish leaves its ".installing" marker
+@@ -56,7 +56,7 @@ + (BOOL)isInstalled:(int)version {
+ // Points the launcher at a downloaded runtime
+ + (void)registerDownloaded:(int)version {
+     NSMutableDictionary *homes = [getPrefObject(@"java.java_homes") mutableCopy] ?: [NSMutableDictionary new];
+-    NSString *bundled = [NSString stringWithFormat:@"%@/java_runtimes/%@", NSBundle.mainBundle.bundlePath, JDFolderName(version)];
++    NSString *bundled = [NSString stringWithFormat:@"%@/java_runtimes/%@", BITAppPath(), JDFolderName(version)];
+     if ([NSFileManager.defaultManager fileExistsAtPath:bundled]) return;
+     homes[@(version).stringValue] = JDFolderName(version);
+     setPrefObject(@"java.java_homes", homes);
+diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
+index 35f6134..720da7e 100644
+--- a/Natives/JavaLauncher.m
++++ b/Natives/JavaLauncher.m
+@@ -582,7 +582,7 @@ static BOOL usesDownloadedJava(id launchTarget, int minVersion) {
+         tag = minVersion <= 8 ? @"1_16_5_older" : @"1_17_newer";
+     }
+     NSString *home = getSelectedJavaHome(tag, minVersion);
+-    return home && ![home hasPrefix:NSBundle.mainBundle.bundlePath];
++    return home && ![home hasPrefix:BITAppPath()];
+ }
+ 
+ // A JIT helper once more: Crystall's own (it waits for the old one to end first), or StikDebug where that one cannot run
+diff --git a/Natives/LauncherPrefManageJREViewController.m b/Natives/LauncherPrefManageJREViewController.m
+index 2e3fb6f..d8f3ad7 100644
+--- a/Natives/LauncherPrefManageJREViewController.m
++++ b/Natives/LauncherPrefManageJREViewController.m
+@@ -70,7 +70,7 @@ - (void)viewDidLoad
+     self.selectedRTTags = @[@"1_16_5_older", @"1_17_newer", @"execute_jar"];
+     self.selectedRuntimes = getPrefObject(@"java.java_homes");
+ 
+-    NSString *internalPath = [NSString stringWithFormat:@"%@/java_runtimes", NSBundle.mainBundle.bundlePath];
++    NSString *internalPath = [NSString stringWithFormat:@"%@/java_runtimes", BITAppPath()];
+     NSString *externalPath = [NSString stringWithFormat:@"%s/java_runtimes", getenv("AME_HOME")];
+     [self listJREInPath:internalPath markInternal:YES];
+     [self listJREInPath:externalPath markInternal:NO];
+@@ -236,7 +236,7 @@ - (UITableViewCell *)tableView:(nonnull UITableView *)tableView cellForRuntimeRo
+     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+         unsigned long long folderSize = 0;
+         NSString *directory = [NSString stringWithFormat:@"%@/java_runtimes/%@",
+-            isInternal ? NSBundle.mainBundle.bundlePath : @(getenv("AME_HOME")),
++            isInternal ? BITAppPath() : @(getenv("AME_HOME")),
+             name];
+         [NSFileManager.defaultManager nr_getAllocatedSize:&folderSize ofDirectoryAtURL:[NSURL fileURLWithPath:directory] error:nil];
+         dispatch_async(dispatch_get_main_queue(), ^{
+diff --git a/Natives/LauncherPreferences.m b/Natives/LauncherPreferences.m
+index 7421706..8834425 100644
+--- a/Natives/LauncherPreferences.m
++++ b/Natives/LauncherPreferences.m
+@@ -102,7 +102,7 @@ UIEdgeInsets getDefaultSafeArea() {
+ // The saved runtimes, plus the ones that came inside the app
+ static NSMutableDictionary *javaHomesWithBundled(void) {
+     NSMutableDictionary *pref = [getPrefObject(@"java.java_homes") mutableCopy] ?: [NSMutableDictionary new];
+-    NSString *bundledDir = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"java_runtimes"];
++    NSString *bundledDir = [BITAppPath() stringByAppendingPathComponent:@"java_runtimes"];
+     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:bundledDir error:nil]) {
+         if ([name hasPrefix:@"java-"] && [name hasSuffix:@"-openjdk"] && name.length > 13) {
+             NSString *ver = [name substringWithRange:NSMakeRange(5, name.length - 13)];
+@@ -146,7 +146,7 @@ UIEdgeInsets getDefaultSafeArea() {
+     if (!selectedVer) return nil;
+     id selectedDir = javaHomesWithBundled()[selectedVer];
+     if ([selectedDir isEqualToString:@"internal"]) {
+-        selectedDir = [NSString stringWithFormat:@"%@/java_runtimes/java-%@-openjdk", NSBundle.mainBundle.bundlePath, selectedVer];
++        selectedDir = [NSString stringWithFormat:@"%@/java_runtimes/java-%@-openjdk", BITAppPath(), selectedVer];
+     } else {
+         selectedDir = [NSString stringWithFormat:@"%s/java_runtimes/%@", getenv("AME_HOME"), selectedDir];
+     }

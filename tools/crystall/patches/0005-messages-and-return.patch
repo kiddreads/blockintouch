@@ -1,0 +1,35 @@
+diff --git a/Natives/MinecraftResourceDownloadTask.m b/Natives/MinecraftResourceDownloadTask.m
+index c0b7880..3af7e6b 100644
+--- a/Natives/MinecraftResourceDownloadTask.m
++++ b/Natives/MinecraftResourceDownloadTask.m
+@@ -102,8 +102,9 @@ - (void)addDownloadTaskToProgress:(NSURLSessionDownloadTask *)task size:(NSInteg
+         progress.totalUnitCount = fileSize;
+     }
+     [self.progressList addObject:progress];
+-    [self.progress addChild:progress withPendingUnitCount:fileSize];
++    // total first: a file that has already arrived would otherwise finish the whole download here
+     self.progress.totalUnitCount += fileSize;
++    [self.progress addChild:progress withPendingUnitCount:fileSize];
+     self.textProgress.totalUnitCount = self.progress.totalUnitCount;
+ }
+ 
+diff --git a/Natives/ios_uikit_bridge.m b/Natives/ios_uikit_bridge.m
+index 221502f..79265e2 100644
+--- a/Natives/ios_uikit_bridge.m
++++ b/Natives/ios_uikit_bridge.m
+@@ -36,6 +36,7 @@ void internal_showDialog(NSString* title, NSString* message) {
+ }
+ 
+ void showDialog(NSString* title, NSString* message) {
++    if (BITGeodeTookDialog(title, message)) return; // Blockintouch shows its own
+     dispatch_async(dispatch_get_main_queue(), ^{
+         internal_showDialog(title, message);
+     });
+@@ -153,6 +154,7 @@ void UIKit_returnToSplitView() {
+     // so that the app doesn't close when quitting the game (similar behaviour to Android)
+     dispatch_async(dispatch_get_main_queue(), ^{
+         UIWindow *window = UIWindow.mainWindow;
++        if (BITGeodeReturned(window)) return; // an installer over Blockintouch's own screen
+ 
+         // Return from JavaGUIViewController
+         if ([window.rootViewController isKindOfClass:LauncherSplitViewController.class]) {

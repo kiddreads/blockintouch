@@ -33,11 +33,14 @@ struct JarReport: Identifiable, Sendable {
     /// The loader Classic Java installs by itself for this jar.
     var classicLoader: JarLoader? { loaders.first { $0 == .fabric || $0 == .quilt } }
 
+    /// The loader to play this jar unchanged with: Geode installs all four.
+    func loader(for engine: EngineKind) -> JarLoader? { engine == .geode ? loaders.first : classicLoader }
+
     var needsFabricAPI: Bool { depends.contains("fabric-api") || depends.contains("fabric") }
 
-    /// What goes into Classic Java with this jar: itself, and the batch's libraries and needs for the same loader.
-    func classicJars(in batch: [JarReport]) -> [URL] {
-        guard let loader = classicLoader else { return [] }
+    /// What goes into the Java installation with this jar: itself, and the batch's libraries and needs for the same loader.
+    func classicJars(in batch: [JarReport], for engine: EngineKind) -> [URL] {
+        guard let loader = loader(for: engine) else { return [] }
         let needed = batch.filter { other in
             other.id != id && (other.kind == .library || depends.contains(other.modID))
                 && (other.loaders.contains(loader) || loader == .quilt && other.loaders.contains(.fabric))

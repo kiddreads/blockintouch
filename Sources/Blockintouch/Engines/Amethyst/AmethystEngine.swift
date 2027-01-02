@@ -104,7 +104,7 @@ enum JavaLoaders {
         switch loader.lowercased() {
         case "fabric": base = "https://meta.fabricmc.net/v2"
         case "quilt": base = "https://meta.quiltmc.org/v3"
-        default: throw BlockintouchError.message("\(loader) isn't supported here. Use Amethyst's launcher (Classic Java setup) for Forge and NeoForge.")
+        default: throw BlockintouchError.message("\(GeodeLoaders.title(loader)) isn't supported by Classic Java here. Choose Geode for this installation, or use Amethyst's launcher (Classic Java setup).")
         }
         guard let mc = minecraft.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
             throw BlockintouchError.message("That version name can't be used.")

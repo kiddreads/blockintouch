@@ -1,4 +1,4 @@
-// What came of converting one or several .jar mods, and the way to play them unchanged in Classic Java.
+// What came of converting one or several .jar mods, and the way to play them unchanged in Geode or Classic Java.
 
 import SwiftUI
 
@@ -41,8 +41,11 @@ struct JarReportSheet: View {
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
+    /// Geode plays them unchanged where it is built in, else Classic Java.
+    private var engine: EngineKind { EmbeddedGeode.included ? .geode : .amethyst }
+
     private func lacksFabricAPI(_ report: JarReport) -> Bool {
-        let going = Set(report.classicJars(in: batch.reports))
+        let going = Set(report.classicJars(in: batch.reports, for: engine))
         return report.needsFabricAPI && !batch.reports.contains { other in
             other.modID.hasPrefix("fabric") && other.jar.map(going.contains) == true
         }
@@ -50,18 +53,18 @@ struct JarReportSheet: View {
 
     /// Only for mods that lose something here.
     @ViewBuilder private func classic(_ report: JarReport) -> some View {
-        if EmbeddedJava.included && [.partial, .codeOnly, .nothing, .failed].contains(report.kind) && !report.loaders.isEmpty {
-            if !EmbeddedJava.active {
+        if (EmbeddedGeode.included || EmbeddedJava.included) && [.partial, .codeOnly, .nothing, .failed].contains(report.kind) && !report.loaders.isEmpty {
+            if engine == .amethyst && !EmbeddedJava.active {
                 LauncherNote("To play it unchanged, turn on built-in Java in Classic Java setup.")
-            } else if let loader = report.classicLoader, let version = report.minecraft, report.jar != nil {
+            } else if let loader = report.loader(for: engine), let version = report.minecraft, report.jar != nil {
                 if lacksFabricAPI(report) {
-                    LauncherNote("It also needs Fabric API: convert that jar together with this one, or add it in Amethyst.")
+                    LauncherNote("It also needs Fabric API: convert that jar together with this one, or add it on Worlds & Content.")
                 }
-                Button { model.playInClassicJava(report, among: batch.reports) } label: {
-                    Label("Play unchanged in Classic Java (\(loader.title) \(version))", systemImage: "cup.and.saucer.fill")
+                Button { model.playUnchanged(report, among: batch.reports, with: engine) } label: {
+                    Label("Play unchanged in \(engine.title) (\(loader.title) \(version))", systemImage: engine == .geode ? "diamond.fill" : "cup.and.saucer.fill")
                 }
                 .buttonStyle(.chunky(.primary, fill: true))
-            } else if report.classicLoader == nil {
+            } else if report.loader(for: engine) == nil {
                 LauncherNote("Classic Java installs only Fabric and Quilt itself. For \(report.loaders[0].title), use Amethyst’s launcher.")
             }
         }

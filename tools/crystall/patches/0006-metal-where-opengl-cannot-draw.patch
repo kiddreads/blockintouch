@@ -1,0 +1,34 @@
+--- a/Natives/JavaLauncher.m
++++ b/Natives/JavaLauncher.m
+@@ -572,6 +572,31 @@
+     return nil;
+ }
+ 
++// Blockintouch: chooses Crystall Metal for the selected profile where OpenGL cannot draw the chunks, whatever mods there are (on
++// "auto" useMetalMod leaves it to OpenGL when Sodium or Iris is there). Returns the mods useMetalMod will then set aside.
++NSArray<NSString *> *BITGeodeChooseRenderer(NSDictionary *launchTarget) {
++    NSMutableDictionary *profile = (NSMutableDictionary *)PLProfiles.current.selectedProfile;
++    NSString *version = launchTarget[@"inheritsFrom"] ?: launchTarget[@"id"];
++    MetalWay way = metalWay(launchTarget);
++    if (way == MetalWayAgent && chunksNeedTexelBuffers(version) && [[PLProfiles resolveKeyForCurrentProfile:@"renderer"] isEqual:@"auto"]) {
++        profile[@"renderer"] = @ RENDERER_NAME_METAL;
++        [PLProfiles.current save];
++    }
++    BOOL metal = [[PLProfiles resolveKeyForCurrentProfile:@"renderer"] isEqual:@ RENDERER_NAME_METAL];
++    if (!metal || (way != MetalWayAgent && way != MetalWayMod)) return @[];
++    NSString *modsDir = [NSString stringWithFormat:@"%s/instances/%@/%@/mods", getenv("AME_HOME"), getPrefObject(@"general.game_directory"),
++        [PLProfiles resolveKeyForCurrentProfile:@"gameDir"]].stringByStandardizingPath;
++    NSArray<NSString *> *files = modsThatNeedOpenGL(modsDir, NO);
++    // useMetalMod replaces a file of the same name that waits already: a different one is kept beside it
++    NSString *waiting = [modsDir stringByAppendingPathComponent:@"crystall-metal-off"];
++    for (NSString *file in files) {
++        NSString *old = [waiting stringByAppendingPathComponent:file];
++        if (![fm fileExistsAtPath:old] || [fm contentsEqualAtPath:old andPath:[modsDir stringByAppendingPathComponent:file]]) continue;
++        [fm moveItemAtPath:old toPath:[old stringByAppendingFormat:@".%@.older", NSUUID.UUID.UUIDString] error:nil];
++    }
++    return files;
++}
++
+ // Java 8, 17 and 25 are downloaded into Crystall's Documents (see CrystallJavaDownloader). Nothing there is signed, so
+ // Java itself only loads while the dyld bypass is active. The choice is the same as in launchJVM below.
+ static BOOL usesDownloadedJava(id launchTarget, int minVersion) {

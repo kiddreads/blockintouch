@@ -27,6 +27,7 @@ struct HorizonPage: View {
                 settings
                 HorizonTouchPanel()
                 HorizonClientPanel()
+                if EmbeddedGeode.included { geode }
                 classic
             }
         }
@@ -116,12 +117,21 @@ struct HorizonPage: View {
     }
 
     private var classic: some View {
-        LauncherPanel(title: "ENGINE #2 · CLASSIC JAVA") {
+        LauncherPanel(title: "ENGINE #3 · CLASSIC JAVA") {
             EngineBadges(engine: .amethyst)
             LauncherNote(EmbeddedJava.active
-                ? "For other versions and mod loaders, Classic Java runs right here with the built-in Java. It needs JIT."
-                : "For other versions and mod loaders, play in the Amethyst app. It needs JIT.")
+                ? "For versions up to 1.21.11 with Fabric or Quilt, Classic Java runs right here with the built-in Java. It needs JIT."
+                : "For versions up to 1.21.11 and mod loaders, play in the Amethyst app. It needs JIT.")
             Button("Set up Classic Java") { model.sheet = .classicHelp }.buttonStyle(.chunky(.secondary, fill: true))
+        }
+    }
+
+    private var geode: some View {
+        LauncherPanel(title: "ENGINE #2 · GEODE") {
+            EngineBadges(engine: .geode)
+            LauncherNote("For every other version, mod loaders and .jar mods. Needs JIT.")
+            Button("New Geode installation") { model.sheet = .editor(nil, .geode) }.buttonStyle(.chunky(.secondary, fill: true))
+            Button("Geode settings") { model.sheet = .geode }.buttonStyle(.chunky(.secondary, fill: true))
         }
     }
 }

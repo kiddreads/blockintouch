@@ -22,7 +22,7 @@ struct LauncherSettings: Codable, Equatable, Sendable {
     var horizonPowerSaver: String = "auto"   // HorizonPowerSaver.Choice
     var keepScreenAwake: Bool = true
     var showActivityLog: Bool = false
-    /// Turn on JIT with the built-in enabler before an engine that wants it (Classic Java).
+    /// Turn on JIT with the built-in enabler before an engine that wants it (Classic Java, Geode).
     var jitAutoEnable: Bool = true
     /// The account each engine last played as, keyed by EngineKind.rawValue.
     var lastAccounts: [String: String] = [:]

@@ -14,6 +14,7 @@ struct BlockintouchApp: App {
                 .environmentObject(model)
                 .onOpenURL { model.open($0) }
                 .task { model.renewAccount() }
+                .task { model.lookForUpdate() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {

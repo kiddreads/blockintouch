@@ -148,6 +148,7 @@ final class LauncherModel: ObservableObject {
         scanInbox()
         recoverPlaySession()
         log.append("Blockintouch ready. \(profileStore.profiles.count) installations, \(bedrock.builds.count) Bedrock builds.")
+        SystemCrashReports.shared.start()
         if let report = ClassicSession.recover() {
             log.append(report.title)
             var actions: [LauncherAlert.Action] = [.init(title: "OK")]

@@ -22,6 +22,9 @@ enum ClassicSession {
         var jit: String?
         /// EngineKind; none in markers from before Geode: Classic Java.
         var engine: String?
+        /// The app's memory a moment before the end, and when that was.
+        var memory: String?
+        var lastSeen: Date?
 
         var kind: EngineKind { engine.flatMap(EngineKind.init(rawValue:)) ?? .amethyst }
         /// The engine's folder in Documents.
@@ -49,6 +52,7 @@ enum ClassicSession {
     private static var refilled = Date()
     private static var skipped = 0
     private static var observed = false
+    private static var noted = Date.distantPast
 
     private static let burst = 600.0
     private static let perSecond = 20.0
@@ -69,7 +73,10 @@ enum ClassicSession {
             skipped = 0
             let source = DispatchSource.makeTimerSource(queue: queue)
             source.schedule(deadline: .now() + 0.5, repeating: 0.5)
-            source.setEventHandler { drain() }
+            source.setEventHandler {
+                drain()
+                noteMemory()
+            }
             source.resume()
             timer?.cancel()
             timer = source
@@ -122,6 +129,15 @@ enum ClassicSession {
         encoder.dateEncodingStrategy = .iso8601
         _ = AppPaths.ensure(Log.directory)
         try? encoder.encode(marker).write(to: markerFile, options: .atomic)
+    }
+
+    /// Every two seconds: a crash iOS makes leaves no other trace of how much memory there was.
+    private static func noteMemory() {
+        guard marker != nil, Date().timeIntervalSince(noted) >= 2 else { return }
+        noted = Date()
+        marker?.memory = MemoryNow.text
+        marker?.lastSeen = noted
+        save()
     }
 
     /// Copies what Java has written since the last look.
@@ -214,6 +230,9 @@ enum ClassicSession {
                 : whileStarting ? "It stopped while Java was starting, before Java wrote anything."
                 : "Java printed no error: iOS may have ended it (out of memory), or it froze and was closed.")
         Log.notice(.java, reason)
+        if let memory = last.memory, let seen = last.lastSeen {
+            Log.notice(.java, "Last seen \(Int(seen.timeIntervalSince(last.started))) s after it started: \(memory)")
+        }
         if let jit = last.jit { Log.notice(.java, "JIT when Java started: " + jit) }
         write("Last lines of Java's output (\(last.folder)/latestlog.txt)", lines)
         writeReports(since: last.started, gameDirectory: instance, home: last.home)

@@ -1,0 +1,52 @@
+diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
+index 63c21efa..805a6512 100644
+--- a/crates/horizon-client/src/game/interface/touch_input.rs
++++ b/crates/horizon-client/src/game/interface/touch_input.rs
+@@ -1078,6 +1078,7 @@ impl Game<'_> {
+         self.last_input = Instant::now();
+         match touch.phase {
+             TouchPhase::Started => {
++                self.touch_takes_focus();
+                 // A finger takes over from a controller, as the mouse does.
+                 self.pad_yield_input(event_loop);
+                 self.touch_started(event_loop, touch.id, at, size)
+@@ -1089,6 +1090,22 @@ impl Game<'_> {
+         }
+     }
+ 
++    /// A finger on the game: it is in front, whatever the last focus event said. Another window
++    /// (an alert, the launcher's) can keep the key status after the app was away, and then no
++    /// `Focused(true)` comes: Back to Game would close the pause menu and `pause_if_inactive`
++    /// would open it again in the next frame.
++    fn touch_takes_focus(&mut self) {
++        let Some(window) = &self.window else {
++            return;
++        };
++        if self.focused && self.focus_lost.is_none() && window.has_focus() {
++            return;
++        }
++        window.focus_window();
++        self.focused = true;
++        self.focus_lost = None;
++    }
++
+     fn touch_started(
+         &mut self,
+         event_loop: &dyn EventLoopCtl,
+diff --git a/ios/rust/winit/src/platform_impl/ios/window.rs b/ios/rust/winit/src/platform_impl/ios/window.rs
+index c3d00268..a7d99f9c 100644
+--- a/ios/rust/winit/src/platform_impl/ios/window.rs
++++ b/ios/rust/winit/src/platform_impl/ios/window.rs
+@@ -459,7 +459,11 @@ impl Inner {
+     }
+ 
+     pub fn focus_window(&self) {
+-        warn!("`Window::set_focus` is ignored on iOS")
++        // Blockintouch: the key window is the one with the focus (`has_focus`); `becomeKeyWindow`
++        // sends `Focused(true)`.
++        if !self.window.isKeyWindow() {
++            self.window.makeKeyWindow();
++        }
+     }
+ 
+     pub fn request_user_attention(&self, _request_type: Option<UserAttentionType>) {

@@ -246,8 +246,8 @@ struct ClassicDownloader: Sendable {
             Log.error(.engines, "Classic Java: \(name) needs \(library["name"] as? String ?? ""), which this engine doesn't have")
             throw BlockintouchError.message(
                 "Classic Java can’t run Minecraft \(name) yet: it works up to 1.21.11. "
-                + (name == HorizonResources.minecraftVersion
-                    ? "To play \(name), use a Horizon installation." : "Pick 1.21.11 or older, or use Horizon for \(HorizonResources.minecraftVersion)."))
+                + (name == HorizonPreparer.minecraft
+                    ? "To play \(name), use a Horizon installation." : "Pick 1.21.11 or older, or use Horizon for \(HorizonPreparer.minecraft)."))
         }
     }
 

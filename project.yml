@@ -104,6 +104,8 @@ targets:
         # One text for both uses: servers on the local network, and built-in JIT, which finds this
         # iPad's RemotePairing service through LocalDevVPN.
         NSLocalNetworkUsageDescription: Blockintouch connects to Minecraft servers on your network when you add one, and to this iPad's own debug service to turn on JIT.
+        # Sharing a screenshot offers "Save Image", which ends the app without this line.
+        NSPhotoLibraryAddUsageDescription: Blockintouch saves a screenshot to Photos when you choose Save Image.
         NSBonjourServices:
           - _remotepairing._tcp
           # On-device pairing: Blockintouch announces itself as a computer to pair with.

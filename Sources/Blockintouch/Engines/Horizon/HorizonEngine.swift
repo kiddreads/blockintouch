@@ -149,8 +149,13 @@ final class HorizonEngine: GameEngine {
         ]
         if settings.settings.horizonFullscreen { arguments.append("--fullscreen") }
         // Offline is singleplayer only: no server to join at start.
-        if !account.isOffline, !accounts.isOffline,
-           let server = profile.options["server"]?.trimmingCharacters(in: .whitespaces), !server.isEmpty {
+        // a world picked for this one launch goes before the installation's usual server
+        let world = profile.options[QuickPlay.worldKey]
+        if let world {
+            arguments += ["--quickPlaySingleplayer", world]
+        } else if !account.isOffline, !accounts.isOffline,
+           let server = (profile.options[QuickPlay.serverKey] ?? profile.options["server"])?
+               .trimmingCharacters(in: .whitespaces), !server.isEmpty {
             arguments += ["--quickPlayMultiplayer", server]
         }
 

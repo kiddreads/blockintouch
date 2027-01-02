@@ -82,6 +82,10 @@ struct AccountsPage: View {
             } else {
                 LauncherBadge(text: "No Java Edition", symbol: "xmark.seal.fill", tint: LauncherLook.sand)
             }
+            if !account.isOffline && account.ownsJava {
+                Button { model.open(.skins(account.id)) } label: { Label("Skin and cape", systemImage: "tshirt.fill") }
+                    .buttonStyle(.chunky(.secondary, fill: true))
+            }
             HStack(spacing: look.s(10)) {
                 if selected {
                     Spacer(minLength: 0)

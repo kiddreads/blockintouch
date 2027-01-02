@@ -43,6 +43,7 @@ final class ProfileStore: ObservableObject {
     }
 
     func add(_ profile: GameProfile) {
+        let profile = QuickPlay.stripped(profile)
         loadIfNeeded()
         profiles.removeAll { $0.id == profile.id }
         profiles.append(profile)
@@ -51,6 +52,7 @@ final class ProfileStore: ObservableObject {
     }
 
     func update(_ profile: GameProfile) {
+        let profile = QuickPlay.stripped(profile)
         loadIfNeeded()
         if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
             profiles[index] = profile

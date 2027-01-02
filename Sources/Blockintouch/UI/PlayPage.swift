@@ -19,6 +19,9 @@ struct PlayPage: View {
                         LauncherColumns {
                             recent
                         } aside: {
+                            if let profile, profile.hasTools {
+                                LauncherPanel(title: "THIS INSTALLATION") { InstallationTools(profile: profile) }
+                            }
                             adventure(profile)
                             if let profile { enginePanel(profile) }
                         }

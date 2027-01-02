@@ -84,6 +84,13 @@ final class AccountService: ObservableObject {
         JSONStore.write(Stored(selected: selectedID, accounts: accounts), to: Self.file)
     }
 
+    /// The player changed their skin: the faces in the launcher follow.
+    func updateSkin(_ address: String?, for uuid: String) {
+        guard let index = accounts.firstIndex(where: { $0.uuid == uuid }), accounts[index].skinURL != address else { return }
+        accounts[index].skinURL = address
+        save()
+    }
+
     private var client: String {
         let id = settings.settings.msaClientID.trimmingCharacters(in: .whitespacesAndNewlines)
         return id.isEmpty ? MinecraftAuth.defaultClient : id

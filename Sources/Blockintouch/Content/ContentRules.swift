@@ -3,7 +3,7 @@
 import Foundation
 
 enum ContentRules {
-    /// Classic Java installs these loaders itself; Geode also forge and neoforge.
+    /// The loaders Blockintouch installs for Classic Java and Geode.
     static let classicLoaders = ["fabric", "quilt", "forge", "neoforge"]
     static let modLoaderNames = ["fabric", "quilt", "forge", "neoforge"]
 

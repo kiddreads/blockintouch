@@ -181,7 +181,7 @@ struct ContentPage: View {
         case .shaderPack: return "Shader packs depend on what the engine supports."
         case .mod:
             return profile.engine == .horizon ? "A .jar is converted for Horizon: its blocks, items, recipes and textures, not its code."
-                : profile.loader == nil ? "Java mods need Fabric or Quilt: edit this installation to add a loader."
+                : profile.loader == nil ? "Java mods need Fabric, Quilt, Forge or NeoForge: edit this installation to add a loader."
                 : "Mods must match Minecraft \(profile.version) and \(profile.loader?.capitalized ?? "the loader")."
         case .bedrockContent: return ""
         }

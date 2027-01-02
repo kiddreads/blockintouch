@@ -81,8 +81,8 @@ struct WebSettingsSheet: View {
                         ChunkyChoice(title: style.title, selected: store.settings.style == style) { store.settings.style = style }
                     }
                 }
-                LauncherNote("Style and the settings below are shared with the Touch panel. A pixel button style takes the place of Style. Java (Web) always aims at the crosshair.")
-                TouchAimingOptions()
+                LauncherNote("Style and the settings below are shared with the Touch panel. A control style other than Automatic, or a touch pack’s, takes the place of Style. Java (Web) always aims at the crosshair.")
+                TouchAimingOptions(web: profile)
                 ChunkyToggle(title: "Left-handed", detail: "Mirror every control.", isOn: $store.settings.leftHanded)
                 ChunkyStepper(title: "Button size", value: percent(\.buttonScale), range: 50...200, step: 10, unit: "%")
                 ChunkyStepper(title: "Look speed", value: percent(\.sensitivity), range: 10...300, step: 10, unit: "%")

@@ -322,8 +322,13 @@ const CSS = `
 #bt-touch[class*=bt-px-] .k{background:rgba(128,128,128,.4);border:3px solid rgba(32,32,32,.6);border-radius:5px}
 #bt-touch .menu img{image-rendering:auto}
 #bt-touch .b.on{background:var(--bt-accent)!important}
+#bt-touch .art,#bt-touch .art.on{background:none!important;border:0!important;box-shadow:none!important;border-radius:0!important}
+#bt-touch .art>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;image-rendering:pixelated;visibility:visible;filter:none}
+#bt-touch .art>.held,#bt-touch .art.on.two>img:not(.held){visibility:hidden}
+#bt-touch .art.on.two>.held{visibility:visible}
+#bt-touch .art.on:not(.two)>img{filter:brightness(1.35)}
 #bt-touch .base.on{border-color:var(--bt-accent)}
-#bt-touch .base.on .k{background:var(--bt-accent)!important}
+#bt-touch .base.on .k:not(.art){background:var(--bt-accent)!important}
 #bt-touch .slot{border:1px solid rgba(255,255,255,.45);background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center}
 #bt-fps{position:fixed;right:max(8px,env(safe-area-inset-right));top:6px;z-index:2147483001;pointer-events:none;
   font:700 12px ui-monospace,Menlo,monospace;color:#8f8;background:rgba(0,0,0,.6);padding:3px 7px;border-radius:5px;white-space:pre}
@@ -365,7 +370,44 @@ function box(className, f, parent) {
     (parent || root).appendChild(node);
     return node;
 }
+// The player's own Bedrock touch pack (TouchPackLibrary.skin): each picture is solid rectangles,
+// sixteen hex digits each: x, y, w, h, then the colour as ARGB.
+const artMade = new Map();
+function art(key) {
+    const picture = CFG.pack && CFG.pack[key];
+    if (!picture) return null;
+    if (artMade.has(picture)) return artMade.get(picture);
+    const canvas = document.createElement("canvas");
+    canvas.width = picture.w;
+    canvas.height = picture.h;
+    const pen = canvas.getContext("2d");
+    for (let i = 0; i + 16 <= picture.rects.length; i += 16) {
+        const n = (from, to) => parseInt(picture.rects.slice(i + from, i + to), 16);
+        pen.fillStyle = `rgba(${n(10, 12)},${n(12, 14)},${n(14, 16)},${n(8, 10) / 255})`;
+        pen.fillRect(n(0, 2), n(2, 4), n(4, 6), n(6, 8));
+    }
+    const url = canvas.toDataURL();
+    artMade.set(picture, url);
+    return url;
+}
+/** Draws the pack's picture for `key` on a control; false when the pack has none. */
+function paint(node, key) {
+    const url = key && art(key);
+    if (!url) return false;
+    node.classList.add("art");
+    const held = art(key + ":pressed");
+    if (held) node.classList.add("two");
+    for (const [source, name] of [[url, ""], [held, "held"]]) {
+        if (!source) continue;
+        const image = document.createElement("img");
+        image.src = source;
+        image.className = name;
+        node.appendChild(image);
+    }
+    return true;
+}
 function label(node, name) {
+    if (!node.classList.contains("menu") && paint(node, (CFG.packKeys && CFG.packKeys[name]) || name)) return;
     if (CFG.icons[name]) {
         const image = document.createElement("img");
         image.src = CFG.icons[name];
@@ -407,7 +449,12 @@ function redraw() {
         const item = { kind: control.kind, action: control.action, tray: !!control.tray, f };
         if (control.kind === "joystick") {
             item.node = box("base", f);
-            item.knob = box("k", { x: f.w * 0.29, y: f.h * 0.29, w: f.w * 0.42, h: f.h * 0.42 }, item.node);
+            paint(item.node, "stick.frame");
+            // the knob keeps its size against the ring, as in the pack
+            const ring = CFG.pack && CFG.pack["stick.frame"], ball = CFG.pack && CFG.pack["stick.knob"];
+            const part = ring && ball ? Math.min(Math.max(ball.w / ring.w, 0.2), 0.7) : 0.42;
+            item.knob = box("k", { x: f.w * (1 - part) / 2, y: f.h * (1 - part) / 2, w: f.w * part, h: f.h * part }, item.node);
+            paint(item.knob, "stick.knob");
         } else if (control.kind === "dpad") {
             item.node = box("", f);
             const c = f.w / 3;

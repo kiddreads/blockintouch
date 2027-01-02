@@ -3,7 +3,7 @@ name = "blockintouch-jit"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
-description = "Blockintouch's built-in JIT enabler: attaches the iPad's debugserver to Blockintouch and detaches, over idevice"
+description = "Built-in JIT enabler and on-device pairing for sideloaded iOS apps, over idevice (C API in include/bit_jit.h)"
 publish = false
 
 [lib]
@@ -22,11 +22,20 @@ idevice = { git = "https://github.com/jkcoxson/idevice", rev = "b907d7887b8c7129
   "mobile_image_mounter",
   "tss",
   "cryptexd",
+  "heartbeat",
 ] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "macros", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "macros", "fs", "sync"] }
 plist = "1.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+# only to play the device's side of pairing in the tests
+idevice-srp = "0.6"
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
 
 [profile.release]
 opt-level = "s"

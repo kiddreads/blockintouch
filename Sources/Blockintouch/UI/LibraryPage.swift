@@ -6,7 +6,7 @@ import SwiftUI
 extension JavaCatalog {
     /// Releases always; snapshots and old beta/alpha when asked for.
     func versions(snapshots: Bool, old: Bool, matching search: String) -> [Version] {
-        versions.filter { item in
+        classicVersions.filter { item in
             let kind = item.type == "release" || (snapshots && item.type == "snapshot") || (old && item.type.hasPrefix("old_"))
             return kind && (search.isEmpty || item.id.localizedCaseInsensitiveContains(search))
         }
@@ -133,8 +133,8 @@ private struct ClassicVersionsPanel: View {
         let made = Set(model.profiles(for: .java).filter { $0.engine == .amethyst }.map(\.version))
         LauncherPanel(title: "CLASSIC JAVA · AMETHYST") {
             LauncherNote(EmbeddedJava.active
-                ? "Every Java version. Choose one to make an installation and press Play: it runs right here. Needs JIT."
-                : "Every Java version. Choose one to make an installation; Play opens Amethyst, where you pick the same version. Needs JIT.")
+                ? "Every Java version up to \(JavaCatalog.newestClassic). Choose one to make an installation and press Play: it runs right here. Needs JIT."
+                : "Every Java version up to \(JavaCatalog.newestClassic). Choose one to make an installation; Play opens Amethyst, where you pick the same version. Needs JIT.")
             ChunkyField(placeholder: "Search versions", text: $search)
             HStack(spacing: look.s(8)) {
                 ChunkyChoice(title: "Snapshots", symbol: snapshots ? "checkmark" : nil, selected: snapshots) { snapshots.toggle() }

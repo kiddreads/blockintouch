@@ -136,7 +136,7 @@ final class JITService: ObservableObject {
             return false
         }
         guard let pairing = PairingStore.load() ?? PairingStore.bundled, let kind = PairingStore.kind(of: pairing) else {
-            finish(Result(ok: false, title: "Add a pairing file", detail: "Import a pairing file in Settings → JIT first.", stage: "pairing"))
+            finish(Result(ok: false, title: "Add a pairing file", detail: "Pair on this iPad, or import a pairing file, in Settings → JIT.", stage: "pairing"))
             return false
         }
         busy = true
@@ -201,7 +201,7 @@ final class JITService: ObservableObject {
             return
         }
         guard let pairing = PairingStore.load() ?? PairingStore.bundled, let kind = PairingStore.kind(of: pairing) else {
-            finish(Result(ok: false, title: "Add a pairing file", detail: "Import a pairing file first.", stage: "pairing"))
+            finish(Result(ok: false, title: "Add a pairing file", detail: "Pair on this iPad, or import a pairing file, first.", stage: "pairing"))
             return
         }
         busy = true
@@ -237,7 +237,7 @@ final class JITService: ObservableObject {
         case "pairing":
             pair = ("Pairing file problem", outcome.message)
         case "pair":
-            pair = ("Pairing file not accepted", "Make a new pairing file for this iPad (a passcode change or reset makes the old one stop working).")
+            pair = ("Pairing file not accepted", "Pair again, or import a new pairing file for this iPad (a passcode change or reset makes the old one stop working).")
         case "tunnel":
             pair = ("Connection failed", "The iPad answered but the tunnel didn't open. Turn LocalDevVPN off and on, then try again.")
         case "ddi":

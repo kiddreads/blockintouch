@@ -11,6 +11,10 @@ struct ProfileEditorSheet: View {
     @State private var engine: EngineKind
     @State private var version: String
     @State private var loader: String
+    @State private var loaderVersion: String
+    @State private var choosingLoader = false
+    /// The Minecraft versions each loader exists for.
+    @State private var loaderGames: [String: Set<String>] = [:]
     @State private var icon: String
     @State private var server: String
     @State private var ownAccount: Bool
@@ -24,6 +28,7 @@ struct ProfileEditorSheet: View {
         _name = State(initialValue: original?.name ?? "")
         _version = State(initialValue: original?.version ?? "")
         _loader = State(initialValue: original?.loader ?? "")
+        _loaderVersion = State(initialValue: original?.options["loaderVersion"] ?? "")
         _icon = State(initialValue: original?.icon ?? (engine == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock))
         _server = State(initialValue: original?.options["server"] ?? "")
         let account = original?.options[AccountService.profileOption]
@@ -45,9 +50,22 @@ struct ProfileEditorSheet: View {
             if engine == .amethyst {
                 LauncherPanel(title: "MOD LOADER") {
                     HStack(spacing: look.s(8)) {
-                        ChunkyChoice(title: "Vanilla", selected: loader.isEmpty) { loader = "" }
-                        ChunkyChoice(title: "Fabric", selected: loader == "fabric") { loader = "fabric" }
-                        ChunkyChoice(title: "Quilt", selected: loader == "quilt") { loader = "quilt" }
+                        ChunkyChoice(title: "Vanilla", selected: loader.isEmpty) { chooseLoader("") }
+                        ChunkyChoice(title: "Fabric", selected: loader == "fabric") { chooseLoader("fabric") }
+                            .disabled(!offers("fabric")).opacity(offers("fabric") ? 1 : 0.4)
+                        ChunkyChoice(title: "Quilt", selected: loader == "quilt") { chooseLoader("quilt") }
+                            .disabled(!offers("quilt")).opacity(offers("quilt") ? 1 : 0.4)
+                    }
+                    if !loader.isEmpty {
+                        Button { choosingLoader = true } label: {
+                            HStack {
+                                Text(loader.capitalized + " " + (loaderVersion.isEmpty ? "· Newest (automatic)" : loaderVersion))
+                                Spacer()
+                                Image(systemName: "chevron.up.chevron.down")
+                            }
+                        }
+                        .buttonStyle(.chunky(.secondary, fill: true, height: 64))
+                        .disabled(version.isEmpty)
                     }
                 }
             }
@@ -111,6 +129,19 @@ struct ProfileEditorSheet: View {
             guard engine == .amethyst else { return }
             if model.catalog.versions.isEmpty { await model.catalog.refresh() }
             pickDefaultVersion()
+            for name in ["fabric", "quilt"] where loaderGames[name] == nil {
+                loaderGames[name] = try? await JavaLoaders.games(name)
+            }
+        }
+        .onChange(of: version) {
+            if !loader.isEmpty, !offers(loader) { chooseLoader("") }
+        }
+        .sheet(isPresented: $choosingLoader) {
+            LoaderVersionPickerSheet(loader: loader, minecraft: version, selection: $loaderVersion)
+                .environment(\.look, look)
+                .foregroundStyle(look.text)
+                .tint(look.mint)
+                .preferredColorScheme(look.classic ? nil : .dark)
         }
         .sheet(isPresented: $choosingVersion) {
             JavaVersionPickerSheet(selection: $version)
@@ -120,6 +151,15 @@ struct ProfileEditorSheet: View {
                 .tint(look.mint)
                 .preferredColorScheme(look.classic ? nil : .dark)
         }
+    }
+
+    /// Whether the loader exists for the chosen Minecraft; yes while its list isn't here.
+    private func offers(_ name: String) -> Bool { loaderGames[name]?.contains(version) ?? true }
+
+    private func chooseLoader(_ name: String) {
+        guard loader != name else { return }
+        loader = name
+        loaderVersion = "" // one loader's versions aren't the other's
     }
 
     /// Who this installation would play as with the choices on screen.
@@ -291,7 +331,7 @@ struct ProfileEditorSheet: View {
         case .horizon:
             version = model.horizon.installedVersions.last ?? HorizonResources.minecraftVersion
         case .amethyst:
-            version = model.catalog.versions.first { $0.type == "release" }?.id ?? ""
+            version = model.catalog.classicVersions.first { $0.type == "release" }?.id ?? ""
         case .web:
             version = model.webBuilds.builds.last?.id ?? ""
         }
@@ -307,6 +347,7 @@ struct ProfileEditorSheet: View {
         profile.engine = engine
         profile.version = version
         profile.loader = engine == .amethyst && !loader.isEmpty ? loader : nil
+        profile.options["loaderVersion"] = profile.loader != nil && !loaderVersion.isEmpty ? loaderVersion : nil
         profile.icon = icon
         let address = server.trimmingCharacters(in: .whitespacesAndNewlines)
         profile.options["server"] = engine == .horizon && !address.isEmpty ? address : nil
@@ -317,6 +358,76 @@ struct ProfileEditorSheet: View {
             model.sheet = .webSettings(profile)
         } else {
             model.sheet = nil
+        }
+    }
+}
+
+/// Fabric or Quilt versions for one Minecraft version.
+struct LoaderVersionPickerSheet: View {
+    let loader: String
+    let minecraft: String
+    @Binding var selection: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.look) private var look
+    @State private var versions: [JavaLoaders.Version] = []
+    @State private var betas = false
+    @State private var problem: String?
+
+    /// Fabric calls only its newest one stable, so what's hidden is what is named a beta.
+    private var shown: [JavaLoaders.Version] {
+        versions.filter { betas || !$0.id.contains("-") || $0.id == selection }
+    }
+
+    var body: some View {
+        LauncherSheetScaffold(title: loader.capitalized + " version", subtitle: "For Minecraft " + minecraft, close: { dismiss() }) {
+            HStack(spacing: look.s(8)) {
+                ChunkyChoice(title: "Betas", symbol: betas ? "checkmark" : nil, selected: betas) { betas.toggle() }
+            }
+            if let problem {
+                LauncherNote(problem)
+                Button("Try again") { Task { await load() } }.buttonStyle(.chunkySecondary)
+            } else if versions.isEmpty {
+                HStack(spacing: look.s(12)) { ProgressView(); LauncherNote("Loading versions…") }
+            }
+            LazyVStack(spacing: look.s(8)) {
+                row("", title: "Newest (automatic)", detail: "Recommended")
+                ForEach(shown) { item in
+                    row(item.id, title: item.id, detail: item.id.contains("-") ? "Beta" : "Release")
+                }
+            }
+        } footer: {
+            Button("DONE") { dismiss() }.buttonStyle(.chunky(.secondary, fill: true))
+        }
+        .task { await load() }
+    }
+
+    private func row(_ id: String, title: String, detail: String) -> some View {
+        Button {
+            selection = id
+            dismiss()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(look.font(20, .bold))
+                    Text(detail).font(look.font(15)).foregroundStyle(look.muted)
+                }
+                Spacer()
+                if selection == id { Image(systemName: "checkmark.circle.fill").foregroundStyle(look.mint) }
+            }
+            .padding(.horizontal, look.s(16))
+            .frame(minHeight: look.s(64))
+            .background(look.panel, in: RoundedRectangle(cornerRadius: look.radius(18)))
+        }
+        .buttonStyle(ChunkyTileStyle())
+    }
+
+    private func load() async {
+        problem = nil
+        do {
+            versions = try await JavaLoaders.versions(loader, minecraft: minecraft)
+        } catch is CancellationError {
+        } catch {
+            problem = error.localizedDescription
         }
     }
 }
@@ -346,6 +457,7 @@ struct JavaVersionPickerSheet: View {
                     .buttonStyle(.chunkySecondary)
                     .accessibilityLabel("Refresh versions")
             }
+            LauncherNote("Classic Java runs Minecraft up to \(JavaCatalog.newestClassic). For \(HorizonPreparer.minecraft), choose Horizon.")
             if loading {
                 HStack(spacing: look.s(12)) { ProgressView(); LauncherNote("Loading versions…") }
             }

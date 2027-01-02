@@ -19,7 +19,7 @@ Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chun
   (`tools/amethyst/build.sh`): its launcher core, OpenJDK 8/17/21/25 for iOS, LWJGL3, renderers
   (MobileGlues, gl4es, ANGLE, MoltenVK/Zink) and touch/controller/keyboard input. Any Mojang version,
   Fabric and Quilt; Forge and Modrinth modpacks through Amethyst's own launcher. Needs JIT: Blockintouch turns
-  it on by itself (Settings → JIT: a pairing file and LocalDevVPN; chips without TXM), else through
+  it on by itself (Settings → JIT: a pairing file, made on the iPad on iPadOS 27 or imported, and LocalDevVPN; chips without TXM), else through
   StikDebug or SideStore. Beta, off by default (Classic Java setup); otherwise it hands off to the Amethyst app.
   Amethyst's GPL-3.0 code is combined with Blockintouch under AGPL-3.0 section 13; its licence and
   third-party notices ship in the app (`Amethyst-LICENSE.txt`, `Amethyst-NOTICE.txt`).
@@ -32,6 +32,12 @@ release. Install it with SideStore.
 Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft, or with the
 Blockintosh project. You need your own Minecraft licences. Licensed AGPL-3.0 (see LICENSE); it reuses
 Blockintosh UI code (AGPL-3.0).
+
+## Devices
+
+Any iPhone or iPad with iOS or iPadOS 17 or later can try it. We recommend at least 3 GB of memory and an iPhone 15 or
+newer, or an iPad with an A16, A17 Pro or M1 and later. Below that the app says so once and still lets you play. Some
+features need more: making a pairing file on the device needs iOS 27, and built-in JIT needs iOS 17.4.
 
 ## Java (Web)
 
@@ -47,4 +53,4 @@ Blockintosh UI code (AGPL-3.0).
 
 Code: `Sources/Blockintouch/Engines/Web/` and `Resources/web-*.js`.
 
-Third-party notices for the built-in JIT enabler (idevice, StikDebug, SideStore) are in NOTICE.md.
+Third-party notices for the built-in JIT enabler (idevice, StikDebug, PocketJ Launcher, SideStore) are in NOTICE.md.

@@ -35,7 +35,16 @@ jobs:
           cd JITKit
           if [ -f Cargo.lock ]; then LOCKED=--locked; else LOCKED=; fi
           cargo build $LOCKED --release --target aarch64-apple-ios 2>&1 | tee ../jit-build.log
-          nm -gU target/aarch64-apple-ios/release/libblockintouch_jit.dylib | grep -q _bit_jit_run
+          nm -gU target/aarch64-apple-ios/release/libblockintouch_jit.dylib > ../jit-symbols.txt
+          grep -q _bit_jit_run ../jit-symbols.txt
+          grep -q _bit_jit_pair_start ../jit-symbols.txt
+      - name: Test (on this Mac; no device needed)
+        shell: bash
+        run: |
+          set -o pipefail
+          cd JITKit
+          if [ -f Cargo.lock ]; then LOCKED=--locked; else LOCKED=; fi
+          cargo test $LOCKED 2>&1 | tee ../jit-test.log
       - name: Keep the lockfile and log
         if: always()
         continue-on-error: true
@@ -45,5 +54,6 @@ jobs:
           path: |
             JITKit/Cargo.lock
             jit-build.log
+            jit-test.log
           retention-days: 3
           if-no-files-found: ignore

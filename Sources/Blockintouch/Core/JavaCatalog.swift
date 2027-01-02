@@ -24,6 +24,15 @@ final class JavaCatalog: ObservableObject {
         var versions: [Entry]
     }
 
+    /// The newest version Classic Java can run: later ones need LWJGL 3.4 (ClassicDownloader.checkEngine).
+    static let newestClassic = "1.21.11"
+
+    /// The versions Classic Java can run, so no others are offered.
+    var classicVersions: [Version] {
+        guard let limit = versions.first(where: { $0.id == Self.newestClassic })?.released else { return versions }
+        return versions.filter { $0.released <= limit }
+    }
+
     private static let cacheFile = "java-versions.json"
 
     init() {}

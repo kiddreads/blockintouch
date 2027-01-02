@@ -791,6 +791,7 @@ final class LauncherModel: ObservableObject {
     }
 
     private func watchAppState() {
+        PairingHost.keepGamesSuspending()
         // queue nil: delivered at once on the posting (main) thread, even while Horizon owns the run loop
         let center = NotificationCenter.default
         observers = [

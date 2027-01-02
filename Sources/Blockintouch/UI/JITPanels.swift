@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct JITSettingsPanel: View {
     @EnvironmentObject private var model: LauncherModel
     @ObservedObject private var jit = JITService.shared
+    @ObservedObject private var pairing = PairingHost.shared
     @Environment(\.look) private var look
     @State private var picking = false
 
@@ -14,6 +15,29 @@ struct JITSettingsPanel: View {
         UTType(filenameExtension: "mobiledevicepair", conformingTo: .data),
         .propertyList, .xml, .data,
     ].compactMap { $0 }
+
+    /// "Pair on this iPad": the pairing file made on the iPad itself (iPadOS 27 and later).
+    @ViewBuilder private var pairHere: some View {
+        if !PairingHost.isSupported {
+            LauncherNote("Pairing on this iPad needs iPadOS 27 or later. On iPadOS \(UIDevice.current.systemVersion), import a pairing file made on a computer.")
+        } else if pairing.running {
+            LauncherNote(pairing.status)
+            if let code = pairing.code {
+                LauncherDetail(title: "Code, if Settings asks", value: code)
+            }
+            Button { Task { await PairingHost.openSettings() } } label: { Label("Open Settings", systemImage: "gear") }
+                .buttonStyle(.chunky(.primary, fill: true))
+            Button { pairing.cancel() } label: { Label("Cancel pairing", systemImage: "xmark") }
+                .buttonStyle(.chunky(.secondary, fill: true))
+        } else {
+            Button { pairing.start() } label: { Label("Pair on this iPad", systemImage: "ipad.and.arrow.forward") }
+                .buttonStyle(.chunky(jit.pairingKind == nil ? .primary : .secondary, fill: true))
+            if !pairing.status.isEmpty {
+                LauncherNote(pairing.status)
+            }
+            LauncherNote("1. Be on Wi-Fi with Developer Mode on. 2. Tap Pair on this iPad and allow Local Network and notifications. 3. In Settings → Privacy & Security → Developer Mode, scroll down and tap “Pair with \(PairingHost.name)”, then enter your passcode. 4. Come back here. LocalDevVPN isn’t needed to pair.")
+        }
+    }
 
     var body: some View {
         LauncherPanel(title: "JIT", badge: jit.isOn ? "ON" : nil) {
@@ -33,6 +57,8 @@ struct JITSettingsPanel: View {
                          detail: "For Classic Java. If it fails, Play shows the other ways to turn JIT on.",
                          isOn: model.setting(\.jitAutoEnable))
             LauncherDivider()
+            pairHere
+            LauncherDivider()
             Button { picking = true } label: { Label("Import pairing file", systemImage: "doc.badge.plus") }
                 .buttonStyle(.chunky(.secondary, fill: true))
             if JITService.sideStoreInstalled {
@@ -45,9 +71,9 @@ struct JITSettingsPanel: View {
                 Button(role: .destructive) { jit.removePairing() } label: { Label("Remove pairing file", systemImage: "trash.fill") }
                     .buttonStyle(.chunky(.destructive, fill: true))
             }
-            LauncherNote("Needs LocalDevVPN on and a pairing file for this iPad (from SideStore, StikDebug or iloader). The pairing file stays on this iPad and is never logged.")
+            LauncherNote("Turning JIT on needs LocalDevVPN on (Wi-Fi or airplane mode, not mobile data alone) and a pairing file for this iPad: made here, or imported from SideStore, StikDebug or iloader. The pairing file stays on this iPad and is never logged.")
             if JITService.hasTXM {
-                LauncherNote("This iPad has TXM: JIT needs StikDebug, which keeps a debugger attached.")
+                LauncherNote("This iPad has TXM: JIT needs StikDebug, which keeps a debugger attached. Blockintouch’s own pairing file can’t turn JIT on here, because an app can’t stay attached to itself; StikDebug makes its own.")
             }
             if JITService.stikDebugInstalled || JITService.sideStoreInstalled {
                 LauncherDivider()

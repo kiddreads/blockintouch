@@ -106,6 +106,11 @@ targets:
         NSLocalNetworkUsageDescription: Blockintouch connects to this iPad's own debug service to turn on JIT.
         NSBonjourServices:
           - _remotepairing._tcp
+          # On-device pairing: Blockintouch announces itself as a computer to pair with.
+          - _remotepairing-pairable-host._tcp
+        # Only for on-device pairing, which waits while Settings is in front (JIT/PairingHost.swift
+        # keeps games suspending as before).
+        UIBackgroundModes: [audio]
         LSApplicationQueriesSchemes:
           # LiveContainer relaunches itself through its own scheme (LCSharedUtils.launchToGuestApp)
           - blockintouch

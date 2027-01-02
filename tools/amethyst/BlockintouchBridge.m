@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 
 #import "authenticator/BaseAuthenticator.h"
+#import "JavaGUIViewController.h"
 #import "JavaLauncher.h"
 #import "LauncherNavigationController.h"
 #import "LauncherPreferences.h"
@@ -114,6 +115,12 @@ BIT_API int bit_ame_start(const char *home) {
     init_hookFunctions();
     init_hookUIKitConstructor();
     debugLogEnabled = getPrefBool(@"general.debug_logging");
+    // Amethyst had this on, and saved it: it sends OptiFine's cape address to a third party's server.
+    // Off once; Amethyst's settings can turn it on again.
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"BITCosmeticaOff"]) {
+        setPrefBool(@"general.cosmetica", NO);
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"BITCosmeticaOff"];
+    }
     init_setupResolvConf();
     init_setupMultiDir();
     toggleIsolatedPref(NO);
@@ -291,6 +298,30 @@ BIT_API int bit_ame_launch(void) {
     if (!window) return 4;
     mainWindow = window;
     UIKit_launchMinecraftSurfaceVC(window, pendingMetadata);
+    return 0;
+}
+
+/// Runs a Forge or NeoForge installer in Amethyst's Java window (what its Forge screen does), on
+/// Java `java` at least: the installer itself is old Java, but what it runs to patch the game needs
+/// what the game needs. Java starts once per app run, so Blockintouch has to be opened again before
+/// playing. Main thread only.
+BIT_API int bit_ame_run_installer(const char *path, int java) {
+    if (!started || !path) return 1;
+    if (pJLI_Launch) return 5;
+    UIWindow *window = mainWindow ?: keyWindow();
+    if (!window) return 4;
+    mainWindow = window;
+    UIViewController *screen = window.rootViewController;
+    while (screen.presentedViewController && !screen.presentedViewController.isBeingDismissed) screen = screen.presentedViewController;
+    if (!screen) return 4;
+    JavaGUIViewController *installer = [JavaGUIViewController new];
+    installer.filepath = @(path);
+    installer.hitEnterAfterWindowShown = YES;
+    if (!installer.requiredJavaVersion) return 6; // it has said why
+    // read-only, but this is what it hands to launchJVM
+    if (java > installer.requiredJavaVersion) [installer setValue:@(java) forKey:@"requiredJavaVersion"];
+    installer.modalPresentationStyle = UIModalPresentationFullScreen;
+    [screen presentViewController:installer animated:YES completion:nil];
     return 0;
 }
 

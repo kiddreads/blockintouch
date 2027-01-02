@@ -336,7 +336,7 @@ expect(mods.first { $0.manifest?.id == "lamps" }?.manifest?.requires == [], "not
 // What goes to Classic Java with a jar: itself, Fabric API and what it needs.
 let classic = report(gems).classicJars(in: batch.reports, for: .amethyst).map(\.lastPathComponent)
 expect(classic == [gems.lastPathComponent, api.lastPathComponent], "classic jars \(classic)")
-expect(report(gems).classicLoader == .fabric && report(neo).classicLoader == nil, "classic loader")
+expect(report(gems).loader(for: .amethyst) == .fabric && report(neo).loader(for: .amethyst) == .neoforge, "Classic Java loader")
 expect(report(neo).loader(for: .geode) == .neoforge && report(gems).loader(for: .geode) == .fabric, "Geode loader")
 expect(report(gems).needsFabricAPI, "needs Fabric API")
 

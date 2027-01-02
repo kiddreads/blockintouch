@@ -53,18 +53,7 @@ struct ProfileEditorSheet: View {
                 ForEach(engineChoices) { kind in engineCard(kind) }
             }
             versionPanel
-            if engine == .amethyst {
-                LauncherPanel(title: "MOD LOADER") {
-                    HStack(spacing: look.s(8)) {
-                        ChunkyChoice(title: "Vanilla", selected: loader.isEmpty) { chooseLoader("") }
-                        ChunkyChoice(title: "Fabric", selected: loader == "fabric") { chooseLoader("fabric") }
-                            .disabled(!offers("fabric")).opacity(offers("fabric") ? 1 : 0.4)
-                        ChunkyChoice(title: "Quilt", selected: loader == "quilt") { chooseLoader("quilt") }
-                            .disabled(!offers("quilt")).opacity(offers("quilt") ? 1 : 0.4)
-                    }
-                    loaderVersionButton
-                }
-            }
+            if engine == .amethyst { loaderPanel }
             if engine == .geode { geodePanels }
             if engine == .web {
                 accountPanel
@@ -126,12 +115,16 @@ struct ProfileEditorSheet: View {
             guard engine == .amethyst || engine == .geode else { return }
             if model.catalog.versions.isEmpty { await model.catalog.refresh() }
             pickDefaultVersion()
-            for name in ["fabric", "quilt"] where loaderGames[name] == nil {
-                loaderGames[name] = try? await JavaLoaders.games(name)
+            await withTaskGroup(of: (String, Set<String>?).self) { group in
+                for name in JavaLoaders.choices where loaderGames[name] == nil {
+                    group.addTask { (name, try? await JavaLoaders.games(name)) }
+                }
+                for await (name, games) in group { loaderGames[name] = games }
             }
         }
-        .onChange(of: version) {
+        .onChange(of: version) { old, _ in
             if !loader.isEmpty, !offers(loader) { chooseLoader("") }
+            if !old.isEmpty { loaderVersion = "" } // a loader version belongs to one Minecraft version
         }
         .sheet(isPresented: $choosingLoader) {
             LoaderVersionPickerSheet(loader: loader, minecraft: version, selection: $loaderVersion)
@@ -150,21 +143,41 @@ struct ProfileEditorSheet: View {
         }
     }
 
-    /// Whether the loader exists for the chosen Minecraft; yes while its list isn't here.
+    /// Whether the loader exists for the chosen Minecraft.
     private func offers(_ name: String) -> Bool {
-        switch name {
-        case "forge": version.isEmpty || version.compare("1.12.2", options: .numeric) != .orderedAscending
-        case "neoforge": version.isEmpty || version.compare("1.20.2", options: .numeric) != .orderedAscending
-        default: loaderGames[name]?.contains(version) ?? true
+        if version.isEmpty { return true }
+        // OptiFine draws with OpenGL
+        if name == "optifine" && engine == .geode && GeodeRenderer.metalOnly(version) { return false }
+        return loaderGames[name]?.contains(version) ?? JavaLoaders.canExist(name, minecraft: version)
+    }
+
+    private var loaderPanel: some View {
+        LauncherPanel(title: "MOD LOADER") {
+            LauncherFlow(spacing: look.s(8)) {
+                ChunkyChoice(title: "Vanilla", selected: loader.isEmpty) { chooseLoader("") }.fixedSize()
+                ForEach(JavaLoaders.choices, id: \.self) { item in
+                    ChunkyChoice(title: JavaLoaders.title(item), selected: loader == item) { chooseLoader(item) }.fixedSize()
+                        .disabled(!offers(item)).opacity(offers(item) ? 1 : 0.4)
+                }
+            }
+            loaderVersionButton
+            if JavaLoaders.mayNeedInstaller(loader, minecraft: version) {
+                LauncherNote("The first Play runs \(JavaLoaders.title(loader))’s own installer, then Blockintouch closes. Open it again and press Play.")
+            }
+            if loader == "optifine" {
+                LauncherNote("OptiFine comes from optifine.net. The first Play asks you to download it there.")
+            }
+            if !version.isEmpty && !JavaLoaders.canExist("forge", minecraft: version) {
+                LauncherNote("Forge can be installed for Minecraft \(JavaLoaders.oldestForge) and newer.")
+            }
         }
     }
 
-    /// Fabric and Quilt let the player choose; Forge's and NeoForge's installers bring the newest.
     @ViewBuilder private var loaderVersionButton: some View {
-        if loader == "fabric" || loader == "quilt" {
+        if !loader.isEmpty {
             Button { choosingLoader = true } label: {
                 HStack {
-                    Text(loader.capitalized + " " + (loaderVersion.isEmpty ? "· Newest (automatic)" : loaderVersion))
+                    Text(JavaLoaders.title(loader) + " " + (loaderVersion.isEmpty ? "· Automatic" : loaderVersion))
                     Spacer()
                     Image(systemName: "chevron.up.chevron.down")
                 }
@@ -210,19 +223,7 @@ struct ProfileEditorSheet: View {
     }
 
     @ViewBuilder private var geodePanels: some View {
-        LauncherPanel(title: "MOD LOADER") {
-            LauncherFlow(spacing: look.s(8)) {
-                ChunkyChoice(title: "Vanilla", selected: loader.isEmpty) { chooseLoader("") }.fixedSize()
-                ForEach(GeodeLoaders.choices, id: \.self) { item in
-                    ChunkyChoice(title: GeodeLoaders.title(item), selected: loader == item) { chooseLoader(item) }.fixedSize()
-                        .disabled(!offers(item)).opacity(offers(item) ? 1 : 0.4)
-                }
-            }
-            loaderVersionButton
-            if loader == "forge" || loader == "neoforge" {
-                LauncherNote("The first Play runs \(GeodeLoaders.title(loader))’s own installer, then Blockintouch closes. Open it again and press Play.")
-            }
-        }
+        loaderPanel
         LauncherPanel(title: "RENDERER") {
             ForEach(GeodeRenderer.allCases) { item in
                 choiceRow(selected: renderer == item.rawValue, title: item.title, detail: item.detail) { renderer = item.rawValue }
@@ -268,7 +269,6 @@ struct ProfileEditorSheet: View {
             guard engine != kind else { return }
             let editionChanged = engine.edition != kind.edition
             engine = kind
-            if kind == .amethyst, loader == "forge" || loader == "neoforge" { chooseLoader("") } // only Geode installs these
             version = kind == original?.engine ? original?.version ?? "" : ""
             if editionChanged { icon = kind == .bedrockIPA ? LauncherArt.bedrockBlock : LauncherArt.grassBlock }
             pickDefaultVersion()
@@ -405,9 +405,7 @@ struct ProfileEditorSheet: View {
         profile.name = trimmed.isEmpty ? fallback : trimmed
         profile.engine = engine
         profile.version = version
-        // Classic Java installs only the first two itself
-        let loaders = engine == .geode ? GeodeLoaders.choices : engine == .amethyst ? ["fabric", "quilt"] : []
-        profile.loader = loaders.contains(loader) ? loader : nil
+        profile.loader = (engine == .geode || engine == .amethyst) && JavaLoaders.choices.contains(loader) ? loader : nil
         if engine == .geode {
             profile.options[GeodeRenderer.option] = renderer.isEmpty ? nil : renderer
             profile.options[EmbeddedGeode.modOption] = geodeMod ? "on" : nil
@@ -428,7 +426,7 @@ struct ProfileEditorSheet: View {
     }
 }
 
-/// Fabric or Quilt versions for one Minecraft version.
+/// A loader's versions for one Minecraft version.
 struct LoaderVersionPickerSheet: View {
     let loader: String
     let minecraft: String
@@ -439,15 +437,18 @@ struct LoaderVersionPickerSheet: View {
     @State private var betas = false
     @State private var problem: String?
 
-    /// Fabric calls only its newest one stable, so what's hidden is what is named a beta.
+    /// With nothing but betas (new NeoForge, say) they show without asking.
     private var shown: [JavaLoaders.Version] {
-        versions.filter { betas || !$0.id.contains("-") || $0.id == selection }
+        let all = betas || !versions.contains { !$0.beta }
+        return versions.filter { all || !$0.beta || $0.id == selection }
     }
 
     var body: some View {
-        LauncherSheetScaffold(title: loader.capitalized + " version", subtitle: "For Minecraft " + minecraft, close: { dismiss() }) {
-            HStack(spacing: look.s(8)) {
-                ChunkyChoice(title: "Betas", symbol: betas ? "checkmark" : nil, selected: betas) { betas.toggle() }
+        LauncherSheetScaffold(title: JavaLoaders.title(loader) + " version", subtitle: "For Minecraft " + minecraft, close: { dismiss() }) {
+            if versions.contains(where: \.beta) {
+                HStack(spacing: look.s(8)) {
+                    ChunkyChoice(title: "Betas", symbol: betas ? "checkmark" : nil, selected: betas) { betas.toggle() }
+                }
             }
             if let problem {
                 LauncherNote(problem)
@@ -456,15 +457,24 @@ struct LoaderVersionPickerSheet: View {
                 HStack(spacing: look.s(12)) { ProgressView(); LauncherNote("Loading versions…") }
             }
             LazyVStack(spacing: look.s(8)) {
-                row("", title: "Newest (automatic)", detail: "Recommended")
+                row("", title: "Automatic", detail: automaticDetail)
                 ForEach(shown) { item in
-                    row(item.id, title: item.id, detail: item.id.contains("-") ? "Beta" : "Release")
+                    row(item.id, title: item.id, detail: item.note ?? (item.beta ? "Beta" : "Release"))
                 }
             }
         } footer: {
             Button("DONE") { dismiss() }.buttonStyle(.chunky(.secondary, fill: true))
         }
         .task { await load() }
+    }
+
+    private var automaticDetail: String {
+        switch loader {
+        case "forge": "The one already installed, else Forge’s recommended one"
+        case "optifine": "The one already installed, else you choose when you get it"
+        case "neoforge": "The one already installed, else the newest"
+        default: "The newest"
+        }
     }
 
     private func row(_ id: String, title: String, detail: String) -> some View {
@@ -589,13 +599,13 @@ struct ClassicJavaHelpSheet: View {
                     }
                     .onChange(of: builtIn) { _, value in EmbeddedJava.enabled = value }
                     LauncherNote("Amethyst’s Java \(EmbeddedJava.runtimes.map(String.init).joined(separator: ", ")), LWJGL and renderers are part of this build. "
-                                 + "Play downloads your version from Mojang (Fabric and Quilt too), then the game takes over the screen. "
+                                 + "Play downloads your version from Mojang (and the mod loader you chose), then the game takes over the screen. "
                                  + "Quitting Minecraft closes Blockintouch. Untested on iPad yet.")
                     LauncherStep(number: 1, title: "Enable JIT for Blockintouch",
                                  detail: "In StikDebug (or SideStore) with its VPN on. On iPadOS 26 and later, long-press Blockintouch in StikDebug, "
                                  + "tap Assign Script and pick Java/UniversalJIT26.js in Blockintouch’s files.", done: jit)
                     LauncherStep(number: 2, title: "Press Play", detail: "If JIT is off, Play turns it on or shows you how.")
-                    Button("Open Amethyst’s launcher (Forge, modpacks, controls)") {
+                    Button("Open Amethyst’s launcher (modpacks, controls)") {
                         do { try EmbeddedJava.openLauncher() } catch { launcherError = error.localizedDescription }
                     }
                     .buttonStyle(.chunky(.secondary, fill: true))

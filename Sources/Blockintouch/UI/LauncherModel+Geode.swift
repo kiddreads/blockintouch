@@ -1,5 +1,5 @@
-// Geode's part of the launcher: the offer to use it where Classic Java can't, and what its loader
-// installers left behind.
+// Geode's part of the launcher (the offer to use it where Classic Java can't), and what the Java
+// engines' loader installers left behind.
 
 import Foundation
 
@@ -40,15 +40,18 @@ extension LauncherModel {
 
     /// At start: whether the Forge or NeoForge installer that closed Blockintouch did its work.
     func reportLoaderInstall() {
-        guard let pending = GeodeLoaders.takePending() else { return }
-        let name = GeodeLoaders.title(pending.loader)
-        let done = GeodeLoaders.installed(pending.loader, minecraft: pending.minecraft, in: EmbeddedGeode.gameStore) != nil
+        guard let pending = JavaLoaders.takePending() else { return }
+        let name = JavaLoaders.title(pending.loader)
+        let geode = pending.engine == .geode
+        let store = geode ? EmbeddedGeode.gameStore : EmbeddedJava.gameStore
+        let done = JavaLoaders.installed(pending.loader, version: pending.version, minecraft: pending.minecraft, in: store) != nil
         log.append(name + (done ? " is installed for " : " wasn’t installed for ") + pending.name)
         if done {
             inbox.post(.success, name + " is installed", "Press Play on \(pending.name).")
         } else {
             inbox.post(.warning, name + " wasn’t installed",
-                       "The installer didn’t finish. Press Play on \(pending.name) to try again; the details are in Geode/latestlog.txt.")
+                       "The installer didn’t finish. Press Play on \(pending.name) to try again; the details are in "
+                           + (geode ? "Geode" : "Java") + "/latestlog.txt.")
         }
     }
 

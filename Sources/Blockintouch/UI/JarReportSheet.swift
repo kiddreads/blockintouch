@@ -64,8 +64,6 @@ struct JarReportSheet: View {
                     Label("Play unchanged in \(engine.title) (\(loader.title) \(version))", systemImage: engine == .geode ? "diamond.fill" : "cup.and.saucer.fill")
                 }
                 .buttonStyle(.chunky(.primary, fill: true))
-            } else if report.loader(for: engine) == nil {
-                LauncherNote("Classic Java installs only Fabric and Quilt itself. For \(report.loaders[0].title), use Amethyst’s launcher.")
             }
         }
     }

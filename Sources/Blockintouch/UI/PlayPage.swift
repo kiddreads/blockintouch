@@ -359,9 +359,9 @@ extension EngineKind {
             ? "Bring your own Minecraft for iOS IPA. Blockintouch runs it right here."
             : "Bring your own Minecraft for iOS IPA. Blockintouch hands it to LiveContainer and launches it from there."
         case .horizon: "Minecraft Java 26.4.1 rewritten in Rust, drawing with Metal. Fast, and no JIT needed."
-        case .geode: "The original Java game in every version, 26.x too, with Fabric, Quilt, NeoForge and Forge, drawn with Metal. Based on Crystall. Needs JIT."
+        case .geode: "The original Java game in every version, 26.x too, with Fabric, Quilt, NeoForge, Forge or OptiFine, drawn with Metal. Based on Crystall. Needs JIT."
         case .amethyst: EmbeddedJava.active
-            ? "The original Java game on a JVM, run right here by Blockintouch's built-in Java. Needs JIT."
+            ? "The original Java game on a JVM, with Fabric, Quilt, NeoForge, Forge or OptiFine, run right here by Blockintouch's built-in Java. Needs JIT."
             : "The original Java game on a JVM. Play opens the Amethyst app, which needs JIT; you choose the version there."
         case .web: "Minecraft Java as a browser game: bring your own Eaglercraft file. No JIT needed."
         }

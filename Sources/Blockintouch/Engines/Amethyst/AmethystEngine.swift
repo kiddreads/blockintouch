@@ -6,8 +6,8 @@ import UIKit
 /// The classic JVM path (PojavLauncher lineage, through Amethyst-iOS).
 ///
 /// With the embedded engine on (EmbeddedJava.active) the game runs inside Blockintouch:
-/// ClassicDownloader fetches the version from Mojang, Fabric/Quilt come from their meta
-/// servers, then Amethyst's game view starts the bundled JVM. That needs JIT: LauncherModel
+/// ClassicDownloader fetches the version from Mojang, JavaLoaders adds the mod loader, then
+/// Amethyst's game view starts the bundled JVM. That needs JIT: LauncherModel
 /// doesn't start this engine without it.
 /// Otherwise this hands off to an installed Amethyst app (`amethyst://` only opens it).
 @MainActor
@@ -47,22 +47,57 @@ final class AmethystEngine: GameEngine {
 
     // MARK: Embedded
 
+    /// Forge and NeoForge 1.20+ open a loading window of their own before Minecraft's, which can't
+    /// exist here and leaves the game hanging. Crystall does the same for Geode. (Forge 1.17 to 1.19
+    /// take a Java flag, which Amethyst already passes.)
+    private static func disableForgeEarlyWindow(_ profile: GameProfile) {
+        let folder = AppPaths.instance(profile).appendingPathComponent("config", isDirectory: true)
+        let file = folder.appendingPathComponent("fml.toml")
+        var text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        if let line = text.firstMatch(of: #/(?m)^([ \t]*earlyWindowControl[ \t]*=[ \t]*)\S+/#) {
+            text.replaceSubrange(line.range, with: line.1 + "false")
+        } else {
+            text += (text.isEmpty || text.hasSuffix("\n") ? "" : "\n") + "earlyWindowControl = false\n"
+        }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try text.write(to: file, atomically: true, encoding: .utf8)
+        } catch {
+            Log.notice(.engines, "Couldn’t turn Forge’s early window off: \(error.localizedDescription)")
+        }
+    }
+
     private func launchEmbedded(_ profile: GameProfile, session: GameSession?, progress: @escaping (TaskProgress) -> Void) async throws {
         guard let session else {
             throw BlockintouchError.message("Sign in with the Microsoft account that owns Minecraft: Java Edition to play.")
         }
+        JavaLoaders.installing = false
         progress(TaskProgress(title: "Starting Java", detail: profile.name))
+        // before a loader is installed for a version that can't be started
+        let loader = profile.loader ?? ""
+        if !loader.isEmpty && profile.version.wholeMatch(of: #/[0-9]+(\.[0-9]+)+/#) != nil
+            && JavaLoaders.isBefore(JavaCatalog.newestClassic, profile.version) {
+            throw ClassicDownloader.NeedsGeode(version: profile.version)
+        }
         try EmbeddedJava.start()
         try EmbeddedJava.setAccount(session)
 
         progress(TaskProgress(title: "Checking Mojang's versions", detail: profile.version))
-        var versionID = profile.version
-        if let loader = profile.loader, !loader.isEmpty {
-            progress(TaskProgress(title: "Installing \(loader.capitalized)", detail: "for Minecraft \(profile.version)"))
-            versionID = try await JavaLoaders.install(loader, version: profile.options["loaderVersion"],
-                                                      minecraft: profile.version, into: EmbeddedJava.gameStore)
+        if !loader.isEmpty {
+            progress(TaskProgress(title: "Installing \(JavaLoaders.title(loader))", detail: "for Minecraft \(profile.version)"))
         }
+        guard let versionID = try await JavaLoaders.ready(
+            profile, in: EmbeddedJava.gameStore,
+            selectVanilla: { try EmbeddedJava.select(profile, versionID: profile.version) },
+            runInstaller: { jar, java in
+                guard EmbeddedJava.jitEnabled else {
+                    throw BlockintouchError.message("JIT turned off before the installer could start. Press Play again.")
+                }
+                JITService.shared.prepareJavaLaunch()
+                try EmbeddedJava.runInstaller(jar, java: java)
+            }) else { return }
         try EmbeddedJava.select(profile, versionID: versionID)
+        if loader == "forge" || loader == "neoforge" { Self.disableForgeEarlyWindow(profile) }
 
         let title = "Downloading Minecraft \(profile.version)"
         progress(TaskProgress(title: title, detail: "Mojang's files", fraction: 0))
@@ -93,93 +128,5 @@ final class AmethystEngine: GameEngine {
             ClassicSession.cancel()
             throw error
         }
-    }
-}
-
-/// Mojang's version list and the Fabric / Quilt profile installers (their meta servers write a
-/// version JSON that inheritsFrom the vanilla version, as their own installers do).
-enum JavaLoaders {
-    struct Version: Identifiable, Hashable, Sendable {
-        var id: String
-        var stable: Bool
-    }
-
-    private static func base(_ loader: String) throws -> String {
-        switch loader.lowercased() {
-        case "fabric": return "https://meta.fabricmc.net/v2"
-        case "quilt": return "https://meta.quiltmc.org/v3"
-        default: throw BlockintouchError.message("\(GeodeLoaders.title(loader)) isn't supported by Classic Java here. Choose Geode for this installation, or use Amethyst's launcher (Classic Java setup).")
-        }
-    }
-
-    private static func escaped(_ text: String) throws -> String {
-        guard !text.contains("/"), let value = text.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
-            throw BlockintouchError.message("That version name can't be used.")
-        }
-        return value
-    }
-
-    /// The loader's versions for `minecraft`, newest first. Sorted here: Quilt's list isn't in
-    /// order, and doesn't say which are stable.
-    static func versions(_ loader: String, minecraft: String) async throws -> [Version] {
-        let list = try await json(URL(string: "\(try base(loader))/versions/loader/\(try escaped(minecraft))")!)
-        let found = (list as? [[String: Any]] ?? []).compactMap { entry -> Version? in
-            guard let item = entry["loader"] as? [String: Any], let id = item["version"] as? String else { return nil }
-            return Version(id: id, stable: item["stable"] as? Bool ?? !id.contains("-"))
-        }
-        guard !found.isEmpty else {
-            throw BlockintouchError.message("\(loader.capitalized) isn't available for Minecraft \(minecraft).")
-        }
-        return found.sorted { isNewer($0.id, than: $1.id) }
-    }
-
-    /// The Minecraft versions the loader exists for.
-    static func games(_ loader: String) async throws -> Set<String> {
-        let list = try await json(URL(string: "\(try base(loader))/versions/game")!) as? [[String: Any]] ?? []
-        let games = Set(list.compactMap { $0["version"] as? String })
-        guard !games.isEmpty else { throw BlockintouchError.message("\(loader.capitalized)'s version list looks wrong.") }
-        return games
-    }
-
-    /// 0.24.0 before 0.24.0-beta.2, before 0.20.1.
-    static func isNewer(_ a: String, than b: String) -> Bool {
-        func split(_ text: String) -> (String, String?) {
-            let parts = text.split(separator: "-", maxSplits: 1).map(String.init)
-            return (parts.first ?? "", parts.count > 1 ? parts[1] : nil)
-        }
-        let (x, y) = (split(a), split(b))
-        let order = x.0.compare(y.0, options: .numeric)
-        if order != .orderedSame { return order == .orderedDescending }
-        guard let early = x.1 else { return y.1 != nil }
-        guard let other = y.1 else { return false }
-        return early.compare(other, options: .numeric) == .orderedDescending
-    }
-
-    /// Installs `version` of the loader for `minecraft`, or its newest stable one for nil, and
-    /// returns the id it has in the game store.
-    static func install(_ loader: String, version: String?, minecraft: String, into store: URL) async throws -> String {
-        let loaderVersion: String
-        if let version, !version.isEmpty {
-            loaderVersion = version
-        } else {
-            let all = try await versions(loader, minecraft: minecraft)
-            loaderVersion = (all.first(where: \.stable) ?? all[0]).id
-        }
-        let (base, mc, encoded) = (try base(loader), try escaped(minecraft), try escaped(loaderVersion))
-        let profileURL = URL(string: "\(base)/versions/loader/\(mc)/\(encoded)/profile/json")!
-        let data = try await ClassicDownloader.data(from: profileURL)
-        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let id = object["id"] as? String, !id.contains("/"), !id.contains("..") else {
-            throw BlockintouchError.message("\(loader.capitalized) \(loaderVersion) for Minecraft \(minecraft) couldn't be downloaded.")
-        }
-        let folder = store.appendingPathComponent("versions/\(id)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try data.write(to: folder.appendingPathComponent("\(id).json"), options: .atomic)
-        Log.info(.downloads, "Installed \(id)")
-        return id
-    }
-
-    private static func json(_ url: URL) async throws -> Any {
-        try JSONSerialization.jsonObject(with: try await ClassicDownloader.data(from: url))
     }
 }

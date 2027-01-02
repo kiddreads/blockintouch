@@ -120,6 +120,7 @@ private struct LauncherPresentations: ViewModifier {
         case .classicHelp: ClassicJavaHelpSheet()
         case .geode: GeodeSheet()
         case .webSettings(let profile): WebSettingsSheet(profile: profile)
+        case .optifine(let profile): OptiFineSheet(profile: profile)
         case .jarReport(let batch, let profile): JarReportSheet(batch: batch, profile: profile)
         }
     }

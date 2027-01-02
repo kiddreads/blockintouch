@@ -50,6 +50,7 @@ enum EmbeddedJava {
     private typealias SetString = @convention(c) (UnsafePointer<CChar>?) -> Int32
     private typealias SelectProfile = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
                                                       UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Int32
+    private typealias RunInstaller = @convention(c) (UnsafePointer<CChar>?, Int32) -> Int32
     typealias ProgressFn = @convention(c) (UnsafeMutableRawPointer?, Double, UnsafePointer<CChar>?) -> Void
     typealias DoneFn = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?) -> Void
     private typealias Download = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, ProgressFn?, DoneFn?,
@@ -63,6 +64,7 @@ enum EmbeddedJava {
         let selectProfile: SelectProfile
         let download: Download
         let launch: NoArgs
+        let runInstaller: RunInstaller
         let openLauncher: NoArgs
         /// main.m calls it when Java's launcher runs main() again; checked here so a build
         /// without it says so instead of ending the app.
@@ -96,6 +98,7 @@ enum EmbeddedJava {
                             selectProfile: try symbol("bit_ame_select_profile", SelectProfile.self),
                             download: try symbol("bit_ame_download", Download.self),
                             launch: try symbol("bit_ame_launch", NoArgs.self),
+                            runInstaller: try symbol("bit_ame_run_installer", RunInstaller.self),
                             openLauncher: try symbol("bit_ame_open_launcher", NoArgs.self),
                             javaMain: try symbol("bit_ame_java_main", UnsafeMutableRawPointer.self))
         bridge = loaded
@@ -211,7 +214,18 @@ enum EmbeddedJava {
         guard status == 0 else { throw BlockintouchError.message("The game couldn't start (\(status)).") }
     }
 
-    /// Amethyst's own launcher UI (Forge installer, Modrinth modpacks, controls editor...).
+    /// Runs a Forge or NeoForge installer in Amethyst's Java window, on at least Java `java`.
+    /// Blockintouch closes when it is done.
+    static func runInstaller(_ jar: URL, java: Int) throws {
+        let bridge = try load()
+        let status = jar.path.withCString { bridge.runInstaller($0, Int32(java)) }
+        if status == 0 { return }
+        throw BlockintouchError.message(status == 5
+            ? "Java has already run since Blockintouch was opened. Close Blockintouch in the app switcher, open it again and press Play."
+            : "The installer couldn't start (\(status)).")
+    }
+
+    /// Amethyst's own launcher UI (Modrinth modpacks, controls editor...).
     static func openLauncher() throws {
         try start()
         let status = try load().openLauncher()

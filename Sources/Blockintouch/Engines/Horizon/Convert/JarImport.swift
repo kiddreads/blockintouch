@@ -30,11 +30,8 @@ struct JarReport: Identifiable, Sendable {
         }
     }
 
-    /// The loader Classic Java installs by itself for this jar.
-    var classicLoader: JarLoader? { loaders.first { $0 == .fabric || $0 == .quilt } }
-
-    /// The loader to play this jar unchanged with: Geode installs all four.
-    func loader(for engine: EngineKind) -> JarLoader? { engine == .geode ? loaders.first : classicLoader }
+    /// The loader to play this jar unchanged with: both Java engines install all four.
+    func loader(for engine: EngineKind) -> JarLoader? { loaders.first }
 
     var needsFabricAPI: Bool { depends.contains("fabric-api") || depends.contains("fabric") }
 

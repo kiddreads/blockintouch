@@ -103,6 +103,70 @@ index abc38cb..892bbd9 100644
  
 BITPATCH
 
+echo "== Patch: loader installers (less memory, back to Blockintouch if one can't start), no Cosmetica DNS"
+git apply --verbose <<'BITPATCH'
+diff --git a/Natives/JavaGUIViewController.m b/Natives/JavaGUIViewController.m
+index f4e1195..f4302a1 100644
+--- a/Natives/JavaGUIViewController.m
++++ b/Natives/JavaGUIViewController.m
+@@ -98,6 +98,8 @@ - (void)refreshBuffer {
+     int *tmpArray = (*surfaceJNIEnv)->GetIntArrayElements(surfaceJNIEnv, jreRgbArray, 0);
+     memcpy(rgbArray, tmpArray, windowWidth * windowHeight * 4);
+     (*surfaceJNIEnv)->ReleaseIntArrayElements(surfaceJNIEnv, jreRgbArray, tmpArray, JNI_ABORT);
++    // this thread never returns to Java, so nothing else frees the reference
++    (*surfaceJNIEnv)->DeleteLocalRef(surfaceJNIEnv, jreRgbArray);
+     dispatch_async(dispatch_get_main_queue(), ^{
+         [surfaceView displayLayer];
+     });
+diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
+index abc38cb..687e6b7 100644
+--- a/Natives/JavaLauncher.m
++++ b/Natives/JavaLauncher.m
+@@ -215,6 +215,8 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+         allocmem = getPrefInt(@"java.allocated_memory");
+     }
+     NSLog(@"[JavaLauncher] Max RAM allocation is set to %d MB", allocmem);
++    // Forge's installer with the game's whole heap runs out of address space (Crystall caps it too)
++    if (launchJar && allocmem > 2048) allocmem = 2048;
+     if (!validateVirtualMemorySpace(allocmem)) {
+         UIKit_returnToSplitView();
+         if (getEntitlementValue(@"com.apple.developer.kernel.increased-memory-limit")) {
+diff --git a/Natives/PLPreferences.m b/Natives/PLPreferences.m
+index 872a280..12b3b44 100644
+--- a/Natives/PLPreferences.m
++++ b/Natives/PLPreferences.m
+@@ -14,7 +14,7 @@ + (id)defaultPrefForGlobal:(BOOL)global {
+     NSMutableDictionary<NSString *, NSMutableDictionary *> *defaults = @{
+         @"general": @{
+             @"check_sha": @YES,
+-            @"cosmetica": @YES,
++            @"cosmetica": @NO,
+             @"debug_logging": @(!CONFIG_RELEASE),
+         }.mutableCopy,
+         @"video": @{ // Video & Audio
+diff --git a/Natives/ios_uikit_bridge.m b/Natives/ios_uikit_bridge.m
+index 61d2d91..4dbff77 100644
+--- a/Natives/ios_uikit_bridge.m
++++ b/Natives/ios_uikit_bridge.m
+@@ -130,6 +130,16 @@ void UIKit_returnToSplitView() {
+     dispatch_async(dispatch_get_main_queue(), ^{
+         UIWindow *window = UIWindow.mainWindow;
+ 
++        // An installer that couldn't start, over Blockintouch's own screen
++        if (![window.rootViewController isKindOfClass:LauncherSplitViewController.class]) {
++            UIViewController *shown = window.rootViewController.presentedViewController;
++            while (shown && ![shown isKindOfClass:NSClassFromString(@"JavaGUIViewController")]) shown = shown.presentedViewController;
++            if (shown) {
++                [shown.presentingViewController dismissViewControllerAnimated:YES completion:nil];
++                return;
++            }
++        }
++
+         // Return from JavaGUIViewController
+         if ([window.rootViewController isKindOfClass:LauncherSplitViewController.class]) {
+             [currentVC() dismissViewControllerAnimated:YES completion:nil];
+BITPATCH
+
 echo "== Patch: Amethyst's executable becomes a dylib with Blockintouch's entry points"
 cp "$HERE/BlockintouchBridge.m" Natives/BlockintouchBridge.m
 CM=Natives/CMakeLists.txt
@@ -139,6 +203,7 @@ rm -f "$BUILD/libawt_headless.dylib"
 test -f "$BUILD/AngelAuraAmethyst"
 file "$BUILD/AngelAuraAmethyst"
 nm -gU "$BUILD/AngelAuraAmethyst" | grep -E ' _bit_ame_' || { echo "bridge symbols missing"; exit 1; }
+nm -gU "$BUILD/AngelAuraAmethyst" | grep ' _bit_ame_run_installer$' >/dev/null || { echo "installer entry missing"; exit 1; }
 nm -gU "$BUILD/AngelAuraAmethyst" | grep ' _bit_ame_java_main$' >/dev/null || { echo "Java's main() entry missing"; exit 1; }
 
 echo "== Java (launcher.jar, lwjgl.jar, patchjna_agent.jar)"

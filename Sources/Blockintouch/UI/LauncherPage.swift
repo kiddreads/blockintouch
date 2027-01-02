@@ -79,6 +79,8 @@ enum LauncherSheet: Identifiable {
     /// Geode's settings, its own pages and what it is.
     case geode
     case webSettings(GameProfile)
+    /// Getting OptiFine from its own site for an installation.
+    case optifine(GameProfile)
     /// What converting .jar mods into a Horizon installation gave.
     case jarReport(JarBatch, GameProfile)
 
@@ -93,6 +95,7 @@ enum LauncherSheet: Identifiable {
         case .classicHelp: "classic"
         case .geode: "geode"
         case .webSettings(let profile): "web:" + profile.id.uuidString
+        case .optifine(let profile): "optifine:" + profile.id.uuidString
         case .jarReport(let batch, _): "jars:" + batch.id.uuidString
         }
     }

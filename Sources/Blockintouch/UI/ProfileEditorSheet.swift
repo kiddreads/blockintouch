@@ -617,6 +617,7 @@ struct ClassicJavaHelpSheet: View {
                     if let launcherError { LauncherNote(launcherError) }
                 }
                 .onAppear { EmbeddedJava.exportJITScript() }
+                LauncherPanel(title: "CONTROLS") { JavaTouchShortcut() }
             }
             LauncherPanel(title: "STATUS", badge: installed ? "FOUND" : "NOT FOUND") {
                 Text(installed ? "Amethyst is installed." : "Amethyst isn’t installed yet.")

@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 
+#import "BITTouch.h"
 #import "LauncherPreferences.h"
 #import "SurfaceViewController.h"
 #import "UIKit+hook.h"
@@ -196,6 +197,12 @@ static void BlockintouchSwordRefresh(void) {
     BOOL show = swordSlot >= 0 && layout != nil && isGrabbing && !isControlModifiable && !layout.hidden
         && !BlockintouchFlag(game, @"toggleHidden")
         && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    // Blockintouch's own touch controls have a Block button in their style
+    if (BITTouchShowBlock(show)) {
+        swordButton.holding = NO;
+        swordButton.hidden = YES;
+        return;
+    }
     if (!show) {
         swordButton.holding = NO;
         swordButton.hidden = YES;

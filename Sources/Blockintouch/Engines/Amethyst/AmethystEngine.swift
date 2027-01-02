@@ -121,6 +121,7 @@ final class AmethystEngine: GameEngine {
         SwordBlock.prepare(versionID: versionID, store: EmbeddedJava.gameStore, libs: Bundle.main.bundlePath + "/libs")
         progress(TaskProgress(title: "Starting Minecraft \(profile.version)", detail: "Java takes over the screen"))
         Log.notice(.engines, "Classic Java: launching \(versionID) (\(EmbeddedJava.runtimes.map(String.init).joined(separator: ", ")))")
+        JavaTouch.prepare(engine: "Classic Java", home: EmbeddedJava.home, instance: AppPaths.instance(profile))
         JITService.shared.prepareJavaLaunch()
         ClassicSession.begin(profile: profile, version: versionID, jit: JITService.shared.state)
         do {

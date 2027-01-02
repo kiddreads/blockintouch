@@ -1,0 +1,32 @@
+diff --git a/Natives/CMakeLists.txt b/Natives/CMakeLists.txt
+index 341de12..c226076 100644
+--- a/Natives/CMakeLists.txt
++++ b/Natives/CMakeLists.txt
+@@ -108,6 +108,7 @@ target_link_libraries(CrystallWebView
+ # Blockintouch: a dylib with its own entry points instead of an app
+ add_library(Crystall SHARED
+   BlockintouchGeodeBridge.m
++  BITTouch.m
+   dyld_bypass_validation.m
+   dyld_patch_platform.m
+   main.m
+diff --git a/Natives/SurfaceViewController.m b/Natives/SurfaceViewController.m
+index e830809..2cfbccf 100644
+--- a/Natives/SurfaceViewController.m
++++ b/Natives/SurfaceViewController.m
+@@ -17,6 +17,7 @@
+ #import "MinecraftResourceUtils.h"
+ #import "PLProfiles.h"
+ #import "SurfaceViewController.h"
++#import "BITTouch.h"
+ #import "CrystallClips.h"
+ #import "CrystallModLink.h"
+ #import "CrystallLoadingView.h"
+@@ -569,6 +570,7 @@ - (void)launchMinecraft {
+ }
+ 
+ - (void)loadCustomControls {
++    if (BITTouchTakesOver(self)) return; // Blockintouch's touch controls (BITTouch.m)
+     self.edgeGesture.enabled = YES;
+     [self.swipeableButtons removeAllObjects];
+     NSString *controlFile = [PLProfiles resolveKeyForCurrentProfile:@"defaultTouchCtrl"];

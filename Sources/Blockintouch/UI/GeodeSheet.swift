@@ -39,9 +39,10 @@ struct GeodeSheet: View {
             LauncherPanel(title: "CONTROLS") {
                 SwordBlockToggle()
                 LauncherDivider()
-                pageButton("Touch layouts", "hand.tap.fill", .controls)
+                JavaTouchShortcut()
+                pageButton("Geode’s own layout editor", "square.and.pencil", .controls)
                 pageButton("Controller buttons", "gamecontroller.fill", .controller)
-                LauncherNote("These open Geode’s own pages. Keyboard and mouse work as they are.")
+                LauncherNote("The last two open Geode’s own pages. Keyboard and mouse work as they are.")
             }
             LauncherPanel(title: "EVERYTHING ELSE") {
                 pageButton("All Geode settings", "gearshape.2.fill", .settings)

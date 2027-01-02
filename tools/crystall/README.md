@@ -18,6 +18,8 @@ screen, installers. Blockintouch adds only:
 | `patches/0004` | Geode's icon, no Home Screen shortcuts of its own |
 | `patches/0005` | download errors and a failed start go to Blockintouch; a download can't finish early |
 | `patches/0006` | Minecraft 26.4 and later always get Crystall Metal on Automatic (OpenGL on iOS can't draw their chunks, even with Sodium or Iris there), and Blockintouch learns which mods wait for it |
+| `patches/0007` | the touch controls chosen in Blockintouch play in the game (`../touch-native`, shared with Classic Java) |
+| `patches/0008` | Java 8 on iOS 26 and later uses only the quick compiler: the full one runs out of memory at once |
 | `build.sh` (Geode shader) | packs `mods/crystall-shader` (the Crystall shader, GPL-3.0) unchanged as `Geode/Geode shader.zip`, with its licence and credit |
 | `build.sh`, `package.sh` | build the payload, put it into the app |
 | `../swordblock/` | the sword-block button for Minecraft 1.8.9 and older, built into Geode and Classic Java |

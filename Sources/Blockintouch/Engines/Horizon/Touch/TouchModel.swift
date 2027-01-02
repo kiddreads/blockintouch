@@ -653,6 +653,8 @@ struct TouchSettings: Codable, Equatable, Sendable {
     /// Sneak toggles with one tap (the game's own toggleCrouch option); off, it is held, and a
     /// double tap latches it on and off.
     var sneakToggles = false
+    /// Classic Java and Geode play their own layouts instead of the one chosen here.
+    var engineOwnControls = false
     var defaultLayout = "joystick"
     var profileLayouts: [String: String] = [:]
     var layouts: [TouchLayout] = []
@@ -687,6 +689,7 @@ struct TouchSettings: Codable, Equatable, Sendable {
         get(.topButtons, &topButtons)
         get(.f1Button, &f1Button)
         get(.sneakToggles, &sneakToggles)
+        get(.engineOwnControls, &engineOwnControls)
         get(.defaultLayout, &defaultLayout)
         get(.profileLayouts, &profileLayouts)
         // A preset that was renamed keeps its players.

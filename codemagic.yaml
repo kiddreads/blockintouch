@@ -136,7 +136,7 @@ workflows:
           rm -rf "$CARGO_TARGET_DIR"
       - name: Amethyst payload (only when its commit, runtimes or build script changed)
         script: |
-          KEY="amethyst-ios-${AMETHYST_COMMIT}-jre$(echo $AMETHYST_JRES | tr ' ' '-')-$(cat tools/amethyst/build.sh tools/amethyst/BlockintouchBridge.m $(find tools/swordblock -type f ! -path '*/test/*' ! -name .DS_Store | LC_ALL=C sort) | shasum -a 256 | cut -c1-12)"
+          KEY="amethyst-ios-${AMETHYST_COMMIT}-jre$(echo $AMETHYST_JRES | tr ' ' '-')-$(cat tools/amethyst/build.sh tools/amethyst/BlockintouchBridge.m tools/touch-native/BITTouch.h tools/touch-native/BITTouch.m $(find tools/swordblock -type f ! -path '*/test/*' ! -name .DS_Store | LC_ALL=C sort) | shasum -a 256 | cut -c1-12)"
           CACHE="$HOME/blockintouch-cache/amethyst"
           mkdir -p "$CACHE" out
           find "$CACHE" -mindepth 1 -maxdepth 1 ! -name "$KEY" -exec rm -rf {} +
@@ -157,7 +157,7 @@ workflows:
           cp -R out/amethyst-assets/. Sources/Blockintouch/App/Assets.xcassets/
       - name: Geode payload (only when Crystall's commit or tools/crystall changed)
         script: |
-          KEY="geode-ios-${CRYSTALL_COMMIT}-${CRYSTALL_VERSION}-$(find tools/crystall tools/swordblock -type f ! -path '*/test/*' ! -name README.md ! -name package.sh ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-12)"
+          KEY="geode-ios-${CRYSTALL_COMMIT}-${CRYSTALL_VERSION}-$(find tools/crystall tools/swordblock tools/touch-native -type f ! -path '*/test/*' ! -name README.md ! -name package.sh ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-12)"
           CACHE="$HOME/blockintouch-cache/geode"
           mkdir -p "$CACHE" out
           find "$CACHE" -mindepth 1 -maxdepth 1 ! -name "$KEY" -exec rm -rf {} +

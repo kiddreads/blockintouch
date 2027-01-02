@@ -271,6 +271,8 @@ enum EmbeddedGeode {
     /// Crystall's whole launcher, for what has no page here. A button in it comes back.
     static func openLauncher() throws {
         try start()
+        // games started from there play the same controls
+        JavaTouch.prepare(engine: "Geode", home: home, instance: nil)
         try check(try load().openLauncher(), "Geode's launcher couldn't open")
     }
 

@@ -18,7 +18,25 @@ screen, installers. Blockintouch adds only:
 | `patches/0004` | Geode's icon, no Home Screen shortcuts of its own |
 | `patches/0005` | download errors and a failed start go to Blockintouch; a download can't finish early |
 | `patches/0006` | Minecraft 26.4 and later always get Crystall Metal on Automatic (OpenGL on iOS can't draw their chunks, even with Sodium or Iris there), and Blockintouch learns which mods wait for it |
+| `build.sh` (Geode shader) | packs `mods/crystall-shader` (the Crystall shader, GPL-3.0) unchanged as `Geode/Geode shader.zip`, with its licence and credit |
 | `build.sh`, `package.sh` | build the payload, put it into the app |
+
+## Geode shader
+
+"Use Geode shader" in an installation (`GeodeShader.swift`) is based on the Crystall shader. It can be
+drawn where Geode's own code can draw it:
+
+| Minecraft | Needs | Drawn by |
+| --- | --- | --- |
+| up to 1.16.5 | any loader | the copy built into Crystall Metal's OpenGL library (one level) |
+| 1.17 | | not drawn |
+| 1.18 to 1.21.5 | Fabric and Iris | Iris, on Crystall Metal's OpenGL library |
+| 1.21.6 to 1.21.11 | Fabric | Crystall Metal |
+| 26.1 to 26.3 | any loader | Crystall Metal |
+| 26.4 and later | | not drawn |
+
+Check this table against `metalWay`, `useMetalMod` and `crystall-metal-26/build.py` (`PACKS`) when
+taking a new version.
 
 Crystall's account check (a Microsoft account that owns Minecraft) is unchanged, and the bridge
 refuses anything else.

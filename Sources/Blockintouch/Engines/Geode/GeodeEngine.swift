@@ -51,6 +51,7 @@ final class GeodeEngine: GameEngine {
             guard Set(aside).isSubset(of: Self.agreed[profile.id] ?? []) else { throw SetsModsAside(files: aside) }
             Log.notice(.engines, "Set aside for Crystall Metal: " + aside.joined(separator: ", "))
         }
+        GeodeShader.apply(profile, source: URL(fileURLWithPath: EmbeddedGeode.folder).appendingPathComponent(GeodeShader.pack))
 
         let title = "Downloading Minecraft \(profile.version)"
         progress(TaskProgress(title: title, detail: "Mojang's files", fraction: 0))
@@ -73,7 +74,7 @@ final class GeodeEngine: GameEngine {
         }
         progress(TaskProgress(title: "Starting Minecraft \(profile.version)", detail: "Geode takes over the screen"))
         Log.notice(.engines, "Geode (Crystall \(EmbeddedGeode.coreVersion ?? "?")): launching \(versionID), renderer "
-                   + (profile.options[GeodeRenderer.option] ?? "automatic"))
+                   + (GeodeShader.renderer(profile).isEmpty ? "automatic" : GeodeShader.renderer(profile)))
         JITService.shared.prepareJavaLaunch()
         ClassicSession.begin(profile: profile, version: versionID, jit: JITService.shared.state)
         Self.quickPlay(profile)

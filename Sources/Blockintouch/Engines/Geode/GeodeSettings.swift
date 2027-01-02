@@ -127,7 +127,7 @@ enum GeodeRenderer: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .automatic: "Picks what suits the version and its mods. Start with this."
-        case .metal: "Draws straight with Metal: the fastest. Sodium, Iris and mods that need them wait while it’s on, and come back with another renderer."
+        case .metal: "Draws straight with Metal: the fastest. Sodium, Iris and mods that need them wait while it’s on (not on Fabric 1.18 to 1.21.5), and come back with another renderer."
         case .mobileGlues: "OpenGL on top of Metal, for 1.17 to 26.2. The one for Sodium and Iris."
         case .angle: "OpenGL through ANGLE, for 1.17 to 1.21.5."
         case .gl4es: "For old versions, up to 1.16.5."

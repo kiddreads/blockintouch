@@ -109,6 +109,19 @@ unzip -l "$APP/libs/lwjgl.jar" | grep 'org/lwjgl/sdl/SDL.class' >/dev/null || { 
 cp "$HERE/Info.plist" "$APP/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$CRYSTALL_VERSION" "$APP/Info.plist"
 
+echo "== Geode shader (the shader pack of the same source, with its licence)"
+PACK="$BUILD/geode-shader"
+rm -rf "$PACK" && mkdir -p "$PACK"
+python3 mods/crystall-shader/make.py zip "$APP/Geode shader.zip"
+cp LICENSE "$PACK/LICENSE.txt"
+{
+  echo "Geode shader. Based on the Crystall shader (mods/crystall-shader of"
+  echo "https://github.com/${CRYSTALL_REPO}, commit ${CRYSTALL_COMMIT}), by Nichtpio1."
+  echo "GPL-3.0 (LICENSE.txt). The shader files are unchanged; Blockintouch renamed the pack."
+} > "$PACK/NOTICE.txt"
+zip -q -j "$APP/Geode shader.zip" "$PACK/NOTICE.txt" "$PACK/LICENSE.txt"
+unzip -l "$APP/Geode shader.zip" | grep 'shaders/shaders.properties' >/dev/null || { echo "Geode shader.zip is incomplete"; exit 1; }
+
 echo "== Library paths"
 # In Crystall.app the executable's own search path finds these for every library. Here the
 # executable is Blockintouch, so each library that needs another one looks next to itself.
@@ -139,6 +152,7 @@ cp FORKS.md "$APP/Crystall-FORKS.txt"
   echo "Crystall is GPL-3.0 with additional terms (Crystall-LICENSE.txt, Crystall-FORKS.txt), combined with"
   echo "Blockintouch (AGPL-3.0) under section 13 of both licences. Blockintouch's changes are in"
   echo "tools/crystall of Blockintouch's source."
+  echo "Geode shader.zip is based on the Crystall shader, part of the same source (GPL-3.0)."
   echo
   sed -n '/^## Credits and license/,$p' README.md
 } > "$APP/Geode-NOTICE.txt"

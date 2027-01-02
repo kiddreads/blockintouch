@@ -22,6 +22,7 @@ struct ProfileEditorSheet: View {
     @State private var renderer: String
     @State private var geodeMod: Bool
     @State private var geodeShader: Bool
+    @State private var geodeShaderLevel: String
     @State private var choosingVersion = false
 
     init(original: GameProfile?, engine: EngineKind) {
@@ -36,7 +37,8 @@ struct ProfileEditorSheet: View {
         _server = State(initialValue: original?.options["server"] ?? "")
         _renderer = State(initialValue: original?.options[GeodeRenderer.option] ?? "")
         _geodeMod = State(initialValue: original?.options[EmbeddedGeode.modOption] == "on")
-        _geodeShader = State(initialValue: original?.options[EmbeddedGeode.shaderOption] == "on")
+        _geodeShader = State(initialValue: original?.options[GeodeShader.option] == "on")
+        _geodeShaderLevel = State(initialValue: original?.options[GeodeShader.levelOption] ?? "")
         let account = original?.options[AccountService.profileOption]
         _ownAccount = State(initialValue: account != nil)
         _accountID = State(initialValue: account ?? "")
@@ -232,9 +234,8 @@ struct ProfileEditorSheet: View {
             if version == "1.21.11" && (loader == "fabric" || loader == "quilt") {
                 ChunkyToggle(title: "Crystall’s mod", detail: "Its menus and touch extras in the game.", isOn: $geodeMod)
             }
-            if version.hasPrefix("1."), version.compare("1.17", options: .numeric) == .orderedAscending {
-                ChunkyToggle(title: "Built-in shader", detail: "Nicer light and water in old versions, with Crystall Metal.", isOn: $geodeShader)
-            }
+            GeodeShaderSection(minecraft: version, loader: loader, renderer: renderer,
+                               instance: original.map(AppPaths.instance), isOn: $geodeShader, level: $geodeShaderLevel)
         }
         accountPanel
         LauncherPanel(title: "MEMORY, SCREEN AND CONTROLS") {
@@ -409,7 +410,8 @@ struct ProfileEditorSheet: View {
         if engine == .geode {
             profile.options[GeodeRenderer.option] = renderer.isEmpty ? nil : renderer
             profile.options[EmbeddedGeode.modOption] = geodeMod ? "on" : nil
-            profile.options[EmbeddedGeode.shaderOption] = geodeShader ? "on" : nil
+            profile.options[GeodeShader.option] = geodeShader ? "on" : nil
+            profile.options[GeodeShader.levelOption] = geodeShaderLevel.isEmpty ? nil : geodeShaderLevel
         }
         profile.options["loaderVersion"] = profile.loader != nil && !loaderVersion.isEmpty ? loaderVersion : nil
         profile.icon = icon
@@ -417,6 +419,8 @@ struct ProfileEditorSheet: View {
         profile.options["server"] = engine == .horizon && !address.isEmpty ? address : nil
         profile.options[AccountService.profileOption] = (engine == .horizon || engine == .geode || engine == .web) && ownAccount
             && model.accounts.accounts.contains { $0.id == accountID } ? accountID : nil
+        // switched off, or no longer Geode's: take the shader's selection back now
+        if engine != .geode || !geodeShader { GeodeShader.clear(AppPaths.instance(profile)) }
         model.save(profile, isNew: original == nil)
         switch next {
         case .webSettings: model.sheet = .webSettings(profile)

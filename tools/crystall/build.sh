@@ -64,7 +64,7 @@ echo "== Natives"
     -DCONFIG_BRANCH=main -DCONFIG_COMMIT="${CRYSTALL_COMMIT::7}" -DCONFIG_RELEASE=1 ..)
 cmake --build "$BUILD" --config Release -j"$JOBS"
 rm -f "$BUILD/libawt_headless.dylib"
-for name in start java_main launch download set_account select_profile; do
+for name in start java_main launch download set_account select_profile run_installer; do
   nm -gU "$BUILD/Crystall.dylib" | grep " _bit_cry_$name\$" >/dev/null || { echo "bridge symbol bit_cry_$name missing"; exit 1; }
 done
 

@@ -506,9 +506,9 @@ final class LauncherModel: ObservableObject {
                 case .bedrockIPA:
                     inbox.post(.success, BedrockRuntime.shared.runsInApp ? "Minecraft is starting" : "Opened in LiveContainer",
                                profile.name)
-                case .geode where GeodeEngine.installing:
+                case .geode where JavaLoaders.installing, .amethyst where JavaLoaders.installing:
                     playSession = nil
-                    inbox.post(.info, "Installing " + GeodeLoaders.title(profile.loader ?? ""),
+                    inbox.post(.info, "Installing " + JavaLoaders.title(profile.loader ?? ""),
                                "Blockintouch closes when it’s done. Open it again and press Play.")
                 case .geode: inbox.post(.success, "Minecraft is starting", profile.name)
                 case .amethyst where EmbeddedJava.active: inbox.post(.success, "Minecraft is starting", profile.name)
@@ -533,6 +533,8 @@ final class LauncherModel: ObservableObject {
                 LaunchBreadcrumb.finish(.failed)
                 if let needs = error as? ClassicDownloader.NeedsGeode, EmbeddedGeode.included {
                     offerGeode(profile, needs)
+                } else if error is JavaLoaders.NeedsOptiFine {
+                    sheet = .optifine(profile)
                 } else if let aside = error as? GeodeEngine.SetsModsAside {
                     askToSetAside(aside.files, for: profile)
                 } else if !Task.isCancelled {
@@ -793,9 +795,9 @@ final class LauncherModel: ObservableObject {
 
     /// Geode's game or installer gave the screen back before Java ran; it has said why itself.
     private func javaGaveUp() {
-        guard GeodeEngine.installing || playSession != nil else { return }
+        guard JavaLoaders.installing || playSession != nil else { return }
         ClassicSession.cancel()
-        GeodeLoaders.remember(nil)
+        JavaLoaders.remember(nil)
         playSession = nil
         LaunchBreadcrumb.finish(.failed)
         log.append("Geode went back to Blockintouch before the game started.")

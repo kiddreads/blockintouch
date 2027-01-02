@@ -17,8 +17,8 @@ Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chun
   `BatterySaver.dylib` ([tweaks](tweaks/bedrock/README.md)).
 - **Java #2 — Geode**: a **modified version of [Crystall](https://github.com/Nichtpio1/crystall-ios)**
   (GPL-3.0 with additional terms) built into the app (`tools/crystall`). Geode is **not the original Crystall and is
-  not endorsed by its author**. The original Java game in every version, 26.x included, with Fabric, Quilt, NeoForge and
-  Forge, drawn with Metal or an OpenGL renderer. It uses Blockintouch's Microsoft account (one that owns Java Edition;
+  not endorsed by its author**. The original Java game in every version, 26.x included, with Fabric, Quilt, NeoForge,
+  Forge or OptiFine, drawn with Metal or an OpenGL renderer. It uses Blockintouch's Microsoft account (one that owns Java Edition;
   no offline accounts), the same worlds and mods folder as Classic Java, and the same downloaded game files. Needs JIT;
   1.17 to 1.21.11 can also run without it, slowly. From 26.4 on only Crystall Metal can draw the world on iOS: Sodium,
   Iris and mods that need them are set aside (never deleted) after asking, and shader packs don't work there yet.
@@ -26,11 +26,15 @@ Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chun
 - **Java #3 — Classic (JVM)**: Amethyst-iOS (AngelAuraMC/Amethyst-iOS, GPL-3.0) built into the app
   (`tools/amethyst/build.sh`): its launcher core, OpenJDK 8/17/21/25 for iOS, LWJGL3, renderers
   (MobileGlues, gl4es, ANGLE, MoltenVK/Zink) and touch/controller/keyboard input. Mojang versions up to 1.21.11,
-  Fabric and Quilt; Forge and Modrinth modpacks through Amethyst's own launcher. Needs JIT: Blockintouch turns
+  the same mod loaders (below); Modrinth modpacks through Amethyst's own launcher. Needs JIT: Blockintouch turns
   it on by itself (Settings → JIT: a pairing file, made on the iPad on iPadOS 27 or imported, and LocalDevVPN; chips without TXM), else through
   StikDebug or SideStore. Beta, off by default (Classic Java setup); otherwise it hands off to the Amethyst app.
   Amethyst's GPL-3.0 code is combined with Blockintouch under AGPL-3.0 section 13; its licence and
   third-party notices ship in the app (`Amethyst-LICENSE.txt`, `Amethyst-NOTICE.txt`).
+- **Mod loaders** (Geode and Classic Java): Fabric, Quilt, Forge from 1.6.4, NeoForge from 1.20.2 and OptiFine, with
+  a choice of the exact version. Forge up to 1.12.2 is put in place directly; newer Forge and NeoForge run their own
+  installer in the engine's Java window, after which the app has to be opened again. OptiFine may not be
+  redistributed: you download it from optifine.net inside the app (or choose a jar you have).
 - **Java (Web)**: an Eaglercraft client that you import yourself (offline `.html`, or a zip or folder),
   run full screen by WebKit, so no JIT is needed. Blockintouch ships and downloads no game code. See below.
 

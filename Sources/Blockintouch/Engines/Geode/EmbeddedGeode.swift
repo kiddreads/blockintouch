@@ -35,6 +35,7 @@ enum EmbeddedGeode {
 
     private typealias NoArgs = @convention(c) () -> Int32
     private typealias SetString = @convention(c) (UnsafePointer<CChar>?) -> Int32
+    private typealias RunInstaller = @convention(c) (UnsafePointer<CChar>?, Int32) -> Int32
     private typealias SetPreference = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Int32
     private typealias ReturnFn = @convention(c) (UnsafePointer<CChar>?) -> Void
     private typealias ChooseRenderer = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
@@ -54,7 +55,7 @@ enum EmbeddedGeode {
         let chooseRenderer: ChooseRenderer
         let download: Download
         let launch: NoArgs
-        let runInstaller: SetString
+        let runInstaller: RunInstaller
         let openPage: SetString
         let openLauncher: NoArgs
         /// main.m calls it when Java's launcher runs main() again.
@@ -93,7 +94,7 @@ enum EmbeddedGeode {
                             chooseRenderer: try symbol("bit_cry_choose_renderer", ChooseRenderer.self),
                             download: try symbol("bit_cry_download", Download.self),
                             launch: try symbol("bit_cry_launch", NoArgs.self),
-                            runInstaller: try symbol("bit_cry_run_installer", SetString.self),
+                            runInstaller: try symbol("bit_cry_run_installer", RunInstaller.self),
                             openPage: try symbol("bit_cry_open_page", SetString.self),
                             openLauncher: try symbol("bit_cry_open_launcher", NoArgs.self),
                             javaMain: try symbol("bit_cry_java_main", UnsafeMutableRawPointer.self))
@@ -253,10 +254,10 @@ enum EmbeddedGeode {
         try check(try load().launch(), "The game couldn't start")
     }
 
-    /// Runs a Forge or NeoForge installer. Blockintouch closes when it is done.
-    static func runInstaller(_ jar: URL) throws {
+    /// Runs a Forge or NeoForge installer on at least Java `java`. Blockintouch closes when it is done.
+    static func runInstaller(_ jar: URL, java: Int) throws {
         let bridge = try load()
-        try check(jar.path.withCString { bridge.runInstaller($0) }, "The installer couldn't start")
+        try check(jar.path.withCString { bridge.runInstaller($0, Int32(java)) }, "The installer couldn't start")
     }
 
     // MARK: Crystall's own screens

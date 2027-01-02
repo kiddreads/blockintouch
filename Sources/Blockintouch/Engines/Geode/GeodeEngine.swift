@@ -1,7 +1,7 @@
 import Foundation
 
-/// Minecraft Java through Geode (EmbeddedGeode): every version including 26.x, Fabric, Quilt, Forge
-/// and NeoForge, drawn with Metal where it can be. Blockintouch brings the account, the installation
+/// Minecraft Java through Geode (EmbeddedGeode): every version including 26.x, Fabric, Quilt, Forge,
+/// NeoForge and OptiFine, drawn with Metal where it can be. Blockintouch brings the account, the installation
 /// and the files; Crystall's own code does the rest.
 @MainActor
 final class GeodeEngine: GameEngine {
@@ -17,9 +17,6 @@ final class GeodeEngine: GameEngine {
     /// Mods the player agreed to set aside, per installation, until Blockintouch closes.
     static var agreed: [UUID: Set<String>] = [:]
 
-    /// Play opened a loader's installer instead of the game.
-    private(set) static var installing = false
-
     func readiness(for profile: GameProfile) -> EngineReadiness {
         guard EmbeddedGeode.included else {
             return .unavailable("This build of Blockintouch doesn’t include Geode. Update Blockintouch.")
@@ -31,26 +28,22 @@ final class GeodeEngine: GameEngine {
         guard let session, let account = accounts.account(for: profile) else {
             throw BlockintouchError.message("Sign in with the Microsoft account that owns Minecraft: Java Edition to play.")
         }
-        Self.installing = false
+        JavaLoaders.installing = false
         progress(TaskProgress(title: "Starting Geode", detail: profile.name))
         try EmbeddedGeode.start()
         try EmbeddedGeode.setAccount(account, session: session)
 
         let store = EmbeddedGeode.gameStore
-        var versionID = profile.version
         if let loader = profile.loader, !loader.isEmpty {
-            let name = GeodeLoaders.title(loader)
-            progress(TaskProgress(title: "Installing \(name)", detail: "for Minecraft \(profile.version)"))
-            if loader == "forge" || loader == "neoforge" {
-                guard let installed = GeodeLoaders.installed(loader, minecraft: profile.version, in: store) else {
-                    try await install(loader, for: profile)
-                    return
-                }
-                versionID = installed
-            } else {
-                versionID = try await JavaLoaders.install(loader, version: profile.options["loaderVersion"], minecraft: profile.version, into: store)
-            }
+            progress(TaskProgress(title: "Installing \(JavaLoaders.title(loader))", detail: "for Minecraft \(profile.version)"))
         }
+        guard let versionID = try await JavaLoaders.ready(
+            profile, in: store,
+            selectVanilla: { try EmbeddedGeode.select(profile, versionID: profile.version) },
+            runInstaller: { jar, java in
+                JITService.shared.prepareJavaLaunch()
+                try EmbeddedGeode.runInstaller(jar, java: java)
+            }) else { return }
         try EmbeddedGeode.select(profile, versionID: versionID)
 
         let aside = try EmbeddedGeode.chooseRenderer(minecraft: profile.version, loader: profile.loader)
@@ -89,21 +82,5 @@ final class GeodeEngine: GameEngine {
             ClassicSession.cancel()
             throw error
         }
-    }
-
-    private func install(_ loader: String, for profile: GameProfile) async throws {
-        // the installer adds itself next to the selected installation
-        try EmbeddedGeode.select(profile, versionID: profile.version)
-        let jar = try await GeodeLoaders.installer(loader, minecraft: profile.version)
-        try Task.checkCancellation()
-        JITService.shared.prepareJavaLaunch()
-        GeodeLoaders.remember(.init(profile: profile.id, name: profile.name, loader: loader, minecraft: profile.version))
-        do {
-            try EmbeddedGeode.runInstaller(jar)
-        } catch {
-            GeodeLoaders.remember(nil)
-            throw error
-        }
-        Self.installing = true
     }
 }

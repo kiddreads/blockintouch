@@ -44,7 +44,8 @@ struct GameProfile: Codable, Identifiable, Hashable, Sendable {
     var engine: EngineKind
     /// Bedrock: the imported build's id (BedrockBuild.id). Java: a version id such as "26.4.1".
     var version: String
-    /// Optional mod loader for the JVM engines ("fabric", "quilt"; Geode also "forge", "neoforge"), nil for vanilla.
+    /// Optional mod loader for the JVM engines ("fabric", "quilt", "forge", "neoforge", "optifine"), nil for
+    /// vanilla. Its version, if pinned, is options["loaderVersion"] (JavaLoaders).
     var loader: String? = nil
     /// SF Symbol or bundled image name for the card.
     var icon: String = "cube.fill"

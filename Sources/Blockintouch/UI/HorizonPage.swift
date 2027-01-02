@@ -120,7 +120,7 @@ struct HorizonPage: View {
         LauncherPanel(title: "ENGINE #3 · CLASSIC JAVA") {
             EngineBadges(engine: .amethyst)
             LauncherNote(EmbeddedJava.active
-                ? "For versions up to 1.21.11 with Fabric or Quilt, Classic Java runs right here with the built-in Java. It needs JIT."
+                ? "For versions up to 1.21.11, mod loaders included, Classic Java runs right here with the built-in Java. It needs JIT."
                 : "For versions up to 1.21.11 and mod loaders, play in the Amethyst app. It needs JIT.")
             Button("Set up Classic Java") { model.sheet = .classicHelp }.buttonStyle(.chunky(.secondary, fill: true))
         }

@@ -344,9 +344,11 @@ BIT_API int bit_cry_launch(void) {
     return 0;
 }
 
-/// Runs an installer (Forge, NeoForge, OptiFine) in Crystall's Java window. Minecraft's Java can
-/// start once per app run, so Blockintouch has to be opened again before playing. Main thread only.
-BIT_API int bit_cry_run_installer(const char *path) {
+/// Runs an installer (Forge, NeoForge) in Crystall's Java window, on Java `java` at least: the
+/// installer itself is old Java, but what it runs to patch the game needs what the game needs.
+/// Minecraft's Java can start once per app run, so Blockintouch has to be opened again before
+/// playing. Main thread only.
+BIT_API int bit_cry_run_installer(const char *path, int java) {
     if (!started || !path) return 1;
     if (pJLI_Launch) return 5;
     UIViewController *screen = front();
@@ -355,6 +357,8 @@ BIT_API int bit_cry_run_installer(const char *path) {
     installer.filepath = @(path);
     installer.hitEnterAfterWindowShown = YES;
     if (!installer.requiredJavaVersion) return 6; // it has said why
+    // read-only, but this is what it hands to launchJVM
+    if (java > installer.requiredJavaVersion) [installer setValue:@(java) forKey:@"requiredJavaVersion"];
     installer.modalPresentationStyle = UIModalPresentationFullScreen;
     [screen presentViewController:installer animated:YES completion:nil];
     return 0;

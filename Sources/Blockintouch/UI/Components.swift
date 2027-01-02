@@ -472,6 +472,8 @@ struct LauncherSheetScaffold<Content: View, Footer: View>: View {
     let title: String
     var subtitle: String? = nil
     let close: () -> Void
+    /// False for content that fills the sheet and scrolls by itself (a web page).
+    var scrolls = true
     @ViewBuilder var content: Content
     @ViewBuilder var footer: Footer
     @Environment(\.look) private var look
@@ -490,17 +492,23 @@ struct LauncherSheetScaffold<Content: View, Footer: View>: View {
             }
             .padding(look.s(18))
             LauncherDivider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: look.s(18)) { content }
-                    .padding(look.s(18))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if scrolls {
+                ScrollView { column }
+                    .scrollDismissesKeyboard(.interactively)
+            } else {
+                column.frame(maxHeight: .infinity, alignment: .top)
             }
-            .scrollDismissesKeyboard(.interactively)
             footer
                 .padding(.horizontal, look.s(18))
                 .padding(.vertical, look.s(10))
         }
         .background(look.content)
+    }
+
+    private var column: some View {
+        VStack(alignment: .leading, spacing: look.s(18)) { content }
+            .padding(look.s(18))
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -585,7 +593,7 @@ enum LauncherFormat {
 
 extension GameProfile {
     var launcherVersionText: String {
-        let loaderName = loader.map { " · " + GeodeLoaders.title($0) } ?? ""
+        let loaderName = loader.map { " · " + JavaLoaders.title($0) } ?? ""
         switch engine {
         case .bedrockIPA: return version.isEmpty ? "No build chosen" : "Build " + version
         case .web: return WebBuild.versionText(id: version)

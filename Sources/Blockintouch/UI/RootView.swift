@@ -203,7 +203,7 @@ struct LauncherSidebar: View {
                             Text(page.title.uppercased()).font(look.font(16, .heavy))
                         }
                     }
-                    Text("BLOCKINTOUCH " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+                    Text("BLOCKINTOUCH " + AppBuild.short.uppercased())
                         .font(look.font(12, .medium, design: .monospaced))
                         .foregroundStyle(look.muted).lineLimit(1).minimumScaleFactor(0.7)
                         .padding(.horizontal, look.s(14)).padding(.vertical, look.s(10))

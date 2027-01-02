@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds Crystall (github.com/Nichtpio1/crystall-ios) as Blockintouch's Geode engine: its native
 # code as one dylib, its Java side, renderers and files, in one folder of Blockintouch.app.
-# Everything except tools/crystall/patches and the bridge is Crystall's own code and build steps.
+# Everything except tools/crystall/patches, the bridge and tools/touch-native is Crystall's own code and
+# build steps.
 #
 #   CRYSTALL_COMMIT=<sha> CRYSTALL_VERSION=1.0b147 CRYSTALL_ZERO_SHA256=<sha256> tools/crystall/build.sh
 #
@@ -45,6 +46,7 @@ git submodule update --init --recursive --depth 1 || git submodule update --init
 echo "== Blockintouch's patches and bridge"
 for patch in "$HERE"/patches/*.patch; do git apply --verbose "$patch"; done
 cp "$HERE/BlockintouchGeode.h" "$HERE/BlockintouchGeodeBridge.m" Natives/
+cp "$HERE/../touch-native/BITTouch.h" "$HERE/../touch-native/BITTouch.m" Natives/ # Blockintouch's touch controls
 
 # Crystall's Makefile stops without ldid, which only its packaging steps use (Xcode's codesign signs here)
 BUILD="$SRC/Natives/build"

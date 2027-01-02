@@ -1,8 +1,8 @@
 #!/bin/bash
 # Builds Amethyst (github.com/AngelAuraMC/Amethyst-iOS) as an embeddable payload for
 # Blockintouch.app: its native code as one dylib (AngelAuraAmethyst, with
-# tools/amethyst/BlockintouchBridge.m added and main() renamed), the renderer and LWJGL
-# libraries it ships, its Java jars, and the iOS arm64 Java runtimes it uses.
+# tools/amethyst/BlockintouchBridge.m and tools/touch-native added and main() renamed), the renderer and
+# LWJGL libraries it ships, its Java jars, and the iOS arm64 Java runtimes it uses.
 #
 #   AMETHYST_COMMIT=<sha> [AMETHYST_JRES="8 17 21 25"] tools/amethyst/build.sh
 #
@@ -97,6 +97,48 @@ set_target_properties(AngelAuraAmethyst PROPERTIES PREFIX "" SUFFIX "" OUTPUT_NA
   INSTALL_NAME_DIR "@executable_path" BUILD_WITH_INSTALL_NAME_DIR ON)
 EOF
 tail -8 "$CM"
+
+echo "== Patch: Blockintouch's touch controls (tools/touch-native, shared with Geode)"
+cp "$HERE/../touch-native/BITTouch.h" "$HERE/../touch-native/BITTouch.m" Natives/
+echo 'target_sources(AngelAuraAmethyst PRIVATE BITTouch.m)' >> "$CM"
+git apply --verbose <<'BITPATCH'
+diff --git a/Natives/SurfaceViewController.m b/Natives/SurfaceViewController.m
+index d8dc313..6024f27 100644
+--- a/Natives/SurfaceViewController.m
++++ b/Natives/SurfaceViewController.m
+@@ -17,6 +17,7 @@
+ #import "MinecraftResourceUtils.h"
+ #import "PLProfiles.h"
+ #import "SurfaceViewController.h"
++#import "BITTouch.h"
+ #import "TrackedTextField.h"
+ #import "UIKit+hook.h"
+ #import "ios_uikit_bridge.h"
+@@ -441,6 +442,7 @@ - (void)launchMinecraft {
+ }
+ 
+ - (void)loadCustomControls {
++    if (BITTouchTakesOver(self)) return; // Blockintouch's touch controls (BITTouch.m)
+     self.edgeGesture.enabled = YES;
+     [self.swipeableButtons removeAllObjects];
+     NSString *controlFile = [PLProfiles resolveKeyForCurrentProfile:@"defaultTouchCtrl"];
+diff --git a/Natives/input_bridge_v3.m b/Natives/input_bridge_v3.m
+index a79ffa8..4394548 100644
+--- a/Natives/input_bridge_v3.m
++++ b/Natives/input_bridge_v3.m
+@@ -557,6 +557,11 @@ void CallbackBridge_nativeSendMouseButton(int button, int action, int mods) {
+             if (mods == 0) {
+                 mods = getKeyModifiers(0, action);
+             }
++            // Blockintouch's controls sprint with Left Ctrl held, and Minecraft turns Ctrl + left click
++            // into a right click (for one-button mice): a left click carries no Ctrl.
++            if (button == GLFW_MOUSE_BUTTON_LEFT && getenv("BLOCKINTOUCH_TOUCH") != NULL) {
++                mods &= ~GLFW_MOD_CONTROL;
++            }
+ 
+             if (isUseStackQueueCall) {
+                 sendData(EVENT_TYPE_MOUSE_BUTTON, button, action, mods, 0);
+BITPATCH
 
 COMMON=(-DCMAKE_CROSSCOMPILING=true -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=aarch64
         -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0

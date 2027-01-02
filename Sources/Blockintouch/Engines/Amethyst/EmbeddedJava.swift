@@ -214,6 +214,8 @@ enum EmbeddedJava {
     /// Amethyst's own launcher UI (Forge installer, Modrinth modpacks, controls editor...).
     static func openLauncher() throws {
         try start()
+        // games started from there play the same controls
+        JavaTouch.prepare(engine: "Classic Java", home: home, instance: nil)
         let status = try load().openLauncher()
         guard status == 0 else { throw BlockintouchError.message("Amethyst's launcher couldn't open (\(status)).") }
     }

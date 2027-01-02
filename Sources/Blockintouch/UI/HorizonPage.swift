@@ -278,6 +278,9 @@ struct HorizonTouchPanel: View {
     var body: some View {
         let chosen = store.layout(store.settings.defaultLayout)
         LauncherPanel(title: "TOUCH CONTROLS") {
+            LauncherNote("For Horizon, Classic Java and Geode. Java (Web) keeps a layout for each installation.")
+            JavaTouchChoice()
+            LauncherDivider()
             TouchStylePicker()
             LauncherDivider()
             Text("Layout").font(look.font(19, .bold))

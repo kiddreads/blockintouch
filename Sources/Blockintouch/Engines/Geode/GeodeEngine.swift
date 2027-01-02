@@ -81,6 +81,7 @@ final class GeodeEngine: GameEngine {
         progress(TaskProgress(title: "Starting Minecraft \(profile.version)", detail: "Geode takes over the screen"))
         Log.notice(.engines, "Geode (Crystall \(EmbeddedGeode.coreVersion ?? "?")): launching \(versionID), renderer "
                    + (profile.options[GeodeRenderer.option] ?? "automatic"))
+        JavaTouch.prepare(engine: "Geode", home: EmbeddedGeode.home, instance: AppPaths.instance(profile))
         JITService.shared.prepareJavaLaunch()
         ClassicSession.begin(profile: profile, version: versionID, jit: JITService.shared.state)
         do {

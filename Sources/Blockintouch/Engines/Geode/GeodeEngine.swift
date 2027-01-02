@@ -76,11 +76,21 @@ final class GeodeEngine: GameEngine {
                    + (profile.options[GeodeRenderer.option] ?? "automatic"))
         JITService.shared.prepareJavaLaunch()
         ClassicSession.begin(profile: profile, version: versionID, jit: JITService.shared.state)
+        Self.quickPlay(profile)
         do {
             try EmbeddedGeode.launch()
         } catch {
+            Self.quickPlay(QuickPlay.stripped(profile))
             ClassicSession.cancel()
             throw error
+        }
+    }
+
+    /// Crystall's Java side opens the world or joins the server named in these. They outlast a
+    /// launch, so they are cleared when nothing was picked.
+    private static func quickPlay(_ profile: GameProfile) {
+        for (name, key) in [("CRYSTALL_QUICKPLAY", QuickPlay.worldKey), ("CRYSTALL_QUICKPLAY_SERVER", QuickPlay.serverKey)] {
+            if let value = profile.options[key] { setenv(name, value, 1) } else { unsetenv(name) }
         }
     }
 }

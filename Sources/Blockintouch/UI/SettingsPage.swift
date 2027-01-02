@@ -41,6 +41,7 @@ struct SettingsPage: View {
                 }
                 JITSettingsPanel()
                 LogsSettingsPanel()
+                UpdatePanel()
                 LauncherPanel(title: "SETUP") {
                     Button { model.showOnboarding() } label: { Label("Run setup again", systemImage: "sparkles") }
                         .buttonStyle(.chunky(.secondary, fill: true))

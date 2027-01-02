@@ -4,7 +4,7 @@ import Foundation
 
 enum ContentRules {
     /// Classic Java installs these loaders itself; Geode also forge and neoforge.
-    static let classicLoaders = ["fabric", "quilt"]
+    static let classicLoaders = ["fabric", "quilt", "forge", "neoforge"]
     static let modLoaderNames = ["fabric", "quilt", "forge", "neoforge"]
 
     /// What an installation's page offers. Java (Web) and Bedrock keep their content their own way.

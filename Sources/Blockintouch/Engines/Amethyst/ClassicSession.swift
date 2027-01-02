@@ -33,6 +33,8 @@ enum ClassicSession {
     struct Report {
         var title: String
         var message: String
+        /// The installation it was, for crash help.
+        var profileID: UUID?
     }
 
     private static var markerFile: URL { Log.directory.appendingPathComponent("classic-session.json") }
@@ -187,7 +189,12 @@ enum ClassicSession {
         guard let data = try? Data(contentsOf: markerFile) else { return nil }
         try? FileManager.default.removeItem(at: markerFile)
         guard let last = try? decoder.decode(Marker.self, from: data) else { return nil }
-        if last.status == .exited && last.failure == nil { return nil }
+        let instance = AppPaths.documents.appendingPathComponent(last.gameDirectory)
+        // Minecraft can write a crash report and still leave politely
+        if last.status == .exited && last.failure == nil && !CrashFiles.hasReport(instance, since: last.started) {
+            CrashFiles.forget(instance)
+            return nil
+        }
 
         let when = last.started.formatted(date: .abbreviated, time: .shortened)
         let session = "\"\(last.profile)\" \(last.version), started \(when)"
@@ -209,14 +216,19 @@ enum ClassicSession {
         Log.notice(.java, reason)
         if let jit = last.jit { Log.notice(.java, "JIT when Java started: " + jit) }
         write("Last lines of Java's output (\(last.folder)/latestlog.txt)", lines)
-        writeReports(since: last.started, gameDirectory: AppPaths.documents.appendingPathComponent(last.gameDirectory),
-                     home: last.home)
+        writeReports(since: last.started, gameDirectory: instance, home: last.home)
         if closedByPlayer { return nil }
         LaunchBreadcrumb.endedUnexpectedly(last.kind)
+        let profileID = UUID(uuidString: instance.lastPathComponent)
+        if let found = CrashFiles.examine(log: last.log, instance: instance, since: last.started, engine: last.kind) {
+            Log.notice(.java, "Crash help: \(found.kind.rawValue): \(found.message)")
+            return Report(title: found.title, message: "\(found.message)\n\n\(found.advice)", profileID: profileID)
+        }
         let final = lines.last.map { "\n\nLast line: " + String(Log.redact($0).prefix(200)) } ?? ""
         return Report(title: "Java closed unexpectedly",
                       message: "Minecraft \(last.version) didn’t close normally. \(String(reason.prefix(300)))\(final)\n\n"
-                          + "The details are in Blockintouch’s log.")
+                          + "The details are in Blockintouch’s log.",
+                      profileID: profileID)
     }
 
     /// The JVM's own crash file, Minecraft's crash report and the end of its log.

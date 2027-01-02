@@ -122,6 +122,7 @@ private struct LauncherPresentations: ViewModifier {
         case .webSettings(let profile): WebSettingsSheet(profile: profile)
         case .optifine(let profile): OptiFineSheet(profile: profile)
         case .jarReport(let batch, let profile): JarReportSheet(batch: batch, profile: profile)
+        case .extras(let sheet): ExtrasSheetView(sheet: sheet)
         }
     }
 }

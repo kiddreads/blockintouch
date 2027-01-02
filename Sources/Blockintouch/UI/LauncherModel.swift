@@ -150,12 +150,14 @@ final class LauncherModel: ObservableObject {
         log.append("Blockintouch ready. \(profileStore.profiles.count) installations, \(bedrock.builds.count) Bedrock builds.")
         if let report = ClassicSession.recover() {
             log.append(report.title)
-            alert = LauncherAlert(title: report.title, message: report.message, actions: [
-                .init(title: "OK"),
-                .init(title: "Share log") { [weak self] in
-                    self?.sheet = .share(Log.directory.appendingPathComponent("blockintouch.log"))
-                },
-            ])
+            var actions: [LauncherAlert.Action] = [.init(title: "OK")]
+            if let profile = profileStore.profiles.first(where: { $0.id == report.profileID }) {
+                actions.append(.init(title: "Crash help") { [weak self] in self?.open(.crash(profile.id)) })
+            }
+            actions.append(.init(title: "Share log") { [weak self] in
+                self?.sheet = .share(Log.directory.appendingPathComponent("blockintouch.log"))
+            })
+            alert = LauncherAlert(title: report.title, message: report.message, actions: actions)
         }
         reportLoaderInstall()
         PackInstaller.removeLeftovers()

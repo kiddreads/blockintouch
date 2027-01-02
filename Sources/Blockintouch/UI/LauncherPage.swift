@@ -83,6 +83,8 @@ enum LauncherSheet: Identifiable {
     case optifine(GameProfile)
     /// What converting .jar mods into a Horizon installation gave.
     case jarReport(JarBatch, GameProfile)
+    /// Worlds, servers, skins and the other tools (Extras/).
+    case extras(ExtrasSheet)
 
     var id: String {
         switch self {
@@ -97,6 +99,7 @@ enum LauncherSheet: Identifiable {
         case .webSettings(let profile): "web:" + profile.id.uuidString
         case .optifine(let profile): "optifine:" + profile.id.uuidString
         case .jarReport(let batch, _): "jars:" + batch.id.uuidString
+        case .extras(let sheet): "extras:" + sheet.id
         }
     }
 }

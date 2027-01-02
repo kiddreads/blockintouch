@@ -59,9 +59,11 @@ struct ProfilesPage: View {
             HStack(spacing: look.s(10)) {
                 action("Edit", "slider.horizontal.3") { model.sheet = .editor(profile, profile.engine) }
                 action("Copy", "plus.square.on.square") { model.duplicate(profile) }
-                action("Worlds", "globe.americas.fill") {
-                    model.select(profile)
-                    model.page = .content
+                if !profile.hasTools {
+                    action("Worlds", "globe.americas.fill") {
+                        model.select(profile)
+                        model.page = .content
+                    }
                 }
                 Button { model.confirmDelete(profile) } label: {
                     LauncherAssetImage(file: LauncherArt.trash, pixel: true, fallback: "trash.fill")
@@ -70,6 +72,7 @@ struct ProfilesPage: View {
                 .buttonStyle(.chunkyDestructive)
                 .accessibilityLabel("Delete " + profile.name)
             }
+            if profile.hasTools { InstallationTools(profile: profile) }
         }
     }
 

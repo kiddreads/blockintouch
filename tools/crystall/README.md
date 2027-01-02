@@ -20,6 +20,7 @@ screen, installers. Blockintouch adds only:
 | `patches/0006` | Minecraft 26.4 and later always get Crystall Metal on Automatic (OpenGL on iOS can't draw their chunks, even with Sodium or Iris there), and Blockintouch learns which mods wait for it |
 | `build.sh` (Geode shader) | packs `mods/crystall-shader` (the Crystall shader, GPL-3.0) unchanged as `Geode/Geode shader.zip`, with its licence and credit |
 | `build.sh`, `package.sh` | build the payload, put it into the app |
+| `../swordblock/` | the sword-block button for Minecraft 1.8.9 and older, built into Geode and Classic Java |
 
 ## Geode shader
 

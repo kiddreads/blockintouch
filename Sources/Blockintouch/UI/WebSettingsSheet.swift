@@ -91,6 +91,9 @@ struct WebSettingsSheet: View {
                 ChunkyToggle(title: "Tap to place, hold to mine", detail: "Off: tap to mine or hit, hold to use. Not used with crosshair aiming.", isOn: $store.settings.tapUses)
                 ChunkyToggle(title: "Haptics", isOn: $store.settings.haptics)
                 ChunkyToggle(title: "Hide buttons with a keyboard or controller", isOn: $store.settings.hideWithHardware)
+                ChunkyToggle(title: "Block button (1.8 and older)",
+                             detail: "Beside Attack while you play. The web version can’t see what you’re holding, so it shows without a sword too.",
+                             isOn: $options.blockButton)
             }
             LauncherDivider()
             ChunkyToggle(title: "Controller support",

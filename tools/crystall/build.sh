@@ -45,6 +45,9 @@ git submodule update --init --recursive --depth 1 || git submodule update --init
 echo "== Blockintouch's patches and bridge"
 for patch in "$HERE"/patches/*.patch; do git apply --verbose "$patch"; done
 cp "$HERE/BlockintouchGeode.h" "$HERE/BlockintouchGeodeBridge.m" Natives/
+# the sword-block button for 1.8.9 and older, shared with Classic Java (tools/swordblock)
+cp "$HERE/../swordblock/BlockintouchSwordBlock.m" Natives/
+echo 'target_sources(Crystall PRIVATE BlockintouchSwordBlock.m)' >> Natives/CMakeLists.txt
 
 # Crystall's Makefile stops without ldid, which only its packaging steps use (Xcode's codesign signs here)
 BUILD="$SRC/Natives/build"
@@ -67,6 +70,8 @@ rm -f "$BUILD/libawt_headless.dylib"
 for name in start java_main launch download set_account select_profile run_installer; do
   nm -gU "$BUILD/Crystall.dylib" | grep " _bit_cry_$name\$" >/dev/null || { echo "bridge symbol bit_cry_$name missing"; exit 1; }
 done
+
+nm -gU "$BUILD/Crystall.dylib" | grep ' _Java_com_blockintouch_sword_SwordAgent_held$' >/dev/null || { echo "sword block symbols missing"; exit 1; }
 
 echo "== Crystall Metal"
 bash scripts/metal_engine.sh "$BUILD" "$SDK"
@@ -101,6 +106,7 @@ if [ -f depends/imgui-ios/libimgui-java64.dylib ]; then cp depends/imgui-ios/lib
 cp -R JavaApp/libs/others/. "$APP/libs/"
 cp JavaApp/build/*.jar JavaApp/build/lwjgl-cleanroom.zip "$APP/libs/"
 cp JavaApp/build/mods/crystall-servers.jar "$APP/servers/"
+"$HERE/../swordblock/build-agent.sh" "$BOOTJDK" "$APP/libs/blockintouch-sword.jar"
 cp -R JavaApp/libs/caciocavallo/. "$APP/libs_caciocavallo/"
 cp -R JavaApp/libs/caciocavallo17/. "$APP/libs_caciocavallo17/"
 # Minecraft 26.x asks for these at start; Blockintouch's classic engine doesn't have them

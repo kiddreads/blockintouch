@@ -169,6 +169,7 @@ BITPATCH
 
 echo "== Patch: Amethyst's executable becomes a dylib with Blockintouch's entry points"
 cp "$HERE/BlockintouchBridge.m" Natives/BlockintouchBridge.m
+cp "$HERE/../swordblock/BlockintouchSwordBlock.m" Natives/
 CM=Natives/CMakeLists.txt
 grep -q '^add_executable(AngelAuraAmethyst' "$CM"
 sed -i '' 's/^add_executable(AngelAuraAmethyst/add_library(AngelAuraAmethyst SHARED/' "$CM"
@@ -176,7 +177,7 @@ perl -0pi -e 's/set_target_properties\(AngelAuraAmethyst PROPERTIES.*?\)\n//s' "
 cat >> "$CM" <<'EOF'
 
 # Blockintouch: embedded as a dylib at the root of Blockintouch.app (BUNDLE_PATH/AngelAuraAmethyst)
-target_sources(AngelAuraAmethyst PRIVATE BlockintouchBridge.m)
+target_sources(AngelAuraAmethyst PRIVATE BlockintouchBridge.m BlockintouchSwordBlock.m)
 set_source_files_properties(main.m PROPERTIES COMPILE_DEFINITIONS "main=amethyst_app_main")
 set_target_properties(AngelAuraAmethyst PROPERTIES PREFIX "" SUFFIX "" OUTPUT_NAME AngelAuraAmethyst
   INSTALL_NAME_DIR "@executable_path" BUILD_WITH_INSTALL_NAME_DIR ON)
@@ -205,6 +206,7 @@ file "$BUILD/AngelAuraAmethyst"
 nm -gU "$BUILD/AngelAuraAmethyst" | grep -E ' _bit_ame_' || { echo "bridge symbols missing"; exit 1; }
 nm -gU "$BUILD/AngelAuraAmethyst" | grep ' _bit_ame_run_installer$' >/dev/null || { echo "installer entry missing"; exit 1; }
 nm -gU "$BUILD/AngelAuraAmethyst" | grep ' _bit_ame_java_main$' >/dev/null || { echo "Java's main() entry missing"; exit 1; }
+nm -gU "$BUILD/AngelAuraAmethyst" | grep ' _Java_com_blockintouch_sword_SwordAgent_held$' >/dev/null || { echo "sword block symbols missing"; exit 1; }
 
 echo "== Java (launcher.jar, lwjgl.jar, patchjna_agent.jar)"
 make -C JavaApp -j"$JOBS" BOOTJDK="$BOOTJDK"
@@ -216,6 +218,7 @@ cp -R Natives/resources/Frameworks/. "$OUT/Frameworks/"
 cp "$BUILD"/*.dylib "$OUT/Frameworks/"
 cp -R JavaApp/libs/others/. "$OUT/libs/"
 cp JavaApp/build/*.jar "$OUT/libs/"
+"$HERE/../swordblock/build-agent.sh" "$BOOTJDK" "$OUT/libs/blockintouch-sword.jar"
 cp -R JavaApp/libs/caciocavallo/. "$OUT/libs_caciocavallo/"
 cp -R JavaApp/libs/caciocavallo17/. "$OUT/libs_caciocavallo17/"
 cp Natives/resources/en.lproj/Localizable.strings "$OUT/en.lproj/"

@@ -37,6 +37,8 @@ struct GeodeSheet: View {
                              isOn: $settings.withoutJIT)
             }
             LauncherPanel(title: "CONTROLS") {
+                SwordBlockToggle()
+                LauncherDivider()
                 pageButton("Touch layouts", "hand.tap.fill", .controls)
                 pageButton("Controller buttons", "gamecontroller.fill", .controller)
                 LauncherNote("These open Geode’s own pages. Keyboard and mouse work as they are.")

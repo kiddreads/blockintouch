@@ -32,7 +32,7 @@ Blockintosh: profiles, builds, worlds and content, accounts, rebuilt with a chun
   StikDebug or SideStore. Beta, off by default (Classic Java setup); otherwise it hands off to the Amethyst app.
   Amethyst's GPL-3.0 code is combined with Blockintouch under AGPL-3.0 section 13; its licence and
   third-party notices ship in the app (`Amethyst-LICENSE.txt`, `Amethyst-NOTICE.txt`).
-- **Java — Flame**: the separate [FlameLauncher BT](https://github.com/kiddreads/FlameLauncher/releases/tag/bt-1) app.
+- **Java — Flame**: the separate [FlameLauncher BT](https://github.com/kiddreads/FlameLauncher/releases/latest) app.
   **Based on FlameLauncher for iOS by Donghyun Yang and contributors, AGPL-3.0**; it is a modified version, not the
   original, and not endorsed by them. Play opens it with the installation's Minecraft version, mod loader and JIT or
   interpreter choice (no JIT, much slower, up to 1.21.11), through the `flamelauncherbt://` links in its

@@ -6,7 +6,7 @@ import Foundation
 
 enum FlameLink {
     static let scheme = "flamelauncherbt"
-    static let releasePage = "https://github.com/kiddreads/FlameLauncher/releases/tag/bt-1"
+    static let releasePage = "https://github.com/kiddreads/FlameLauncher/releases/latest"
     /// Blockintouch's own scheme, for Flame's answers.
     static let returnScheme = "blockintouch"
     /// The mod loaders Flame has (no OptiFine).

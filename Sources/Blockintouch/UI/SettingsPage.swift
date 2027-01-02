@@ -64,6 +64,7 @@ struct SettingsPage: View {
                     Text("Version " + AppBuild.full).font(look.font(15)).foregroundStyle(look.muted)
                 }
             }
+            if let warning = DeviceAdvice.current { LauncherNote(warning) }
             LauncherNote("Free software under AGPL-3.0, with no warranty. Its look and ideas come from Blockintosh.")
             credit("Blockintosh", "AGPL-3.0 · the launcher this is rebuilt from", "https://github.com/multision/BedrockOnMacOS")
             credit("Horizon", "LGPL-3.0 · the native Java engine", "https://github.com/horizon-rust/horizon")

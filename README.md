@@ -33,6 +33,12 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
 Blockintosh project. You need your own Minecraft licences. Licensed AGPL-3.0 (see LICENSE); it reuses
 Blockintosh UI code (AGPL-3.0).
 
+## Devices
+
+Any iPhone or iPad with iOS or iPadOS 17 or later can try it. We recommend at least 3 GB of memory and an iPhone 15 or
+newer, or an iPad with an A16, A17 Pro or M1 and later. Below that the app says so once and still lets you play. Some
+features need more: making a pairing file on the device needs iOS 27, and built-in JIT needs iOS 17.4.
+
 ## Java (Web)
 
 - **Your file only.** Import your own build in Versions. Its own loader runs unmodified; large built-in

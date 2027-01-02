@@ -485,7 +485,7 @@ struct MorePage: View {
                 ForEach([LauncherPage.library, .mods, .builds, .horizon, .activity, .settings]) { page in
                     Button {
                         if page == .builds { model.edition = .bedrock }
-                        if page == .horizon || page == .mods { model.edition = .java }
+                        if page == .horizon { model.edition = .java }
                         model.page = page
                     } label: {
                         HStack(spacing: look.s(14)) {

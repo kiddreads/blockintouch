@@ -7,7 +7,7 @@ extension LauncherImport {
     var jarTarget: (profile: GameProfile, world: String?)? {
         switch self {
         case .content(let profile) where profile.engine == .horizon: (profile, nil)
-        case .mods(let profile, let world, _): (profile, world)
+        case .mods(let profile, let world, _) where profile.engine == .horizon: (profile, world)
         default: nil
         }
     }

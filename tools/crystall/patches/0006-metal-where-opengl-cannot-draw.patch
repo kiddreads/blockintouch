@@ -1,16 +1,17 @@
 --- a/Natives/JavaLauncher.m
 +++ b/Natives/JavaLauncher.m
-@@ -572,6 +572,31 @@
+@@ -572,6 +572,32 @@
      return nil;
  }
  
-+// Blockintouch: chooses Crystall Metal for the selected profile where OpenGL cannot draw the chunks, whatever mods there are (on
++// Blockintouch: chooses Crystall Metal for the selected profile where OpenGL cannot draw: from 26.4 the chunks, and in 26.3 the
++// shaders, which come back from SPIR-V in a form iOS's OpenGL ES 3.0 rejects (terrain, entities, text), whatever mods there are (on
 +// "auto" useMetalMod leaves it to OpenGL when Sodium or Iris is there). Returns the mods useMetalMod will then set aside.
 +NSArray<NSString *> *BITGeodeChooseRenderer(NSDictionary *launchTarget) {
 +    NSMutableDictionary *profile = (NSMutableDictionary *)PLProfiles.current.selectedProfile;
 +    NSString *version = launchTarget[@"inheritsFrom"] ?: launchTarget[@"id"];
 +    MetalWay way = metalWay(launchTarget);
-+    if (way == MetalWayAgent && chunksNeedTexelBuffers(version) && [[PLProfiles resolveKeyForCurrentProfile:@"renderer"] isEqual:@"auto"]) {
++    if (way == MetalWayAgent && (chunksNeedTexelBuffers(version) || [version compare:@"26.3" options:NSNumericSearch] != NSOrderedAscending) && [[PLProfiles resolveKeyForCurrentProfile:@"renderer"] isEqual:@"auto"]) {
 +        profile[@"renderer"] = @ RENDERER_NAME_METAL;
 +        [PLProfiles.current save];
 +    }

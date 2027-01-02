@@ -1,0 +1,14 @@
+diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
+index 36c02a0..6f4f2f5 100644
+--- a/Natives/JavaLauncher.m
++++ b/Natives/JavaLauncher.m
+@@ -1030,7 +1030,8 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+ 
+     // Java 8's optimizing compiler can ask for 128 MB at once under that mapping, which ends the game. Where that
+     // happened (CrystallCrashHelp keeps it), only the quick compiler works from then on
+-    if (java8Mirrored && !launchJar && getPrefBool(@"internal.java8_quick")) {
++    // Blockintouch: from the first start on. It happened in every start tried, within the first second.
++    if (java8Mirrored && !launchJar) {
+         NSLog(@"[JavaLauncher] Java 8 uses its quick compiler only");
+         margv[++margc] = "-XX:TieredStopAtLevel=1";
+     }

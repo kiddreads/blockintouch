@@ -96,11 +96,11 @@ enum GeodeRenderer: String, CaseIterable, Identifiable {
 
     static let option = "geodeRenderer"
 
-    /// From 26.4 on, only Crystall Metal can draw the world on iOS: the game's chunks need texel
-    /// buffers, which its OpenGL doesn't have (Crystall's chunksNeedTexelBuffers).
+    /// From 26.3 on, only Crystall Metal can draw the world on iOS: its OpenGL rejects the shaders
+    /// 26.3 makes, and the chunks of 26.4 need texel buffers, which it doesn't have.
     static func metalOnly(_ version: String) -> Bool {
         let parts = version.split(separator: ".").prefix(2).map { Int($0.prefix { $0.isNumber }) ?? 0 }
-        return parts.count == 2 && (parts[0], parts[1]) >= (26, 4)
+        return parts.count == 2 && (parts[0], parts[1]) >= (26, 3)
     }
 
     /// What to know about a version before choosing, nil for most.
@@ -108,7 +108,7 @@ enum GeodeRenderer: String, CaseIterable, Identifiable {
         guard version.hasPrefix("26.") else { return nil }
         if metalOnly(version) {
             return "Minecraft \(version) needs Crystall Metal, so Automatic uses it. With OpenGL the world can’t be drawn and the game may close. "
-                + "Shader packs don’t work with 26.4 yet."
+                + (version.hasPrefix("26.3") ? "Shader packs work with it." : "Shader packs don’t work with 26.4 yet.")
         }
         return "Shader packs work with Crystall Metal in 26.1 to 26.3."
     }
@@ -128,7 +128,7 @@ enum GeodeRenderer: String, CaseIterable, Identifiable {
         switch self {
         case .automatic: "Picks what suits the version and its mods. Start with this."
         case .metal: "Draws straight with Metal: the fastest. Sodium, Iris and mods that need them wait while it’s on, and come back with another renderer."
-        case .mobileGlues: "OpenGL on top of Metal, for 1.17 to 26.3. The one for Sodium and Iris."
+        case .mobileGlues: "OpenGL on top of Metal, for 1.17 to 26.2. The one for Sodium and Iris."
         case .angle: "OpenGL through ANGLE, for 1.17 to 1.21.5."
         case .gl4es: "For old versions, up to 1.16.5."
         case .zink: "Desktop OpenGL through Vulkan. Works with the most mods, slower."

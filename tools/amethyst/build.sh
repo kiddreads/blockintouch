@@ -82,6 +82,27 @@ index ee1f40f..4cfe65a 100644
  
 BITPATCH
 
+echo "== Patch: Java 8 uses its quick compiler only where code memory is mirrored (iOS 26 and later)"
+git apply --verbose <<'BITPATCH'
+diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
+index abc38cb..892bbd9 100644
+--- a/Natives/JavaLauncher.m
++++ b/Natives/JavaLauncher.m
+@@ -280,6 +280,12 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+     NSString *libjlipath8 = [NSString stringWithFormat:@"%@/lib/jli/libjli.dylib", javaHome]; // java 8
+     NSString *libjlipath11 = [NSString stringWithFormat:@"%@/lib/libjli.dylib", javaHome]; // java 11+
+     BOOL isJava8 = [fm fileExistsAtPath:libjlipath8];
++    // Blockintouch: with the mirrored code cache, Java 8's optimizing compiler (C2) mixes up its two addresses: it asks for
++    // 128 MB at once (the distance between them) and Java ends in the first second. The quick compiler (C1) is fine.
++    // The profile's own flags come later and win.
++    if (@available(iOS 26.0, *)) {
++        if (isJava8) margv[++margc] = "-XX:TieredStopAtLevel=1";
++    }
+     setenv("INTERNAL_JLI_PATH", (isJava8 ? libjlipath8 : libjlipath11).UTF8String, 1);
+     void* libjli = dlopen(getenv("INTERNAL_JLI_PATH"), RTLD_GLOBAL);
+ 
+BITPATCH
+
 echo "== Patch: Amethyst's executable becomes a dylib with Blockintouch's entry points"
 cp "$HERE/BlockintouchBridge.m" Natives/BlockintouchBridge.m
 CM=Natives/CMakeLists.txt

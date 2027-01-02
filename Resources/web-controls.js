@@ -294,6 +294,7 @@ const toggled = new Set();
 function setHardware(on) {
     if (hardware === on) return;
     hardware = on;
+    if (on) dropBlock();
     redraw();
 }
 
@@ -484,7 +485,39 @@ function redraw() {
         label(node, "pause");
         items.push({ kind: "button", action: "pause", f, node });
     }
+    // Swords block up to 1.8.9. The page can't see what is held, so the button stays while playing.
+    if (CFG.blockButton && MINOR <= 8 && available("block")) {
+        const attack = items.find(i => i.action === "attack" && !i.tray);
+        const f = blockFrame(attack && attack.f);
+        const node = box("b", f);
+        label(node, "block");
+        node.style.opacity = attack ? attack.node.style.opacity : T.opacity;
+        items.push({ kind: "button", action: "block", f, node });
+    }
     setTray(trayOpen);
+}
+/** Beside Attack if there is room, else the nearest spot that covers nothing. Without an Attack button,
+ *  on the right (left-handed: the left). */
+function blockFrame(attack) {
+    const width = window.innerWidth, height = window.innerHeight, gap = 8;
+    const side = attack ? attack.w : frameOf({ kind: "button", x: 0.5, y: 0.5, size: 0.12 }).w;
+    const near = attack || { x: T.leftHanded ? gap : width - side - gap, y: height * 0.45, w: side, h: side };
+    const taken = items.filter(i => !i.tray).map(i => i.f).concat(gameHotbar(width, height));
+    const at = (x, y) => ({ x, y, w: side, h: side });
+    const free = f => f.x >= 0 && f.y >= 0 && f.x + side <= width && f.y + side <= height
+        && !taken.some(t => f.x < t.x + t.w && t.x < f.x + side && f.y < t.y + t.h && t.y < f.y + side);
+    const beside = [at(near.x - side - gap, near.y), at(near.x, near.y - side - gap),
+        at(near.x + near.w + gap, near.y), at(near.x, near.y + near.h + gap)];
+    if (!attack) beside.unshift(at(near.x, near.y));
+    let best = beside.find(free), nearest = Infinity;
+    if (best) return best;
+    for (let y = 0; y + side <= height; y += 8) {
+        for (let x = 0; x + side <= width; x += 8) {
+            const distance = Math.hypot(x - near.x, y - near.y);
+            if (distance < nearest && free(at(x, y))) { best = at(x, y); nearest = distance; }
+        }
+    }
+    return best || at(near.x, near.y);
 }
 
 function mount() {
@@ -504,13 +537,14 @@ function mount() {
 const fingers = new Map();
 // action: the game's name for its key (TouchAction.mapping without "key.")
 const ACTION_KEYS = { jump: "jump", sneak: "sneak", flyDown: "sneak", sprint: "sprint", attack: "attack", use: "use",
+    block: "use",
     inventory: "inventory", drop: "drop", swapOffhand: "swapOffhand", pickBlock: "pickItem", chat: "chat",
     command: "command", perspective: "togglePerspective", playerList: "playerlist", screenshot: "screenshot",
     advancements: "advancements", social: "otherPlayers", friends: "friends", quickActions: "quickActions",
     cinematic: "smoothCamera", highlightPlayers: "spectatorOutlines", spectatorEffects: "toggleSpectatorShaderEffects" };
 // radialMenu and the like have no key at all
 const KEYLESS = ["pause", "more", "hotbarPrevious", "hotbarNext"];
-const HOLDS = ["jump", "flyDown", "attack", "use", "playerList", "highlightPlayers"];
+const HOLDS = ["jump", "flyDown", "attack", "use", "block", "playerList", "highlightPlayers"];
 const TOGGLES = ["sneak", "sprint"];
 const DOUBLE_TAP = 350;
 let sneakTapped = -Infinity, pushedForward = -Infinity;
@@ -567,15 +601,25 @@ function buttonUp(finger, cancelled) {
     if (finger.node) finger.node.classList.remove("on");
     if (finger.code) release(finger.code);
     showLatched();
-    if (finger.code || TOGGLES.includes(action) || !action || cancelled) return;
+    if (finger.code || HOLDS.includes(action) || TOGGLES.includes(action) || !action || cancelled) return;
     if (action === "back") tap("Escape");
     else if (action === "keyboard") openKeyboard();
     else if (action === "pause") pauseGame();
-    else if (action === "hotbarPrevious") wheel(-100);
-    else if (action === "hotbarNext") wheel(100);
+    else if (action === "hotbarPrevious") { dropBlock(); wheel(-100); }
+    else if (action === "hotbarNext") { dropBlock(); wheel(100); }
     else if (action === "more") setTray(!trayOpen);
     else if (action === "chat" || action === "command") { tap(codeFor(action)); chatOpen = true; openKeyboard(); }
     else tap(codeFor(action));
+}
+
+/** Lets go of Block under a finger still on it: another slot was picked, or the button went away. */
+function dropBlock() {
+    for (const finger of fingers.values()) {
+        if (finger.action !== "block" || !finger.code) continue;
+        release(finger.code);
+        finger.code = null;
+        finger.node.classList.remove("on");
+    }
 }
 
 /** Holds exactly `wanted` out of what this finger held before. */
@@ -672,6 +716,7 @@ function began(touch) {
         } else if (item.kind === "hotbar") {
             finger.slot = slotAt(item.f, x);
             haptic();
+            dropBlock();
             tap("Digit" + finger.slot);
             // held still on its slot: drop, and keep the key down so the game can repeat
             finger.timer = nativeSetTimeout(() => {
@@ -723,8 +768,9 @@ function moved(touch) {
         finger.code = null;
         finger.slot = slot;
         haptic();
+        dropBlock();
         tap("Digit" + slot);
-    } else if (finger.kind === "look" || (finger.kind === "button" && (finger.action === "attack" || finger.action === "use"))) {
+    } else if (finger.kind === "look" || (finger.kind === "button" && ["attack", "use", "block"].includes(finger.action))) {
         look(dx * 2.2 * T.sensitivity, dy * 2.2 * T.sensitivity * (T.invertY ? -1 : 1));
     } else if (finger.kind === "cursor" && finger.moved && !finger.consumed) {
         if (!finger.dragging) {
@@ -806,6 +852,7 @@ if (ui) {
     }
     Object.defineProperty(Navigator.prototype, "maxTouchPoints", { configurable: true, get: () => 0 });
     window.addEventListener("resize", redraw);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) dropBlock(); });
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount, { once: true });
     else mount();
 }

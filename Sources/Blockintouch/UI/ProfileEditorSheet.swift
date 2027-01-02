@@ -591,6 +591,7 @@ struct ClassicJavaHelpSheet: View {
                     LauncherNote("Amethyst’s Java \(EmbeddedJava.runtimes.map(String.init).joined(separator: ", ")), LWJGL and renderers are part of this build. "
                                  + "Play downloads your version from Mojang (Fabric and Quilt too), then the game takes over the screen. "
                                  + "Quitting Minecraft closes Blockintouch. Untested on iPad yet.")
+                    SwordBlockToggle()
                     LauncherStep(number: 1, title: "Enable JIT for Blockintouch",
                                  detail: "In StikDebug (or SideStore) with its VPN on. On iPadOS 26 and later, long-press Blockintouch in StikDebug, "
                                  + "tap Assign Script and pick Java/UniversalJIT26.js in Blockintouch’s files.", done: jit)

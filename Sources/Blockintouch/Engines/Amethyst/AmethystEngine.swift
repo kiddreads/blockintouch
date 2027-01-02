@@ -83,6 +83,7 @@ final class AmethystEngine: GameEngine {
         guard EmbeddedJava.jitEnabled else {
             throw BlockintouchError.message("JIT turned off before Java could start. Press Play again.")
         }
+        SwordBlock.prepare(versionID: versionID, store: EmbeddedJava.gameStore, libs: Bundle.main.bundlePath + "/libs")
         progress(TaskProgress(title: "Starting Minecraft \(profile.version)", detail: "Java takes over the screen"))
         Log.notice(.engines, "Classic Java: launching \(versionID) (\(EmbeddedJava.runtimes.map(String.init).joined(separator: ", ")))")
         JITService.shared.prepareJavaLaunch()

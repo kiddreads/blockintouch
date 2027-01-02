@@ -19,6 +19,7 @@ screen, installers. Blockintouch adds only:
 | `patches/0005` | download errors and a failed start go to Blockintouch; a download can't finish early |
 | `patches/0006` | Minecraft 26.4 and later always get Crystall Metal on Automatic (OpenGL on iOS can't draw their chunks, even with Sodium or Iris there), and Blockintouch learns which mods wait for it |
 | `build.sh`, `package.sh` | build the payload, put it into the app |
+| `../swordblock/` | the sword-block button for Minecraft 1.8.9 and older, built into Geode and Classic Java |
 
 Crystall's account check (a Microsoft account that owns Minecraft) is unchanged, and the bridge
 refuses anything else.

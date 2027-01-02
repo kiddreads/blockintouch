@@ -157,7 +157,7 @@ jobs:
         id: ame
         shell: bash
         run: |
-          echo "key=amethyst-ios-${AMETHYST_COMMIT}-jre$(echo $AMETHYST_JRES | tr ' ' '-')-$(cat tools/amethyst/build.sh tools/amethyst/BlockintouchBridge.m | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          echo "key=amethyst-ios-${AMETHYST_COMMIT}-jre$(echo $AMETHYST_JRES | tr ' ' '-')-$(cat tools/amethyst/build.sh tools/amethyst/BlockintouchBridge.m $(find tools/swordblock -type f ! -path '*/test/*' | LC_ALL=C sort) | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - name: Cache the built payload
         id: cache
         uses: actions/cache@v4
@@ -202,7 +202,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: out/crystall
-          key: geode-ios-${{ env.CRYSTALL_COMMIT }}-${{ env.CRYSTALL_VERSION }}-${{ hashFiles('tools/crystall/**', '!tools/crystall/README.md', '!tools/crystall/package.sh') }}
+          key: geode-ios-${{ env.CRYSTALL_COMMIT }}-${{ env.CRYSTALL_VERSION }}-${{ hashFiles('tools/crystall/**', '!tools/crystall/README.md', '!tools/crystall/package.sh', 'tools/swordblock/**', '!tools/swordblock/test/**') }}
       - name: JDK 8 (Crystall's Java classes)
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/setup-java@v4
@@ -327,7 +327,7 @@ jobs:
         id: ame
         shell: bash
         run: |
-          echo "key=amethyst-ios-${AMETHYST_COMMIT}-jre$(echo $AMETHYST_JRES | tr ' ' '-')-$(cat tools/amethyst/build.sh tools/amethyst/BlockintouchBridge.m | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          echo "key=amethyst-ios-${AMETHYST_COMMIT}-jre$(echo $AMETHYST_JRES | tr ' ' '-')-$(cat tools/amethyst/build.sh tools/amethyst/BlockintouchBridge.m $(find tools/swordblock -type f ! -path '*/test/*' | LC_ALL=C sort) | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - name: Amethyst payload from the amethyst job
         uses: actions/cache/restore@v4
         with:
@@ -339,7 +339,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: out/crystall
-          key: geode-ios-${{ env.CRYSTALL_COMMIT }}-${{ env.CRYSTALL_VERSION }}-${{ hashFiles('tools/crystall/**', '!tools/crystall/README.md', '!tools/crystall/package.sh') }}
+          key: geode-ios-${{ env.CRYSTALL_COMMIT }}-${{ env.CRYSTALL_VERSION }}-${{ hashFiles('tools/crystall/**', '!tools/crystall/README.md', '!tools/crystall/package.sh', 'tools/swordblock/**', '!tools/swordblock/test/**') }}
       - name: Amethyst's images into the asset catalog
         shell: bash
         run: |

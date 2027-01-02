@@ -78,6 +78,7 @@ final class GeodeEngine: GameEngine {
         guard !JITService.wants(profile) || EmbeddedGeode.jitEnabled else {
             throw BlockintouchError.message("JIT turned off before Java could start. Press Play again.")
         }
+        SwordBlock.prepare(versionID: versionID, store: store, libs: EmbeddedGeode.folder + "/libs")
         progress(TaskProgress(title: "Starting Minecraft \(profile.version)", detail: "Geode takes over the screen"))
         Log.notice(.engines, "Geode (Crystall \(EmbeddedGeode.coreVersion ?? "?")): launching \(versionID), renderer "
                    + (profile.options[GeodeRenderer.option] ?? "automatic"))

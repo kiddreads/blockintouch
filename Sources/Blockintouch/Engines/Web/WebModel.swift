@@ -77,6 +77,8 @@ struct WebOptions: Codable, Equatable, Sendable {
     var gameControls = false
     /// Blockintouch maps game controllers; off leaves them to the build.
     var mapController = true
+    /// A Block button beside Attack, for the 1.8 and 1.5 builds, where swords block.
+    var blockButton = true
     /// 0 keeps the game's own setting.
     var renderDistance = 0
     var maxFps = 0
@@ -103,6 +105,7 @@ struct WebOptions: Codable, Equatable, Sendable {
         }
         get(.gameControls, &gameControls)
         get(.mapController, &mapController)
+        get(.blockButton, &blockButton)
         get(.renderDistance, &renderDistance)
         get(.maxFps, &maxFps)
         servers = (try? c.decode(LossyArray<WebServer>.self, forKey: .servers).elements) ?? []

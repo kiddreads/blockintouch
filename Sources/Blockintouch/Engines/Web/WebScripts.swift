@@ -56,11 +56,12 @@ enum WebScripts {
             "blockFiles": !options.allowFiles,
             "ownControls": options.gameControls,
             "gamepad": options.mapController,
+            "blockButton": options.blockButton,
             "fps": options.showStats,
             "icons": options.gameControls ? [String: String]()
                 : style == nil ? icons : icons.merging(TouchPixelArt.webIcons) { _, pixel in pixel },
             "pixelStyle": style?.rawValue ?? "",
-            "titles": Dictionary(uniqueKeysWithValues: TouchAction.allCases.map { ($0.rawValue, $0.title) }),
+            "titles": Dictionary(uniqueKeysWithValues: TouchAction.allCases.map { ($0.rawValue, $0.title) } + [("block", "Block")]),
             "touch": [
                 "style": touch.style.rawValue,
                 "accent": touch.accent ?? hex((LauncherAccent(rawValue: themeName) ?? .green).face),
@@ -103,6 +104,7 @@ enum WebScripts {
     @MainActor
     private static let icons: [String: String] = {
         var names = Dictionary(uniqueKeysWithValues: TouchAction.allCases.map { ($0.rawValue, $0.symbol) })
+        names["block"] = "shield.fill"
         names["back"] = "chevron.backward"
         names["keyboard"] = "keyboard"
         names["up"] = "chevron.up"

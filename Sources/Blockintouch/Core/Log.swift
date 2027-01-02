@@ -186,11 +186,7 @@ enum Log {
 
     // MARK: - App start
 
-    static var appVersion: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "development"
-        return "\(version) (\(info?["CFBundleVersion"] as? String ?? "?"))"
-    }
+    static var appVersion: String { AppBuild.full }
 
     /// Once per process: a header line, then a look at how the last launch ended.
     static func appStarted() {

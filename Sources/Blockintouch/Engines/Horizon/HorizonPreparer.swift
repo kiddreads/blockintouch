@@ -50,6 +50,11 @@ final class HorizonPreparer: @unchecked Sendable {
     /// A facts archive the player imported from Files, used when the release has none.
     static var importedFacts: URL { work.appendingPathComponent(factsName) }
 
+    /// Files fetched at once: as in ClassicDownloader, about twice as fast as 8.
+    private static let parallel = 32
+    /// Up to this size a file is fetched whole, into memory; bigger ones continue where they stopped.
+    private static let wholeLimit: Int64 = 4 << 20
+
     private let session: URLSession
     private let includeSounds: Bool
 
@@ -59,7 +64,7 @@ final class HorizonPreparer: @unchecked Sendable {
         configuration.waitsForConnectivity = true
         configuration.timeoutIntervalForRequest = 60
         configuration.timeoutIntervalForResource = 6 * 3600
-        configuration.httpMaximumConnectionsPerHost = 8
+        configuration.httpMaximumConnectionsPerHost = Self.parallel
         session = URLSession(configuration: configuration)
     }
 
@@ -192,9 +197,11 @@ final class HorizonPreparer: @unchecked Sendable {
             }
             return false
         }
+        // The biggest first, so the end isn't one large file on its own.
+        all.sort { $0.size > $1.size }
         try await withThrowingTaskGroup(of: Void.self) { group in
             var queue = all[...]
-            for _ in 0..<min(8, queue.count) {
+            for _ in 0..<min(Self.parallel, queue.count) {
                 let next = queue.removeFirst()
                 group.addTask { try await self.fetch(next, report: report) }
             }
@@ -324,6 +331,18 @@ final class HorizonPreparer: @unchecked Sendable {
             do {
                 var request = URLRequest(url: remote.url)
                 let have = Files.exists(part) ? Files.size(part) : 0
+                if have == 0, let sha1 = remote.sha1, remote.size > 0, remote.size <= Self.wholeLimit {
+                    let (data, response) = try await session.data(for: request)
+                    guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                    if http.statusCode == 404 { throw BlockintouchError.message("\(remote.url.lastPathComponent) isn't on the server.") }
+                    guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
+                    guard Insecure.SHA1.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha1 else {
+                        throw BlockintouchError.message("\(remote.path.lastPathComponent) arrived damaged.")
+                    }
+                    try data.write(to: remote.path, options: .atomic)
+                    report(Int64(data.count))
+                    return
+                }
                 if have > 0 { request.setValue("bytes=\(have)-", forHTTPHeaderField: "Range") }
                 let (bytes, response) = try await session.bytes(for: request)
                 guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }

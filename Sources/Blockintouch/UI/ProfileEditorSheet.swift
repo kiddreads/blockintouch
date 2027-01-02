@@ -444,8 +444,7 @@ struct JavaVersionPickerSheet: View {
     @State private var loading = false
 
     private var shown: [JavaCatalog.Version] {
-        let runs = Set(model.catalog.classicVersions.map(\.id))
-        return model.catalog.versions(snapshots: snapshots, old: old, matching: search).filter { runs.contains($0.id) }
+        model.catalog.versions(snapshots: snapshots, old: old, matching: search)
     }
 
     var body: some View {
